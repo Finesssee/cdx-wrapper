@@ -1,0 +1,79 @@
+# Codex account helpers. Auth stays per-account; the rest of Codex state is shared.
+alias cdxaccount='codex-account'
+
+cdx() {
+  if [[ $# -eq 0 ]]; then
+    codex-account pick
+  else
+    codex-account "$@"
+  fi
+}
+
+cdxstatus() {
+  codex-account status "$1"
+}
+
+cdxlogin() {
+  codex-account login "$@"
+}
+
+cdxshell() {
+  codex-account shell "$1"
+}
+
+cdxr() {
+  if [[ $# -eq 0 ]]; then
+    codex-account pick resume --last
+  else
+    codex-account resume "$@"
+  fi
+}
+
+cdxp() {
+  if [[ $# -eq 0 ]]; then
+    codex-account pick resume
+  else
+    codex-account "$1" resume "${@:2}"
+  fi
+}
+
+cdxdoctor() {
+  codex-account doctor
+}
+
+cdxlast() {
+  codex-account last
+}
+
+codex() {
+  local cmd="${1:-}"
+  local last_account
+  last_account="$(codex-account last 2>/dev/null || true)"
+
+  case "$cmd" in
+    help|-h|--help|-V|--version|completion|mcp|mcp-server|app-server|features)
+      command codex "$@"
+      return
+      ;;
+  esac
+
+  if [[ -n "$last_account" ]]; then
+    case "$cmd" in
+      resume)
+        shift
+        codex-account resume "$last_account" "$@"
+        return
+        ;;
+      ""|exec|review|login|logout|fork|cloud)
+        codex-account "$last_account" "$@"
+        return
+        ;;
+      -*)
+        codex-account "$last_account" "$@"
+        return
+        ;;
+    esac
+  fi
+
+  command codex "$@"
+}
