@@ -5,6 +5,7 @@ Local Codex CLI account wrapper for switching ChatGPT-backed Codex identities wi
 This repo currently provides:
 
 - `bin/codex-account`
+- `bin/cdx-panel`
 - `shell/cdx.zsh`
 
 The design goal is:
@@ -18,11 +19,13 @@ Main commands:
 ```bash
 cdx
 cdx fin
+cdxpanel
 cdxr fin
 cdxp
 cdxlogin
 cdxstatus fin
 cdxdoctor
+cdxaudit
 cdxlast
 cdxaccount doctor
 ```
@@ -30,6 +33,7 @@ cdxaccount doctor
 Repo layout:
 
 - `bin/codex-account`: main wrapper
+- `bin/cdx-panel`: keyboard-driven account control panel
 - `shell/cdx.zsh`: shell aliases/functions
 
 Current machine paths:

@@ -3,7 +3,7 @@ alias cdxaccount='codex-account'
 
 cdx() {
   if [[ $# -eq 0 ]]; then
-    codex-account pick
+    codex-account panel
   else
     codex-account "$@"
   fi
@@ -39,6 +39,14 @@ cdxp() {
 
 cdxdoctor() {
   codex-account doctor
+}
+
+cdxaudit() {
+  codex-account audit
+}
+
+cdxpanel() {
+  codex-account panel
 }
 
 cdxlast() {

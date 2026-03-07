@@ -32,6 +32,8 @@ Usage:
   codex-account list
   codex-account last
   codex-account doctor
+  codex-account audit
+  codex-account panel
   codex-account pick [codex args...]
   codex-account resume <account> [resume args...]
   codex-account sessions <account>
@@ -48,6 +50,8 @@ Examples:
   codex-account login
   codex-account last
   codex-account doctor
+  codex-account audit
+  codex-account panel
   codex-account pick
   codex-account resume richard
   codex-account resume richard --last
@@ -174,6 +178,59 @@ doctor() {
     printf 'FAIL  doctor: %d check(s) failed\n' "$failures"
     return 1
   fi
+}
+
+audit_account() {
+  local account="$1"
+  local home_dir label email note has_auth logged_in codex_starts count last
+  local status_output
+
+  home_dir="$(account_home "$account")"
+  ensure_metadata "$account"
+  label="$(metadata_field "$home_dir" label)"
+  email="$(metadata_field "$home_dir" email)"
+  note="$(metadata_field "$home_dir" note)"
+
+  if [[ -f "$(auth_file "$home_dir")" ]]; then
+    has_auth="yes"
+  else
+    has_auth="no"
+  fi
+
+  if env HOME="$home_dir" codex --version >/dev/null 2>&1; then
+    codex_starts="yes"
+  else
+    codex_starts="no"
+  fi
+
+  status_output="$(env HOME="$home_dir" codex login status 2>&1 || true)"
+  if printf '%s' "$status_output" | grep -qi "Logged in"; then
+    logged_in="yes"
+  else
+    logged_in="no"
+  fi
+
+  IFS=$'\t' read -r count last <<EOF
+$(session_summary "$home_dir")
+EOF
+
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "${label:-$account}" \
+    "$email" \
+    "${note:-}" \
+    "$has_auth" \
+    "$logged_in" \
+    "$codex_starts" \
+    "${count:-0}" \
+    "${last:-}"
+}
+
+audit_accounts() {
+  local account
+  printf 'label\temail\tnote\thas_auth\tlogged_in\tcodex_starts\tsessions\tlast_session\n'
+  while IFS= read -r account; do
+    audit_account "$account"
+  done < <(list_accounts)
 }
 
 metadata_file() {
@@ -540,6 +597,10 @@ run_resume() {
   fi
 }
 
+run_panel() {
+  exec "$SCRIPT_DIR/cdx-panel" "$0"
+}
+
 session_summary() {
   local home_dir="$1"
   python3 - "$home_dir" <<'PY'
@@ -679,6 +740,14 @@ case "$cmd" in
 
   doctor)
     doctor
+    ;;
+
+  audit)
+    audit_accounts
+    ;;
+
+  panel)
+    run_panel
     ;;
 
   pick)
