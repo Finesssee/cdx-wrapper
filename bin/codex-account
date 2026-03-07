@@ -182,7 +182,9 @@ doctor() {
 
 audit_account() {
   local account="$1"
-  local home_dir label email note has_auth logged_in codex_starts count last
+  local count="${2:-0}"
+  local last="${3:-}"
+  local home_dir label email note has_auth logged_in codex_starts
   local status_output
 
   home_dir="$(account_home "$account")"
@@ -210,10 +212,6 @@ audit_account() {
     logged_in="no"
   fi
 
-  IFS=$'\t' read -r count last <<EOF
-$(session_summary "$home_dir")
-EOF
-
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "${label:-$account}" \
     "$email" \
@@ -226,10 +224,14 @@ EOF
 }
 
 audit_accounts() {
+  local count last
+  IFS=$'\t' read -r count last <<EOF
+$(session_summary)
+EOF
   local account
   printf 'label\temail\tnote\thas_auth\tlogged_in\tcodex_starts\tsessions\tlast_session\n'
   while IFS= read -r account; do
-    audit_account "$account"
+    audit_account "$account" "$count" "$last"
   done < <(list_accounts)
 }
 
@@ -602,14 +604,12 @@ run_panel() {
 }
 
 session_summary() {
-  local home_dir="$1"
-  python3 - "$home_dir" <<'PY'
+  python3 - "$GLOBAL_SESSIONS_DIR" <<'PY'
 import pathlib
 import sys
 from datetime import datetime
 
-home_dir = pathlib.Path(sys.argv[1])
-sessions_dir = home_dir / ".codex" / "sessions"
+sessions_dir = pathlib.Path(sys.argv[1])
 files = sorted(sessions_dir.rglob("*.jsonl"))
 
 if not files:
@@ -659,24 +659,44 @@ PY
 }
 
 print_account_list() {
-  local account
-  while IFS= read -r account; do
-    local home_dir label email note
-    local count last
-    home_dir="$(account_home "$account")"
-    ensure_metadata "$account"
-    label="$(metadata_field "$home_dir" label)"
-    email="$(metadata_field "$home_dir" email)"
-    note="$(metadata_field "$home_dir" note)"
-    IFS=$'\t' read -r count last <<EOF
-$(session_summary "$home_dir")
-EOF
-    if [[ -n "$note" ]]; then
-      printf '%s\t%s\t%s\t%s\t%s\n' "${label:-$account}" "$email" "$note" "${count:-0}" "${last:-}"
-    else
-      printf '%s\t%s\t\t%s\t%s\n' "${label:-$account}" "$email" "${count:-0}" "${last:-}"
-    fi
-  done < <(list_accounts)
+  python3 - "$ROOT" "$GLOBAL_SESSIONS_DIR" <<'PY'
+import json
+import pathlib
+import sys
+from datetime import datetime
+
+root = pathlib.Path(sys.argv[1])
+sessions_dir = pathlib.Path(sys.argv[2])
+
+files = sorted(sessions_dir.rglob("*.jsonl"))
+count = len(files)
+last = ""
+if files:
+    latest = max(files, key=lambda p: p.stat().st_mtime)
+    last = datetime.fromtimestamp(latest.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+
+accounts = []
+for path in sorted(root.iterdir()):
+    if not path.is_dir() or path.name.startswith(".pending."):
+        continue
+    auth = path / ".codex" / "auth.json"
+    if not auth.exists():
+        continue
+    metadata_path = path / ".codex-account.json"
+    meta = {}
+    if metadata_path.exists():
+        try:
+            meta = json.loads(metadata_path.read_text() or "{}")
+        except json.JSONDecodeError:
+            meta = {}
+    label = meta.get("label") or path.name
+    email = meta.get("email") or ""
+    note = meta.get("note") or ""
+    accounts.append((label, email, note, str(count), last))
+
+for label, email, note, count_value, last_value in accounts:
+    print(f"{label}\t{email}\t{note}\t{count_value}\t{last_value}")
+PY
 }
 
 pick_account() {
@@ -687,23 +707,25 @@ pick_account() {
   done < <(list_accounts)
   [[ ${#accounts[@]} -gt 0 ]] || die "no saved accounts yet"
 
+  local count last sessions_hint
+  IFS=$'\t' read -r count last <<EOF
+$(session_summary)
+EOF
+  if [[ "${count:-0}" -gt 0 && -n "$last" ]]; then
+    sessions_hint="${count} sess, last ${last}"
+  else
+    sessions_hint="no local sessions"
+  fi
+
   printf 'Choose a Codex account:\n' >&2
   local i=1
   for account in "${accounts[@]}"; do
-    local home_dir label email note count last sessions_hint
+    local home_dir label email note
     home_dir="$(account_home "$account")"
     ensure_metadata "$account"
     label="$(metadata_field "$home_dir" label)"
     email="$(metadata_field "$home_dir" email)"
     note="$(metadata_field "$home_dir" note)"
-    IFS=$'\t' read -r count last <<EOF
-$(session_summary "$home_dir")
-EOF
-    if [[ "${count:-0}" -gt 0 && -n "$last" ]]; then
-      sessions_hint="${count} sess, last ${last}"
-    else
-      sessions_hint="no local sessions"
-    fi
     if [[ -n "$note" ]]; then
       printf '  %d) %s  [%s]  - %s  - %s\n' "$i" "${label:-$account}" "$email" "$note" "$sessions_hint" >&2
     else
