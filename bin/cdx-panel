@@ -51,6 +51,15 @@ def get_last_account() -> str:
         return ""
 
 
+def selected_index_for_last(accounts: List[Dict[str, str]], last_account: str) -> int:
+    if not last_account:
+        return 0
+    for idx, row in enumerate(accounts):
+        if row["label"] == last_account:
+            return idx
+    return 0
+
+
 def fit(text: str, width: int) -> str:
     if width <= 0:
         return ""
@@ -94,10 +103,15 @@ def launch_command(stdscr: "curses._CursesWindow", *args: str) -> None:
     os.execv(WRAPPER_BIN, [WRAPPER_BIN, *args])
 
 
-def draw(stdscr: "curses._CursesWindow", accounts: List[Dict[str, str]], index: int, message: str) -> None:
+def draw(
+    stdscr: "curses._CursesWindow",
+    accounts: List[Dict[str, str]],
+    index: int,
+    message: str,
+    last_account: str,
+) -> None:
     stdscr.erase()
     height, width = stdscr.getmaxyx()
-    last_account = get_last_account()
 
     header = "cdx panel"
     subtitle = "Enter launch  r resume  s status  t sessions  e rename  n note  l login  a audit  d doctor  g refresh  q quit"
@@ -134,21 +148,30 @@ def draw(stdscr: "curses._CursesWindow", accounts: List[Dict[str, str]], index: 
 
 
 def main(stdscr: "curses._CursesWindow") -> int:
+    curses.noecho()
+    curses.cbreak()
     curses.curs_set(0)
     stdscr.keypad(True)
+    curses.flushinp()
+    try:
+        curses.use_default_colors()
+    except curses.error:
+        pass
+
     accounts = load_accounts()
     if not accounts:
         curses.endwin()
         print("No saved accounts yet. Run `cdxlogin` first.")
         return 1
 
-    index = 0
+    last_account = get_last_account()
+    index = selected_index_for_last(accounts, last_account)
     message = ""
 
     while True:
         if index >= len(accounts):
             index = max(0, len(accounts) - 1)
-        draw(stdscr, accounts, index, message)
+        draw(stdscr, accounts, index, message, last_account)
         message = ""
         key = stdscr.getch()
 
@@ -162,19 +185,24 @@ def main(stdscr: "curses._CursesWindow") -> int:
             continue
         if key in (ord("g"),):
             accounts = load_accounts()
+            last_account = get_last_account()
             message = "Refreshed account list."
             continue
         if key in (ord("a"),):
             pause_for_command(stdscr, "audit")
             accounts = load_accounts()
+            last_account = get_last_account()
             continue
         if key in (ord("d"),):
             pause_for_command(stdscr, "doctor")
             accounts = load_accounts()
+            last_account = get_last_account()
             continue
         if key in (ord("l"),):
             pause_for_command(stdscr, "login")
             accounts = load_accounts()
+            last_account = get_last_account()
+            index = selected_index_for_last(accounts, last_account)
             continue
 
         account = accounts[index]["label"]
@@ -186,16 +214,19 @@ def main(stdscr: "curses._CursesWindow") -> int:
         if key in (ord("s"),):
             pause_for_command(stdscr, "status", account)
             accounts = load_accounts()
+            last_account = get_last_account()
             continue
         if key in (ord("t"),):
             pause_for_command(stdscr, "sessions", account)
             accounts = load_accounts()
+            last_account = get_last_account()
             continue
         if key in (ord("e"),):
             new_label = prompt_line(stdscr, f"Rename {account} to")
             if new_label:
                 pause_for_command(stdscr, "rename", account, new_label)
                 accounts = load_accounts()
+                last_account = get_last_account()
                 for pos, row in enumerate(accounts):
                     if row["label"] == new_label:
                         index = pos
@@ -207,6 +238,7 @@ def main(stdscr: "curses._CursesWindow") -> int:
             new_note = prompt_line(stdscr, f"Note for {account}")
             pause_for_command(stdscr, "note", account, new_note)
             accounts = load_accounts()
+            last_account = get_last_account()
             continue
 
         message = "Use arrows or j/k to move. Enter launch, r resume, q quit."
