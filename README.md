@@ -34,14 +34,56 @@ Repo layout:
 
 - `bin/codex-account`: main wrapper
 - `bin/cdx-panel`: keyboard-driven account control panel
+- `scripts/install.sh`: install the wrapper into `~/.local/bin` and wire shell startup
 - `shell/cdx.zsh`: shell aliases/functions
 
 Current machine paths:
 
-- shared Codex state: `/Users/fsos/.codex`
-- per-account auth roots: `/Users/fsos/.codex-accounts`
+- shared Codex state: `~/.codex`
+- per-account auth roots: `~/.codex-accounts`
 
-If you want to use this repo as the source of truth locally, point:
+Install locally:
 
-- `/Users/fsos/.local/bin/codex-account` to `bin/codex-account`
-- `/Users/fsos/.zshrc` to `source /Users/fsos/cdx-wrapper/shell/cdx.zsh`
+```bash
+chmod +x ~/cdx-wrapper/scripts/install.sh
+~/cdx-wrapper/scripts/install.sh
+source ~/.zshrc
+```
+
+Move it to a VPS:
+
+1. Copy the repo:
+
+```bash
+rsync -av ~/cdx-wrapper user@your-vps:~/cdx-wrapper
+```
+
+2. Copy the shared Codex state and account auth store if you want the same setup there:
+
+```bash
+rsync -av ~/.codex user@your-vps:~/.codex
+rsync -av ~/.codex-accounts user@your-vps:~/.codex-accounts
+```
+
+3. SSH into the VPS and install the wrapper:
+
+```bash
+ssh user@your-vps
+chmod +x ~/cdx-wrapper/scripts/install.sh
+~/cdx-wrapper/scripts/install.sh
+source ~/.zshrc
+```
+
+4. Verify it:
+
+```bash
+cdxdoctor
+cdxaudit
+cdx
+```
+
+Notes:
+
+- The wrapper itself is portable because it resolves paths relative to the repo location.
+- The machine-specific pieces were the shell wiring and shim path, which `scripts/install.sh` now handles.
+- If copied auth tokens are rejected on the VPS, just re-run `cdxlogin` there for the affected accounts.

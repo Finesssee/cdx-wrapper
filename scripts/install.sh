@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+BIN_DIR="${HOME}/.local/bin"
+WRAPPER_LINK="${BIN_DIR}/codex-account"
+SHELL_RC="${HOME}/.zshrc"
+SOURCE_BLOCK_START="# >>> cdx-wrapper >>>"
+SOURCE_BLOCK_END="# <<< cdx-wrapper <<<"
+SOURCE_LINE="source ${REPO_DIR}/shell/cdx.zsh"
+PATH_LINE='export PATH="$HOME/.local/bin:$PATH"'
+
+mkdir -p "$BIN_DIR"
+ln -sfn "${REPO_DIR}/bin/codex-account" "$WRAPPER_LINK"
+
+touch "$SHELL_RC"
+
+python3 - "$SHELL_RC" "$SOURCE_BLOCK_START" "$PATH_LINE" "$SOURCE_LINE" "$SOURCE_BLOCK_END" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+start, path_line, source_line, end = sys.argv[2:6]
+block = f"{start}\n{path_line}\n{source_line}\n{end}\n"
+content = path.read_text() if path.exists() else ""
+
+if start in content and end in content:
+    before, rest = content.split(start, 1)
+    _, after = rest.split(end, 1)
+    content = before.rstrip("\n") + "\n\n" + block + after.lstrip("\n")
+else:
+    content = content.rstrip("\n")
+    if content:
+        content += "\n\n"
+    content += block
+
+path.write_text(content)
+PY
+
+printf 'Installed cdx-wrapper from %s\n' "$REPO_DIR"
+printf 'Linked wrapper: %s -> %s\n' "$WRAPPER_LINK" "${REPO_DIR}/bin/codex-account"
+printf 'Updated shell rc: %s\n' "$SHELL_RC"
+printf 'Run: source %s\n' "$SHELL_RC"
