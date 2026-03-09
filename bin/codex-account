@@ -586,7 +586,7 @@ run_codex() {
   ensure_home "$resolved"
   ensure_shared_config "$(account_home "$resolved")"
   set_last_account "$resolved"
-  env HOME="$(account_home "$resolved")" codex "$@"
+  exec env HOME="$(account_home "$resolved")" codex "$@"
 }
 
 run_resume() {
