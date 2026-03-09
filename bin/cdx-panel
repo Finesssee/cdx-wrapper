@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 
 import curses
+import json
 import os
 import subprocess
 import sys
-from typing import List, Dict
+from typing import Dict, List
 
 
 WRAPPER_BIN = sys.argv[1] if len(sys.argv) > 1 else "codex-account"
@@ -24,40 +25,9 @@ def run_live(*args: str) -> int:
     return subprocess.run([WRAPPER_BIN, *args]).returncode
 
 
-def load_accounts() -> List[Dict[str, str]]:
-    rows: List[Dict[str, str]] = []
-    output = run_capture("list")
-    for raw in output.splitlines():
-        parts = raw.split("\t")
-        while len(parts) < 5:
-            parts.append("")
-        label, email, note, sessions, last_session = parts[:5]
-        rows.append(
-            {
-                "label": label,
-                "email": email,
-                "note": note,
-                "sessions": sessions or "0",
-                "last_session": last_session,
-            }
-        )
-    return rows
-
-
-def get_last_account() -> str:
-    try:
-        return run_capture("last").strip()
-    except subprocess.CalledProcessError:
-        return ""
-
-
-def selected_index_for_last(accounts: List[Dict[str, str]], last_account: str) -> int:
-    if not last_account:
-        return 0
-    for idx, row in enumerate(accounts):
-        if row["label"] == last_account:
-            return idx
-    return 0
+def load_accounts() -> List[Dict[str, object]]:
+    output = run_capture("list", "--json")
+    return json.loads(output)
 
 
 def fit(text: str, width: int) -> str:
@@ -68,6 +38,41 @@ def fit(text: str, width: int) -> str:
     if width <= 1:
         return text[:width]
     return text[: width - 1] + "…"
+
+
+def badges(account: Dict[str, object]) -> str:
+    items = []
+    if account.get("favorite"):
+        items.append("fav")
+    if account.get("active"):
+        items.append("active")
+    if account.get("touched"):
+        items.append("touched")
+    return ",".join(items)
+
+
+def filter_accounts(accounts: List[Dict[str, object]], query: str) -> List[Dict[str, object]]:
+    if not query:
+        return accounts
+    query = query.lower()
+    filtered = []
+    for row in accounts:
+        haystack = " ".join(
+            str(row.get(key, ""))
+            for key in ("label", "email", "note", "account")
+        ).lower()
+        if query in haystack:
+            filtered.append(row)
+    return filtered
+
+
+def find_selected_index(accounts: List[Dict[str, object]], selected_account: str) -> int:
+    if not selected_account:
+        return 0
+    for idx, row in enumerate(accounts):
+        if row.get("account") == selected_account:
+            return idx
+    return 0
 
 
 def prompt_line(stdscr: "curses._CursesWindow", label: str, initial: str = "") -> str:
@@ -81,21 +86,40 @@ def prompt_line(stdscr: "curses._CursesWindow", label: str, initial: str = "") -
     stdscr.addnstr(height - 2, 0, prompt, width - 1)
     stdscr.addnstr(height - 2, len(prompt), buffer, max(0, width - len(prompt) - 1))
     stdscr.refresh()
-    value = stdscr.getstr(height - 2, len(prompt) + len(buffer), max(1, width - len(prompt) - len(buffer) - 1))
+    value = stdscr.getstr(
+        height - 2,
+        len(prompt) + len(buffer),
+        max(1, width - len(prompt) - len(buffer) - 1),
+    )
     curses.noecho()
     curses.curs_set(0)
     return (buffer + value.decode("utf-8", errors="ignore")).strip()
+
+
+def confirm(stdscr: "curses._CursesWindow", message: str) -> bool:
+    height, width = stdscr.getmaxyx()
+    prompt = f"{message} [y/N]: "
+    stdscr.move(height - 2, 0)
+    stdscr.clrtoeol()
+    stdscr.addnstr(height - 2, 0, fit(prompt, width - 1), width - 1, curses.A_BOLD)
+    stdscr.refresh()
+    while True:
+        key = stdscr.getch()
+        if key in (ord("y"), ord("Y")):
+            return True
+        if key in (ord("n"), ord("N"), 27, 10, 13):
+            return False
 
 
 def pause_for_command(stdscr: "curses._CursesWindow", *args: str) -> None:
     curses.def_prog_mode()
     curses.endwin()
     try:
-      run_live(*args)
-      input("\nPress Enter to return to cdx panel...")
+        run_live(*args)
+        input("\nPress Enter to return to cdx panel...")
     finally:
-      curses.reset_prog_mode()
-      stdscr.refresh()
+        curses.reset_prog_mode()
+        stdscr.refresh()
 
 
 def launch_command(stdscr: "curses._CursesWindow", *args: str) -> None:
@@ -103,26 +127,63 @@ def launch_command(stdscr: "curses._CursesWindow", *args: str) -> None:
     os.execv(WRAPPER_BIN, [WRAPPER_BIN, *args])
 
 
+def active_summary(accounts: List[Dict[str, object]]) -> str:
+    active = next((row.get("label", "") for row in accounts if row.get("active")), "")
+    touched = next((row.get("label", "") for row in accounts if row.get("touched")), "")
+    bits = []
+    if active:
+        bits.append(f"active: {active}")
+    if touched:
+        bits.append(f"touched: {touched}")
+    bits.append("sessions: shared")
+    return "  |  ".join(bits)
+
+
+def help_lines() -> List[str]:
+    return [
+        "Enter launch selected account",
+        "r resume selected account",
+        "s status   t sessions   l login new account",
+        "e rename   n note       * favorite toggle",
+        "o logout   x remove     c clone",
+        "E export   I import archive",
+        "/ filter   C clear filter",
+        "a audit    d doctor     g refresh",
+        "? toggle help           q quit",
+    ]
+
+
 def draw(
     stdscr: "curses._CursesWindow",
-    accounts: List[Dict[str, str]],
+    accounts: List[Dict[str, object]],
+    filtered_accounts: List[Dict[str, object]],
     index: int,
     message: str,
-    last_account: str,
+    filter_query: str,
+    show_help: bool,
 ) -> None:
     stdscr.erase()
     height, width = stdscr.getmaxyx()
 
-    header = "cdx panel"
-    subtitle = "Enter launch  r resume  s status  t sessions  e rename  n note  l login  a audit  d doctor  g refresh  q quit"
-    summary = f"{len(accounts)} accounts"
-    if last_account:
-        summary += f"  |  last: {last_account}"
-    stdscr.addnstr(0, 0, fit(header, width - 1), width - 1, curses.A_BOLD)
-    stdscr.addnstr(1, 0, fit(summary, width - 1), width - 1)
+    stdscr.addnstr(0, 0, fit("cdx panel", width - 1), width - 1, curses.A_BOLD)
+    stdscr.addnstr(1, 0, fit(f"{len(accounts)} accounts  |  {active_summary(accounts)}", width - 1), width - 1)
+    if filter_query:
+      subtitle = f"/ filter: {filter_query}"
+    else:
+      subtitle = "Enter launch  r resume  * favorite  / filter  ? help  q quit"
     stdscr.addnstr(2, 0, fit(subtitle, width - 1), width - 1, curses.A_DIM)
 
-    header_row = f"{'label':<26} {'email':<34} {'sess':>4}  {'last session':<16}  note"
+    if show_help:
+        for line_no, line in enumerate(help_lines(), start=4):
+            if line_no >= height - 2:
+                break
+            stdscr.addnstr(line_no, 0, fit(line, width - 1), width - 1)
+        if message:
+            stdscr.addnstr(height - 1, 0, fit(message, width - 1), width - 1, curses.A_DIM)
+        stdscr.refresh()
+        return
+
+    header_row = f"{'label':<18} {'email':<30} {'flags':<16} {'sess':>4}  {'last session':<16}  note"
     stdscr.addnstr(4, 0, fit(header_row, width - 1), width - 1, curses.A_UNDERLINE)
 
     visible_rows = max(1, height - 8)
@@ -130,15 +191,16 @@ def draw(
     if index >= visible_rows:
         start = index - visible_rows + 1
 
-    for row_i, account in enumerate(accounts[start : start + visible_rows], start=start):
+    for row_i, account in enumerate(filtered_accounts[start : start + visible_rows], start=start):
         y = 5 + row_i - start
         marker = ">" if row_i == index else " "
-        label = fit(account["label"], 26)
-        email = fit(account["email"], 34)
-        sessions = account["sessions"]
-        last = fit(account["last_session"], 16)
-        note = fit(account["note"], max(0, width - 88))
-        line = f"{marker} {label:<26} {email:<34} {sessions:>4}  {last:<16}  {note}"
+        label = fit(str(account.get("label", "")), 18)
+        email = fit(str(account.get("email", "")), 30)
+        flags = fit(badges(account), 16)
+        sessions = str(account.get("sessions", "0"))
+        last = fit(str(account.get("last_session", "")), 16)
+        note = fit(str(account.get("note", "")), max(0, width - 78))
+        line = f"{marker} {label:<18} {email:<30} {flags:<16} {sessions:>4}  {last:<16}  {note}"
         attr = curses.A_REVERSE if row_i == index else curses.A_NORMAL
         stdscr.addnstr(y, 0, fit(line, width - 1), width - 1, attr)
 
@@ -164,84 +226,119 @@ def main(stdscr: "curses._CursesWindow") -> int:
         print("No saved accounts yet. Run `cdxlogin` first.")
         return 1
 
-    last_account = get_last_account()
-    index = selected_index_for_last(accounts, last_account)
+    selected_account = next((str(row["account"]) for row in accounts if row.get("active")), str(accounts[0]["account"]))
+    filter_query = ""
+    show_help = False
     message = ""
 
     while True:
-        if index >= len(accounts):
-            index = max(0, len(accounts) - 1)
-        draw(stdscr, accounts, index, message, last_account)
+        accounts = load_accounts()
+        filtered_accounts = filter_accounts(accounts, filter_query)
+        if not filtered_accounts:
+            filtered_accounts = accounts
+            message = "No filter matches. Showing all accounts."
+            filter_query = ""
+
+        index = find_selected_index(filtered_accounts, selected_account)
+        draw(stdscr, accounts, filtered_accounts, index, message, filter_query, show_help)
         message = ""
         key = stdscr.getch()
 
         if key in (ord("q"), 27):
             return 0
+        if key == ord("?"):
+            show_help = not show_help
+            continue
         if key in (curses.KEY_UP, ord("k")):
-            index = (index - 1) % len(accounts)
+            selected_account = str(filtered_accounts[(index - 1) % len(filtered_accounts)]["account"])
             continue
         if key in (curses.KEY_DOWN, ord("j")):
-            index = (index + 1) % len(accounts)
+            selected_account = str(filtered_accounts[(index + 1) % len(filtered_accounts)]["account"])
             continue
-        if key in (ord("g"),):
-            accounts = load_accounts()
-            last_account = get_last_account()
+        if key == ord("/"):
+            filter_query = prompt_line(stdscr, "Filter", filter_query)
+            continue
+        if key == ord("C"):
+            filter_query = ""
+            message = "Filter cleared."
+            continue
+        if key == ord("g"):
             message = "Refreshed account list."
             continue
-        if key in (ord("a"),):
+        if key == ord("a"):
             pause_for_command(stdscr, "audit")
-            accounts = load_accounts()
-            last_account = get_last_account()
             continue
-        if key in (ord("d"),):
+        if key == ord("d"):
             pause_for_command(stdscr, "doctor")
-            accounts = load_accounts()
-            last_account = get_last_account()
             continue
-        if key in (ord("l"),):
+        if key == ord("l"):
             pause_for_command(stdscr, "login")
-            accounts = load_accounts()
-            last_account = get_last_account()
-            index = selected_index_for_last(accounts, last_account)
+            continue
+        if not filtered_accounts:
             continue
 
-        account = accounts[index]["label"]
+        account = str(filtered_accounts[index]["label"])
+        selected_account = str(filtered_accounts[index]["account"])
 
         if key in (10, 13, curses.KEY_ENTER):
             launch_command(stdscr, account)
-        if key in (ord("r"),):
+        if key == ord("r"):
             launch_command(stdscr, "resume", account, "--last")
-        if key in (ord("s"),):
+        if key == ord("s"):
             pause_for_command(stdscr, "status", account)
-            accounts = load_accounts()
-            last_account = get_last_account()
             continue
-        if key in (ord("t"),):
+        if key == ord("t"):
             pause_for_command(stdscr, "sessions", account)
-            accounts = load_accounts()
-            last_account = get_last_account()
             continue
-        if key in (ord("e"),):
+        if key == ord("e"):
             new_label = prompt_line(stdscr, f"Rename {account} to")
             if new_label:
                 pause_for_command(stdscr, "rename", account, new_label)
-                accounts = load_accounts()
-                last_account = get_last_account()
-                for pos, row in enumerate(accounts):
-                    if row["label"] == new_label:
-                        index = pos
-                        break
             else:
                 message = "Rename cancelled."
             continue
-        if key in (ord("n"),):
-            new_note = prompt_line(stdscr, f"Note for {account}")
+        if key == ord("n"):
+            new_note = prompt_line(stdscr, f"Note for {account}", str(filtered_accounts[index].get("note", "")))
             pause_for_command(stdscr, "note", account, new_note)
-            accounts = load_accounts()
-            last_account = get_last_account()
+            continue
+        if key == ord("*"):
+            pause_for_command(stdscr, "favorite", account, "toggle")
+            continue
+        if key == ord("o"):
+            if confirm(stdscr, f"Log out {account}?"):
+                pause_for_command(stdscr, "logout", "--force", account)
+            else:
+                message = "Logout cancelled."
+            continue
+        if key == ord("x"):
+            if confirm(stdscr, f"Remove {account}?"):
+                pause_for_command(stdscr, "remove", "--force", account)
+            else:
+                message = "Remove cancelled."
+            continue
+        if key == ord("c"):
+            new_label = prompt_line(stdscr, f"Clone {account} to")
+            if new_label:
+                pause_for_command(stdscr, "clone", account, new_label)
+            else:
+                message = "Clone cancelled."
+            continue
+        if key == ord("E"):
+            archive = prompt_line(stdscr, f"Export {account} to", f"cdx-{account}.tar.gz")
+            if archive:
+                pause_for_command(stdscr, "export", account, archive)
+            else:
+                message = "Export cancelled."
+            continue
+        if key == ord("I"):
+            archive = prompt_line(stdscr, "Import archive path")
+            if archive:
+                pause_for_command(stdscr, "import", archive)
+            else:
+                message = "Import cancelled."
             continue
 
-        message = "Use arrows or j/k to move. Enter launch, r resume, q quit."
+        message = "Use arrows or j/k. ? opens help."
 
     return 0
 

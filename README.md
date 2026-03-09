@@ -12,6 +12,7 @@ The design goal is:
 
 - keep only `auth.json` per account
 - share the rest of the Codex state globally under `~/.codex`
+- track `active` and `touched` accounts separately
 - make the shell commands easy to remember with the `cdx*` family
 
 Main commands:
@@ -23,9 +24,16 @@ cdxpanel
 cdxr fin
 cdxp
 cdxlogin
+cdxactive
+cdxtouched
 cdxstatus fin
 cdxdoctor
 cdxaudit
+cdxfav fin on
+cdxclone fin fin-backup
+cdxexport fin
+cdximport ./cdx-fin.tar.gz
+cdxremove fin-backup
 cdxlast
 cdxaccount doctor
 ```
@@ -87,3 +95,5 @@ Notes:
 - The wrapper itself is portable because it resolves paths relative to the repo location.
 - The machine-specific pieces were the shell wiring and shim path, which `scripts/install.sh` now handles.
 - If copied auth tokens are rejected on the VPS, just re-run `cdxlogin` there for the affected accounts.
+- Panel state is richer now: favorites, filter, active badge, touched badge, and a help overlay on `?`.
+- Session history is still shared globally in the current design, so the panel calls that out as `sessions: shared`.

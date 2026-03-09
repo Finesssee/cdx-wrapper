@@ -41,12 +41,40 @@ cdxdoctor() {
   codex-account doctor
 }
 
+cdxactive() {
+  codex-account active
+}
+
+cdxtouched() {
+  codex-account touched
+}
+
 cdxaudit() {
   codex-account audit
 }
 
 cdxpanel() {
   codex-account panel
+}
+
+cdxfav() {
+  codex-account favorite "$@"
+}
+
+cdxclone() {
+  codex-account clone "$@"
+}
+
+cdxexport() {
+  codex-account export "$@"
+}
+
+cdximport() {
+  codex-account import "$@"
+}
+
+cdxremove() {
+  codex-account remove "$@"
 }
 
 cdxlast() {
@@ -56,7 +84,7 @@ cdxlast() {
 codex() {
   local cmd="${1:-}"
   local selected_account
-  selected_account="$(codex-account last 2>/dev/null || true)"
+  selected_account="$(codex-account active 2>/dev/null || true)"
 
   case "$cmd" in
     help|-h|--help|-V|--version|completion|mcp|mcp-server|app-server|features)

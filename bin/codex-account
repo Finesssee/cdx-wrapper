@@ -24,23 +24,35 @@ GLOBAL_SESSIONS_DIR="$GLOBAL_CODEX_DIR/sessions"
 GLOBAL_SHELL_SNAPSHOTS_DIR="$GLOBAL_CODEX_DIR/shell_snapshots"
 GLOBAL_SQLITE_DIR="$GLOBAL_CODEX_DIR/sqlite"
 GLOBAL_TMP_DIR="$GLOBAL_CODEX_DIR/tmp"
-LAST_ACCOUNT_FILE="$ROOT/.last_account"
+ACTIVE_ACCOUNT_FILE="$ROOT/.active_account"
+TOUCHED_ACCOUNT_FILE="$ROOT/.touched_account"
+LAST_ACCOUNT_FILE="$ACTIVE_ACCOUNT_FILE"
+LEGACY_LAST_ACCOUNT_FILE="$ROOT/.last_account"
 
 usage() {
   cat <<'EOF'
 Usage:
   codex-account list
+  codex-account list --json
+  codex-account active
+  codex-account touched
   codex-account last
   codex-account doctor
+  codex-account doctor --json
   codex-account audit
   codex-account panel
   codex-account pick [codex args...]
   codex-account resume <account> [resume args...]
   codex-account sessions <account>
   codex-account cleanup
+  codex-account favorite <account> [on|off|toggle]
   codex-account login [--browser|--device] [account]
   codex-account rename <account> <new-label>
   codex-account note <account> [text]
+  codex-account clone <account> <new-label>
+  codex-account export [--all|<account>] [archive]
+  codex-account import [--force] <archive>
+  codex-account remove [--force] <account>
   codex-account logout <account>
   codex-account status <account>
   codex-account shell <account>
@@ -48,17 +60,25 @@ Usage:
 
 Examples:
   codex-account login
+  codex-account list --json
+  codex-account active
   codex-account last
   codex-account doctor
+  codex-account doctor --json
   codex-account audit
   codex-account panel
   codex-account pick
   codex-account resume richard
   codex-account resume richard --last
   codex-account sessions richard
+  codex-account favorite richard on
   codex-account login --browser
   codex-account rename richardtruong2016-at-gmail-dot-com richard
   codex-account note richard "main"
+  codex-account clone richard backup-richard
+  codex-account export richard
+  codex-account import ./cdx-richard.tar.gz
+  codex-account remove backup-richard
   codex-account login my-alt
   codex-account chris-at-example-dot-com
   codex-account chris-at-example-dot-com exec "summarize this repo"
@@ -92,14 +112,57 @@ account_home() {
 
 set_last_account() {
   local account="$1"
-  mkdir -p "$(dirname "$LAST_ACCOUNT_FILE")"
-  printf '%s\n' "$account" > "$LAST_ACCOUNT_FILE"
+  set_active_account "$account"
+}
+
+set_active_account() {
+  local account="$1"
+  mkdir -p "$(dirname "$ACTIVE_ACCOUNT_FILE")"
+  printf '%s\n' "$account" > "$ACTIVE_ACCOUNT_FILE"
+}
+
+set_touched_account() {
+  local account="$1"
+  mkdir -p "$(dirname "$TOUCHED_ACCOUNT_FILE")"
+  printf '%s\n' "$account" > "$TOUCHED_ACCOUNT_FILE"
 }
 
 get_last_account() {
-  if [[ -f "$LAST_ACCOUNT_FILE" ]]; then
-    tr -d '\n' < "$LAST_ACCOUNT_FILE"
+  get_active_account
+}
+
+get_active_account() {
+  if [[ -f "$ACTIVE_ACCOUNT_FILE" ]]; then
+    tr -d '\n' < "$ACTIVE_ACCOUNT_FILE"
+  elif [[ -f "$LEGACY_LAST_ACCOUNT_FILE" ]]; then
+    tr -d '\n' < "$LEGACY_LAST_ACCOUNT_FILE"
   fi
+}
+
+get_touched_account() {
+  if [[ -f "$TOUCHED_ACCOUNT_FILE" ]]; then
+    tr -d '\n' < "$TOUCHED_ACCOUNT_FILE"
+  fi
+}
+
+clear_marker_if_matches() {
+  local path="$1"
+  local account="$2"
+  if [[ -f "$path" ]] && [[ "$(tr -d '\n' < "$path")" == "$account" ]]; then
+    rm -f "$path"
+  fi
+}
+
+confirm_action() {
+  local prompt="$1"
+  if [[ ! -t 0 ]]; then
+    return 1
+  fi
+
+  local reply
+  printf '%s [y/N]: ' "$prompt" >&2
+  IFS= read -r reply
+  [[ "$reply" =~ ^[Yy]([Ee][Ss])?$ ]]
 }
 
 doctor_check_file() {
@@ -133,7 +196,7 @@ doctor_check_link() {
 
 doctor() {
   local failures=0
-  local last
+  local active touched
 
   doctor_check_file "accounts-root" "$ROOT" || failures=$((failures + 1))
   doctor_check_file "global-codex-dir" "$GLOBAL_CODEX_DIR" || failures=$((failures + 1))
@@ -143,15 +206,24 @@ doctor() {
   doctor_check_file "global-session-index" "$GLOBAL_SESSION_INDEX_FILE" || failures=$((failures + 1))
   doctor_check_file "global-state-sqlite" "$GLOBAL_STATE_SQLITE_FILE" || failures=$((failures + 1))
 
-  last="$(get_last_account)"
-  if [[ -n "$last" ]]; then
-    if resolve_account "$last" >/dev/null 2>&1; then
-      printf 'OK    last-account: %s\n' "$last"
+  active="$(get_active_account)"
+  if [[ -n "$active" ]]; then
+    if resolve_account "$active" >/dev/null 2>&1; then
+      printf 'OK    active-account: %s\n' "$active"
     else
-      printf 'WARN  last-account: %s (not a saved account anymore)\n' "$last"
+      printf 'WARN  active-account: %s (not a saved account anymore)\n' "$active"
     fi
   else
-    printf 'WARN  last-account: none recorded yet\n'
+    printf 'WARN  active-account: none recorded yet\n'
+  fi
+
+  touched="$(get_touched_account)"
+  if [[ -n "$touched" ]]; then
+    if resolve_account "$touched" >/dev/null 2>&1; then
+      printf 'OK    touched-account: %s\n' "$touched"
+    else
+      printf 'WARN  touched-account: %s (not a saved account anymore)\n' "$touched"
+    fi
   fi
 
   local account home_dir
@@ -178,6 +250,82 @@ doctor() {
     printf 'FAIL  doctor: %d check(s) failed\n' "$failures"
     return 1
   fi
+}
+
+doctor_json() {
+  python3 - "$ROOT" "$GLOBAL_CODEX_DIR" "$GLOBAL_CONFIG_FILE" "$GLOBAL_AGENTS_FILE" "$GLOBAL_HISTORY_FILE" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_STATE_SQLITE_FILE" "$ACTIVE_ACCOUNT_FILE" "$LEGACY_LAST_ACCOUNT_FILE" "$TOUCHED_ACCOUNT_FILE" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+global_codex_dir = pathlib.Path(sys.argv[2])
+global_config = pathlib.Path(sys.argv[3])
+global_agents = pathlib.Path(sys.argv[4])
+global_history = pathlib.Path(sys.argv[5])
+global_session_index = pathlib.Path(sys.argv[6])
+global_state_sqlite = pathlib.Path(sys.argv[7])
+active_marker = pathlib.Path(sys.argv[8])
+legacy_marker = pathlib.Path(sys.argv[9])
+touched_marker = pathlib.Path(sys.argv[10])
+
+def read_marker(path: pathlib.Path) -> str:
+    return path.read_text().strip() if path.exists() else ""
+
+active_value = read_marker(active_marker) or read_marker(legacy_marker)
+
+checks = []
+for label, path in [
+    ("accounts-root", root),
+    ("global-codex-dir", global_codex_dir),
+    ("global-config", global_config),
+    ("global-agents", global_agents),
+    ("global-history", global_history),
+    ("global-session-index", global_session_index),
+    ("global-state-sqlite", global_state_sqlite),
+]:
+    checks.append({"label": label, "ok": path.exists(), "path": str(path)})
+
+accounts = []
+for entry in sorted(root.iterdir()) if root.exists() else []:
+    if not entry.is_dir() or entry.name.startswith(".pending."):
+        continue
+    auth = entry / ".codex" / "auth.json"
+    if not auth.exists():
+        continue
+    account_checks = []
+    for rel_name, target in [
+        ("config", global_config),
+        ("agents", global_agents),
+        ("history", global_history),
+        ("session-index", global_session_index),
+        ("state-sqlite", global_state_sqlite),
+    ]:
+        account_path = entry / ".codex" / {
+            "config": "config.toml",
+            "agents": "AGENTS.md",
+            "history": "history.jsonl",
+            "session-index": "session_index.jsonl",
+            "state-sqlite": "state_5.sqlite",
+        }[rel_name]
+        account_checks.append(
+            {
+                "label": rel_name,
+                "ok": account_path.is_symlink() and account_path.resolve() == target.resolve(),
+                "path": str(account_path),
+                "target": str(target),
+            }
+        )
+    accounts.append({"account": entry.name, "auth_ok": auth.exists(), "checks": account_checks})
+
+print(json.dumps({
+    "ok": all(item["ok"] for item in checks) and all(all(c["ok"] for c in a["checks"]) and a["auth_ok"] for a in accounts),
+    "active_account": active_value,
+    "touched_account": read_marker(touched_marker),
+    "checks": checks,
+    "accounts": accounts,
+}, indent=2))
+PY
 }
 
 audit_account() {
@@ -574,7 +722,8 @@ auto_login() {
   mv "$tmp_home" "$final_home"
   ensure_shared_config "$final_home"
   write_metadata "$final_home" "$final_label"
-  set_last_account "$final_label"
+  set_active_account "$final_label"
+  set_touched_account "$final_label"
   printf 'Saved account as: %s\n' "$final_label"
 }
 
@@ -585,7 +734,8 @@ run_codex() {
   resolved="$(resolve_account "$account")"
   ensure_home "$resolved"
   ensure_shared_config "$(account_home "$resolved")"
-  set_last_account "$resolved"
+  set_active_account "$resolved"
+  set_touched_account "$resolved"
   exec env HOME="$(account_home "$resolved")" codex "$@"
 }
 
@@ -596,6 +746,7 @@ run_codex_without_remember() {
   resolved="$(resolve_account "$account")"
   ensure_home "$resolved"
   ensure_shared_config "$(account_home "$resolved")"
+  set_touched_account "$resolved"
   exec env HOME="$(account_home "$resolved")" codex "$@"
 }
 
@@ -668,8 +819,8 @@ for path in files:
 PY
 }
 
-print_account_list() {
-  python3 - "$ROOT" "$GLOBAL_SESSIONS_DIR" <<'PY'
+account_records_json() {
+  python3 - "$ROOT" "$GLOBAL_SESSIONS_DIR" "$ACTIVE_ACCOUNT_FILE" "$LEGACY_LAST_ACCOUNT_FILE" "$TOUCHED_ACCOUNT_FILE" <<'PY'
 import json
 import pathlib
 import sys
@@ -677,6 +828,14 @@ from datetime import datetime
 
 root = pathlib.Path(sys.argv[1])
 sessions_dir = pathlib.Path(sys.argv[2])
+active_marker = pathlib.Path(sys.argv[3])
+legacy_marker = pathlib.Path(sys.argv[4])
+touched_marker = pathlib.Path(sys.argv[5])
+
+active_account = active_marker.read_text().strip() if active_marker.exists() else ""
+if not active_account and legacy_marker.exists():
+    active_account = legacy_marker.read_text().strip()
+touched_account = touched_marker.read_text().strip() if touched_marker.exists() else ""
 
 files = sorted(sessions_dir.rglob("*.jsonl"))
 count = len(files)
@@ -702,10 +861,88 @@ for path in sorted(root.iterdir()):
     label = meta.get("label") or path.name
     email = meta.get("email") or ""
     note = meta.get("note") or ""
-    accounts.append((label, email, note, str(count), last))
+    favorite = str(meta.get("favorite", "")).lower() in {"1", "true", "yes", "on"}
+    accounts.append({
+        "account": path.name,
+        "label": label,
+        "email": email,
+        "note": note,
+        "favorite": favorite,
+        "active": path.name == active_account,
+        "touched": path.name == touched_account,
+        "sessions": count,
+        "last_session": last,
+        "sessions_are_shared": True,
+    })
 
-for label, email, note, count_value, last_value in accounts:
-    print(f"{label}\t{email}\t{note}\t{count_value}\t{last_value}")
+accounts.sort(key=lambda row: (not row["favorite"], row["label"].lower()))
+print(json.dumps(accounts, indent=2))
+PY
+}
+
+print_account_list() {
+  python3 - "$ROOT" "$GLOBAL_SESSIONS_DIR" "$ACTIVE_ACCOUNT_FILE" "$LEGACY_LAST_ACCOUNT_FILE" "$TOUCHED_ACCOUNT_FILE" <<'PY'
+import json
+import pathlib
+import sys
+from datetime import datetime
+
+root = pathlib.Path(sys.argv[1])
+sessions_dir = pathlib.Path(sys.argv[2])
+active_marker = pathlib.Path(sys.argv[3])
+legacy_marker = pathlib.Path(sys.argv[4])
+touched_marker = pathlib.Path(sys.argv[5])
+
+active_account = active_marker.read_text().strip() if active_marker.exists() else ""
+if not active_account and legacy_marker.exists():
+    active_account = legacy_marker.read_text().strip()
+touched_account = touched_marker.read_text().strip() if touched_marker.exists() else ""
+files = sorted(sessions_dir.rglob("*.jsonl"))
+count = len(files)
+last = ""
+if files:
+    latest = max(files, key=lambda p: p.stat().st_mtime)
+    last = datetime.fromtimestamp(latest.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+
+records = []
+for path in sorted(root.iterdir()) if root.exists() else []:
+    if not path.is_dir() or path.name.startswith(".pending."):
+        continue
+    auth = path / ".codex" / "auth.json"
+    if not auth.exists():
+        continue
+    metadata_path = path / ".codex-account.json"
+    meta = {}
+    if metadata_path.exists():
+        try:
+            meta = json.loads(metadata_path.read_text() or "{}")
+        except json.JSONDecodeError:
+            meta = {}
+    records.append({
+        "label": meta.get("label") or path.name,
+        "email": meta.get("email") or "",
+        "note": meta.get("note") or "",
+        "favorite": str(meta.get("favorite", "")).lower() in {"1", "true", "yes", "on"},
+        "active": path.name == active_account,
+        "touched": path.name == touched_account,
+        "sessions": count,
+        "last_session": last,
+    })
+
+records.sort(key=lambda row: (not row["favorite"], row["label"].lower()))
+
+for row in records:
+    badges = []
+    if row.get("favorite"):
+        badges.append("fav")
+    if row.get("active"):
+        badges.append("active")
+    if row.get("touched"):
+        badges.append("touched")
+    note = row.get("note", "")
+    if badges:
+        note = f"{note} [{' '.join(badges)}]".strip()
+    print(f"{row['label']}\t{row.get('email','')}\t{note}\t{row.get('sessions',0)}\t{row.get('last_session','')}")
 PY
 }
 
@@ -753,6 +990,146 @@ EOF
   printf '%s\n' "${accounts[$((choice - 1))]}"
 }
 
+archive_default_name() {
+  local subject="$1"
+  printf 'cdx-%s.tar.gz\n' "$subject"
+}
+
+favorite_account() {
+  local account="$1"
+  local mode="${2:-toggle}"
+  local resolved home_dir current next
+  resolved="$(resolve_account "$account")"
+  home_dir="$(account_home "$resolved")"
+  current="$(metadata_field "$home_dir" favorite)"
+  case "$mode" in
+    on|yes|true|1)
+      next="yes"
+      ;;
+    off|no|false|0)
+      next=""
+      ;;
+    toggle)
+      if [[ "$current" == "yes" ]]; then
+        next=""
+      else
+        next="yes"
+      fi
+      ;;
+    *)
+      die "usage: codex-account favorite <account> [on|off|toggle]"
+      ;;
+  esac
+  set_metadata_field "$home_dir" favorite "$next"
+  set_touched_account "$resolved"
+  if [[ "$next" == "yes" ]]; then
+    printf 'Favorited %s\n' "$(display_name "$resolved")"
+  else
+    printf 'Unfavorited %s\n' "$(display_name "$resolved")"
+  fi
+}
+
+clone_account() {
+  local source_account="$1"
+  local new_label="$2"
+  local resolved target_label source_home target_home
+  resolved="$(resolve_account "$source_account")"
+  target_label="$(slugify "$new_label")"
+  target_home="$(account_home "$target_label")"
+  [[ ! -e "$target_home" ]] || die "target account already exists: $target_label"
+  source_home="$(account_home "$resolved")"
+  mkdir -p "$(codex_dir "$target_home")"
+  cp "$(auth_file "$source_home")" "$(auth_file "$target_home")"
+  if [[ -f "$(metadata_file "$source_home")" ]]; then
+    cp "$(metadata_file "$source_home")" "$(metadata_file "$target_home")"
+  fi
+  ensure_shared_config "$target_home"
+  set_metadata_field "$target_home" label "$target_label"
+  set_touched_account "$target_label"
+  printf 'Cloned %s -> %s\n' "$resolved" "$target_label"
+}
+
+export_accounts() {
+  local scope="$1"
+  local archive_path="${2:-}"
+  local -a sources=()
+  local -a files=()
+  if [[ "$scope" == "--all" ]]; then
+    while IFS= read -r account; do
+      sources+=("$account")
+    done < <(list_accounts)
+    [[ ${#sources[@]} -gt 0 ]] || die "no saved accounts to export"
+    [[ -n "$archive_path" ]] || archive_path="$(archive_default_name "accounts")"
+  else
+    local resolved
+    resolved="$(resolve_account "$scope")"
+    sources+=("$resolved")
+    [[ -n "$archive_path" ]] || archive_path="$(archive_default_name "$resolved")"
+  fi
+
+  local account
+  for account in "${sources[@]}"; do
+    files+=("$account/.codex/auth.json")
+    if [[ -f "$ROOT/$account/.codex-account.json" ]]; then
+      files+=("$account/.codex-account.json")
+    fi
+  done
+
+  tar -czf "$archive_path" -C "$ROOT" "${files[@]}"
+  printf 'Exported %d account(s) to %s\n' "${#sources[@]}" "$archive_path"
+}
+
+import_accounts() {
+  local force="${1:-}"
+  local archive_path="${2:-}"
+  [[ -f "$archive_path" ]] || die "archive not found: $archive_path"
+  mkdir -p "$ROOT"
+
+  local entries existing=()
+  entries="$(tar -tzf "$archive_path" | cut -d/ -f1 | grep -v '^$' | sort -u)"
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    if [[ -e "$ROOT/$entry" ]]; then
+      existing+=("$entry")
+    fi
+  done <<< "$entries"
+
+  if [[ ${#existing[@]} -gt 0 && "$force" != "--force" ]]; then
+    die "import would overwrite existing account(s): ${existing[*]} (use --force)"
+  fi
+
+  if [[ ${#existing[@]} -gt 0 && "$force" == "--force" ]]; then
+    local entry
+    for entry in "${existing[@]}"; do
+      rm -r "$ROOT/$entry"
+    done
+  fi
+
+  tar -xzf "$archive_path" -C "$ROOT"
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    ensure_shared_config "$ROOT/$entry"
+  done <<< "$entries"
+  printf 'Imported archive: %s\n' "$archive_path"
+}
+
+remove_account() {
+  local force="$1"
+  local account="$2"
+  local resolved home_dir
+  resolved="$(resolve_account "$account")"
+  home_dir="$(account_home "$resolved")"
+
+  if [[ "$force" != "--force" ]]; then
+    confirm_action "Remove account $(display_name "$resolved") and its saved auth?" || die "remove cancelled"
+  fi
+
+  rm -r "$home_dir"
+  clear_marker_if_matches "$ACTIVE_ACCOUNT_FILE" "$resolved"
+  clear_marker_if_matches "$TOUCHED_ACCOUNT_FILE" "$resolved"
+  printf 'Removed %s\n' "$resolved"
+}
+
 cmd="${1:-}"
 
 case "$cmd" in
@@ -761,7 +1138,24 @@ case "$cmd" in
     ;;
 
   list)
-    print_account_list
+    shift || true
+    if [[ "${1:-}" == "--json" ]]; then
+      account_records_json
+    else
+      print_account_list
+    fi
+    ;;
+
+  active)
+    account="$(get_active_account)"
+    [[ -n "$account" ]] || die "no active account recorded yet"
+    printf '%s\n' "$account"
+    ;;
+
+  touched)
+    account="$(get_touched_account)"
+    [[ -n "$account" ]] || die "no touched account recorded yet"
+    printf '%s\n' "$account"
     ;;
 
   last)
@@ -771,7 +1165,12 @@ case "$cmd" in
     ;;
 
   doctor)
-    doctor
+    shift || true
+    if [[ "${1:-}" == "--json" ]]; then
+      doctor_json
+    else
+      doctor
+    fi
     ;;
 
   audit)
@@ -800,6 +1199,7 @@ case "$cmd" in
     shift
     require_account "$@"
     account="$(resolve_account "$1")"
+    set_touched_account "$account"
     print_sessions "$account"
     ;;
 
@@ -836,6 +1236,7 @@ case "$cmd" in
     account="$(resolve_account "$1")"
     new_label="$(slugify "$2")"
     set_metadata_field "$(account_home "$account")" label "$new_label"
+    set_touched_account "$account"
     printf 'Renamed %s -> %s\n' "$account" "$new_label"
     ;;
 
@@ -845,13 +1246,64 @@ case "$cmd" in
     account="$(resolve_account "$1")"
     shift || true
     set_metadata_field "$(account_home "$account")" note "$*"
+    set_touched_account "$account"
     printf 'Updated note for %s\n' "$(display_name "$account")"
+    ;;
+
+  favorite)
+    shift
+    [[ $# -ge 1 ]] || die "usage: codex-account favorite <account> [on|off|toggle]"
+    favorite_account "$1" "${2:-toggle}"
+    ;;
+
+  clone)
+    shift
+    [[ $# -ge 2 ]] || die "usage: codex-account clone <account> <new-label>"
+    clone_account "$1" "$2"
+    ;;
+
+  export)
+    shift
+    [[ $# -ge 1 ]] || die "usage: codex-account export [--all|<account>] [archive]"
+    export_accounts "$1" "${2:-}"
+    ;;
+
+  import)
+    shift
+    if [[ "${1:-}" == "--force" ]]; then
+      [[ $# -ge 2 ]] || die "usage: codex-account import [--force] <archive>"
+      import_accounts "$1" "$2"
+    else
+      [[ $# -ge 1 ]] || die "usage: codex-account import [--force] <archive>"
+      import_accounts "" "$1"
+    fi
+    ;;
+
+  remove)
+    shift
+    if [[ "${1:-}" == "--force" ]]; then
+      [[ $# -ge 2 ]] || die "usage: codex-account remove [--force] <account>"
+      remove_account "$1" "$2"
+    else
+      [[ $# -ge 1 ]] || die "usage: codex-account remove [--force] <account>"
+      remove_account "" "$1"
+    fi
     ;;
 
   logout)
     shift
+    logout_force=""
+    if [[ "${1:-}" == "--force" ]]; then
+      logout_force="yes"
+      shift
+    fi
     require_account "$@"
-    run_codex "$1" logout
+    account="$(resolve_account "$1")"
+    if [[ "$logout_force" == "yes" ]] || confirm_action "Log out $(display_name "$account")?"; then
+      run_codex_without_remember "$account" logout
+    else
+      die "logout cancelled"
+    fi
     ;;
 
   status)
@@ -863,8 +1315,11 @@ case "$cmd" in
   shell)
     shift
     require_account "$@"
-    ensure_home "$1"
-    env HOME="$(account_home "$1")" zsh -i
+    account="$(resolve_account "$1")"
+    ensure_home "$account"
+    set_active_account "$account"
+    set_touched_account "$account"
+    exec env HOME="$(account_home "$account")" zsh -i
     ;;
 
   *)
