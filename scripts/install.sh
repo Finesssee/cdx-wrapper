@@ -4,13 +4,44 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-BIN_DIR="${HOME}/.local/bin"
+BIN_DIR="${CDX_WRAPPER_BIN_DIR:-${HOME}/.local/bin}"
 WRAPPER_LINK="${BIN_DIR}/codex-account"
-SHELL_RC="${HOME}/.zshrc"
 SOURCE_BLOCK_START="# >>> cdx-wrapper >>>"
 SOURCE_BLOCK_END="# <<< cdx-wrapper <<<"
 SOURCE_LINE="source ${REPO_DIR}/shell/cdx.zsh"
 PATH_LINE='export PATH="$HOME/.local/bin:$PATH"'
+
+detect_shell_rc() {
+  if [[ -n "${CDX_WRAPPER_RC_FILE:-}" ]]; then
+    printf '%s\n' "$CDX_WRAPPER_RC_FILE"
+    return
+  fi
+
+  local shell_name=""
+  if [[ -n "${SHELL:-}" ]]; then
+    shell_name="$(basename "$SHELL")"
+  fi
+
+  case "$shell_name" in
+    zsh)
+      printf '%s/.zshrc\n' "$HOME"
+      ;;
+    bash)
+      printf '%s/.bashrc\n' "$HOME"
+      ;;
+    *)
+      if [[ -f "${HOME}/.zshrc" ]]; then
+        printf '%s/.zshrc\n' "$HOME"
+      elif [[ -f "${HOME}/.bashrc" ]]; then
+        printf '%s/.bashrc\n' "$HOME"
+      else
+        printf '%s/.zshrc\n' "$HOME"
+      fi
+      ;;
+  esac
+}
+
+SHELL_RC="$(detect_shell_rc)"
 
 mkdir -p "$BIN_DIR"
 ln -sfn "${REPO_DIR}/bin/codex-account" "$WRAPPER_LINK"
@@ -43,3 +74,4 @@ printf 'Installed cdx-wrapper from %s\n' "$REPO_DIR"
 printf 'Linked wrapper: %s -> %s\n' "$WRAPPER_LINK" "${REPO_DIR}/bin/codex-account"
 printf 'Updated shell rc: %s\n' "$SHELL_RC"
 printf 'Run: source %s\n' "$SHELL_RC"
+printf 'Override defaults with CDX_WRAPPER_BIN_DIR or CDX_WRAPPER_RC_FILE if needed.\n'

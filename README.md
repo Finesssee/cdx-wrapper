@@ -42,7 +42,7 @@ Repo layout:
 
 - `bin/codex-account`: main wrapper
 - `bin/cdx-panel`: keyboard-driven account control panel
-- `scripts/install.sh`: install the wrapper into `~/.local/bin` and wire shell startup
+- `scripts/install.sh`: install the wrapper into your shell rc and link `codex-account`
 - `shell/cdx.zsh`: shell aliases/functions
 
 Current machine paths:
@@ -50,12 +50,19 @@ Current machine paths:
 - shared Codex state: `~/.codex`
 - per-account auth roots: `~/.codex-accounts`
 
+Shell support:
+
+- `shell/cdx.zsh` is intended for `zsh` and works fine in typical Linux/macOS shells.
+- `scripts/install.sh` auto-detects `~/.zshrc` or `~/.bashrc`.
+- On Windows, use WSL or Git Bash for this wrapper. Native PowerShell/CMD support is not wired up yet.
+- You can override installer targets with `CDX_WRAPPER_BIN_DIR` and `CDX_WRAPPER_RC_FILE`.
+
 Install locally:
 
 ```bash
 chmod +x ~/cdx-wrapper/scripts/install.sh
 ~/cdx-wrapper/scripts/install.sh
-source ~/.zshrc
+source ~/.zshrc   # or ~/.bashrc depending on your shell
 ```
 
 Move it to a VPS:
@@ -79,7 +86,7 @@ rsync -av ~/.codex-accounts user@your-vps:~/.codex-accounts
 ssh user@your-vps
 chmod +x ~/cdx-wrapper/scripts/install.sh
 ~/cdx-wrapper/scripts/install.sh
-source ~/.zshrc
+source ~/.zshrc   # or ~/.bashrc depending on your shell
 ```
 
 4. Verify it:
@@ -93,7 +100,7 @@ cdx
 Notes:
 
 - The wrapper itself is portable because it resolves paths relative to the repo location.
-- The machine-specific pieces were the shell wiring and shim path, which `scripts/install.sh` now handles.
+- The machine-specific pieces are the shell rc file and bin dir, which `scripts/install.sh` now detects or lets you override.
 - If copied auth tokens are rejected on the VPS, just re-run `cdxlogin` there for the affected accounts.
 - Panel state is richer now: favorites, filter, active badge, touched badge, and a help overlay on `?`.
 - Session history is still shared globally in the current design, so the panel calls that out as `sessions: shared`.
