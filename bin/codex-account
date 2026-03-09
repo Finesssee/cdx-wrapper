@@ -589,6 +589,16 @@ run_codex() {
   exec env HOME="$(account_home "$resolved")" codex "$@"
 }
 
+run_codex_without_remember() {
+  local account="$1"
+  shift
+  local resolved
+  resolved="$(resolve_account "$account")"
+  ensure_home "$resolved"
+  ensure_shared_config "$(account_home "$resolved")"
+  exec env HOME="$(account_home "$resolved")" codex "$@"
+}
+
 run_resume() {
   local account="$1"
   shift || true
@@ -847,7 +857,7 @@ case "$cmd" in
   status)
     shift
     require_account "$@"
-    run_codex "$1" login status
+    run_codex_without_remember "$1" login status
     ;;
 
   shell)

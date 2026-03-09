@@ -1,8 +1,6 @@
 # Codex account helpers. Auth stays per-account; the rest of Codex state is shared.
 alias cdxaccount='codex-account'
 
-CDX_DEFAULT_ACCOUNT="${CDX_DEFAULT_ACCOUNT:-finessseorl-at-gmail-dot-com}"
-
 cdx() {
   if [[ $# -eq 0 ]]; then
     codex-account panel
@@ -58,10 +56,7 @@ cdxlast() {
 codex() {
   local cmd="${1:-}"
   local selected_account
-  selected_account="${CDX_DEFAULT_ACCOUNT:-}"
-  if [[ -z "$selected_account" ]]; then
-    selected_account="$(codex-account last 2>/dev/null || true)"
-  fi
+  selected_account="$(codex-account last 2>/dev/null || true)"
 
   case "$cmd" in
     help|-h|--help|-V|--version|completion|mcp|mcp-server|app-server|features)
