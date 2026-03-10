@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime
 from typing import Dict, List, Tuple
 
 
@@ -30,6 +31,19 @@ def run_capture(*args: str) -> str:
 
 def run_live(*args: str) -> int:
     return subprocess.run([WRAPPER_BIN, *args]).returncode
+
+
+def run_quick(*args: str) -> Tuple[bool, str]:
+    result = subprocess.run(
+        [WRAPPER_BIN, *args],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    text = (result.stdout or "").strip() or (result.stderr or "").strip()
+    if not text:
+        text = "Done." if result.returncode == 0 else f"Command failed ({result.returncode})."
+    return (result.returncode == 0, text.splitlines()[-1])
 
 
 def load_accounts() -> List[Dict[str, object]]:
@@ -79,6 +93,20 @@ def quota_row(account_quota: Dict[str, object]) -> Tuple[str, str, str, str]:
     return ("OK", primary_left, secondary_left, quota.get("plan_type") or "")
 
 
+def format_reset(value: object, weekly: bool = False) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return "-"
+    normalized = raw.replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(normalized).astimezone()
+    except ValueError:
+        return raw
+    if weekly:
+        return parsed.strftime("%b %d %H:%M")
+    return parsed.strftime("%H:%M")
+
+
 def merge_quota(
     accounts: List[Dict[str, object]],
     quota_snapshot: Dict[str, object] | None,
@@ -95,11 +123,16 @@ def merge_quota(
         row = dict(account)
         quota_match = quota_index.get(str(account.get("email") or "").strip(), {})
         state, primary_left, secondary_left, detail = quota_row(quota_match) if quota_match else ("-", "-", "-", "")
+        quota_payload = quota_match.get("quota") or {}
+        primary = quota_payload.get("primary_window") or {}
+        secondary = quota_payload.get("secondary_window") or {}
         row["quota_state"] = state
         row["quota_5h"] = primary_left
         row["quota_7d"] = secondary_left
         row["quota_detail"] = detail
         row["quota_alert"] = state in {"WARN", "STOP", "ERR"}
+        row["quota_5h_reset"] = format_reset(primary.get("reset_at"))
+        row["quota_7d_reset"] = format_reset(secondary.get("reset_at"), weekly=True)
         merged.append(row)
 
     for row in merged:
@@ -258,12 +291,46 @@ def confirm(stdscr: "curses._CursesWindow", message: str) -> bool:
             return False
 
 
-def pause_for_command(stdscr: "curses._CursesWindow", *args: str) -> None:
+def show_popup(stdscr: "curses._CursesWindow", title: str, lines: List[str]) -> None:
+    height, width = stdscr.getmaxyx()
+    content_width = max(len(title), *(len(line) for line in lines), 24)
+    box_width = min(content_width + 4, max(width - 4, 20))
+    box_height = min(len(lines) + 4, max(height - 4, 6))
+    start_y = max((height - box_height) // 2, 0)
+    start_x = max((width - box_width) // 2, 0)
+    win = curses.newwin(box_height, box_width, start_y, start_x)
+    win.keypad(True)
+    win.box()
+    win.addnstr(0, 2, f" {title} ", box_width - 4, curses.A_BOLD)
+    visible = lines[: max(box_height - 3, 1)]
+    for idx, line in enumerate(visible, start=1):
+        win.addnstr(idx, 2, fit(line, box_width - 4), box_width - 4)
+    hint = "press any key"
+    win.addnstr(box_height - 2, 2, fit(hint, box_width - 4), box_width - 4, curses.A_DIM)
+    win.refresh()
+    win.getch()
+
+
+def quota_popup_lines(account: Dict[str, object]) -> List[str]:
+    return [
+        f"label: {account.get('label', '')}",
+        f"email: {account.get('email', '')}",
+        f"state: {account.get('quota_state', '-')}",
+        f"5h left: {account.get('quota_5h', '-')}",
+        f"5h reset: {account.get('quota_5h_reset', '-')}",
+        f"7d left: {account.get('quota_7d', '-')}",
+        f"7d reset: {account.get('quota_7d_reset', '-')}",
+        f"detail: {account.get('quota_detail', '') or '-'}",
+    ]
+
+
+def pause_for_command(stdscr: "curses._CursesWindow", *args: str, wait_for_enter: bool = True) -> None:
     curses.def_prog_mode()
     curses.endwin()
     try:
         run_live(*args)
-        input("\nPress Enter to return to cdx panel...")
+        if wait_for_enter:
+            input("\nPress Enter to return to cdx panel...")
     finally:
         curses.reset_prog_mode()
         stdscr.refresh()
@@ -494,10 +561,10 @@ def main(stdscr: "curses._CursesWindow") -> int:
             pause_for_command(stdscr, "status", account)
             continue
         if key == ord("u"):
-            pause_for_command(stdscr, "quota", account)
+            show_popup(stdscr, f"quota · {account}", quota_popup_lines(filtered_accounts[index]))
             continue
         if key == ord("w"):
-            pause_for_command(stdscr, "usage", "--live", "1")
+            pause_for_command(stdscr, "usage", "--live", "1", wait_for_enter=False)
             continue
         if key == ord("t"):
             pause_for_command(stdscr, "sessions", account)
@@ -514,7 +581,8 @@ def main(stdscr: "curses._CursesWindow") -> int:
             pause_for_command(stdscr, "note", account, new_note)
             continue
         if key == ord("*"):
-            pause_for_command(stdscr, "favorite", account, "toggle")
+            ok, result_message = run_quick("favorite", account, "toggle")
+            message = result_message if ok else f"favorite failed: {result_message}"
             continue
         if key == ord("o"):
             if confirm(stdscr, f"Log out {account}?"):
