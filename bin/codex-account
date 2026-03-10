@@ -566,6 +566,11 @@ require_quota_tool() {
   printf '%s\n' "$tool_path"
 }
 
+quota_cache_file() {
+  local cliproxy_home="${CLIPROXY_HOME:-${BASE_HOME}/cli-proxy-plus}"
+  printf '%s\n' "${CODEX_USAGE_CACHE_FILE:-${cliproxy_home}/logs/codex-usage.latest.json}"
+}
+
 usage_tool() {
   local cliproxy_home="${CLIPROXY_HOME:-${BASE_HOME}/cli-proxy-plus}"
   if [[ "${1:-}" == "--live" ]]; then
@@ -1108,13 +1113,6 @@ run_usage() {
 }
 
 pick_account() {
-  local accounts=()
-  local account
-  while IFS= read -r account; do
-    accounts+=("$account")
-  done < <(list_accounts)
-  [[ ${#accounts[@]} -gt 0 ]] || die "no saved accounts yet"
-
   local count last sessions_hint
   IFS=$'\t' read -r count last <<EOF
 $(session_summary)
@@ -1125,30 +1123,128 @@ EOF
     sessions_hint="no local sessions"
   fi
 
-  printf 'Choose a Codex account:\n' >&2
-  local i=1
-  for account in "${accounts[@]}"; do
-    local home_dir label email note
-    home_dir="$(account_home "$account")"
-    ensure_metadata "$account"
-    label="$(metadata_field "$home_dir" label)"
-    email="$(metadata_field "$home_dir" email)"
-    note="$(metadata_field "$home_dir" note)"
-    if [[ -n "$note" ]]; then
-      printf '  %d) %s  [%s]  - %s  - %s\n' "$i" "${label:-$account}" "$email" "$note" "$sessions_hint" >&2
-    else
-      printf '  %d) %s  [%s]  - %s\n' "$i" "${label:-$account}" "$email" "$sessions_hint" >&2
-    fi
-    i=$((i + 1))
+  local cache_file
+  cache_file="$(quota_cache_file)"
+
+  local -a rows accounts states five_left seven_left
+  local picker_sep=$'\x1f'
+  while IFS= read -r row; do
+    rows+=("$row")
+  done < <(python3 - "$ROOT" "$cache_file" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1]).expanduser()
+cache_path = pathlib.Path(sys.argv[2]).expanduser()
+sep = "\x1f"
+
+quota_index = {}
+if cache_path.exists():
+    try:
+        payload = json.loads(cache_path.read_text() or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    for row in payload.get("accounts") or []:
+        email = str(row.get("email") or "").strip().lower()
+        if email:
+            quota_index[email] = row
+
+for path in sorted(root.iterdir()):
+    if not path.is_dir() or path.name.startswith(".pending."):
+        continue
+    auth = path / ".codex" / "auth.json"
+    if not auth.exists():
+        continue
+    metadata_path = path / ".codex-account.json"
+    meta = {}
+    if metadata_path.exists():
+        try:
+            meta = json.loads(metadata_path.read_text() or "{}")
+        except json.JSONDecodeError:
+            meta = {}
+    label = str(meta.get("label") or path.name)
+    email = str(meta.get("email") or "").strip()
+    note = str(meta.get("note") or "").replace("\t", " ").replace("\n", " ").strip()
+
+    state = "-"
+    five = "-"
+    seven = "-"
+    detail = ""
+    quota_row = quota_index.get(email.lower(), {})
+    quota = quota_row.get("quota") or {}
+    alerts = [str(item) for item in (quota_row.get("alerts") or [])]
+    primary = quota.get("primary_window") or {}
+    secondary = quota.get("secondary_window") or {}
+    if primary.get("remaining_percent") is not None:
+        five = f"{primary.get('remaining_percent')}%"
+    if secondary.get("remaining_percent") is not None:
+        seven = f"{secondary.get('remaining_percent')}%"
+
+    if quota.get("error"):
+        state = "ERR"
+        detail = "quota error"
+    elif "weekly-exhausted" in alerts or quota.get("allowed") is False or quota.get("limit_reached"):
+        state = "STOP"
+        detail = ",".join(alerts) or "blocked"
+    elif alerts:
+        state = "WARN"
+        detail = ",".join(alerts)
+    elif quota_row:
+        state = "OK"
+
+    print(sep.join([path.name, label, email, note, state, five, seven, detail]))
+PY
+)
+  [[ ${#rows[@]} -gt 0 ]] || die "no saved accounts yet"
+
+  local row account label email note state five seven detail
+  for row in "${rows[@]}"; do
+    IFS="$picker_sep" read -r account label email note state five seven detail <<< "$row"
+    accounts+=("$account")
+    states+=("$state")
+    five_left+=("$five")
+    seven_left+=("$seven")
   done
-  printf 'Enter number: ' >&2
 
-  local choice
-  IFS= read -r choice
-  [[ "$choice" =~ ^[0-9]+$ ]] || die "please enter a number"
-  (( choice >= 1 && choice <= ${#accounts[@]} )) || die "choice out of range"
+  while true; do
+    printf 'Choose a Codex account:\n' >&2
+    local i=1
+    for row in "${rows[@]}"; do
+      IFS="$picker_sep" read -r account label email note state five seven detail <<< "$row"
+      local quota_hint
+      quota_hint="$state"
+      if [[ "$state" != "-" ]]; then
+        quota_hint="$state  5h ${five:-'-'}  7d ${seven:-'-'}"
+      fi
+      if [[ -n "$note" ]]; then
+        printf '  %d) %s  [%s]  - %s  - %s  - %s\n' "$i" "${label:-$account}" "$email" "$note" "$quota_hint" "$sessions_hint" >&2
+      else
+        printf '  %d) %s  [%s]  - %s  - %s\n' "$i" "${label:-$account}" "$email" "$quota_hint" "$sessions_hint" >&2
+      fi
+      i=$((i + 1))
+    done
+    printf 'Enter number: ' >&2
 
-  printf '%s\n' "${accounts[$((choice - 1))]}"
+    local choice selected_state selected_five selected_seven
+    IFS= read -r choice
+    [[ "$choice" =~ ^[0-9]+$ ]] || die "please enter a number"
+    (( choice >= 1 && choice <= ${#accounts[@]} )) || die "choice out of range"
+
+    selected_state="${states[$((choice - 1))]}"
+    selected_five="${five_left[$((choice - 1))]}"
+    selected_seven="${seven_left[$((choice - 1))]}"
+    if [[ "$selected_state" == "STOP" ]]; then
+      if confirm_action "That account is STOP (5h ${selected_five:-'-'} / 7d ${selected_seven:-'-'}). Use it anyway?"; then
+        printf '%s\n' "${accounts[$((choice - 1))]}"
+        return 0
+      fi
+      continue
+    fi
+
+    printf '%s\n' "${accounts[$((choice - 1))]}"
+    return 0
+  done
 }
 
 archive_default_name() {
