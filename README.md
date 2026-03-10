@@ -24,7 +24,9 @@ cdxquota
 cdxquota fin
 cdxquota --all
 cdxpanel
+cdxr
 cdxr fin
+cdxr cliproxyapiplus
 cdxr 019cd363-17bd-74c3-b7da-7cf6df4cbcd3
 cdxresume 019cd363-17bd-74c3-b7da-7cf6df4cbcd3
 cdxsessions
@@ -114,5 +116,5 @@ Notes:
 - Quota is now wired into the wrapper: use `cdxquota`, `codex-account quota`, or use the panel's inline `quota / 5h / 5h reset / 7d / 7d reset` columns. Press `u` for the selected account's cached full breakdown, `g` to reload cached quota instantly, `G` for a live quota refresh, and `S` to cycle sort mode.
 - The compact combined board is wired in too: use `cdxusage`, `cdxu`, `cdxlive`, `aiusage`, `aiu`, or `codex-account usage [--live]`. The board now shows snapshot age, per-account 5h/7d deltas since the previous cache snapshot, and a tiny transition strip when an account flips to `STOP`, hits `LOW`, or clears back out. Inside the panel, press `w` to open the live AI usage board without leaving the `cdx` flow.
 - Session history is still shared globally in the current design, so the panel calls that out as `sessions: shared`.
-- Resume is less annoying now: `cdxr <account>` still resumes that account like before, but `cdxr <session-id>` now treats the argument as a shared Codex session id, opens the account picker, marks the chosen account active, and resumes that exact session in one move. `cdxresume` is an alias for the same flow, `cdxsessions` shows the shared session list directly, and inside the panel `R` prompts for a session id and resumes the selected account into it.
+- Resume is less annoying now: `cdxr` opens the account picker first, then drops you into Codex's own resume picker for that chosen account. `cdxr <account>` does the same thing, but pinned to that account. `cdxr <session-id-or-thread-name>` treats the argument as a shared Codex session target, opens the account picker, marks the chosen account active, and resumes that exact session in one move. `cdxresume` is an alias for the same flow, `cdxsessions` shows the shared session list directly, and inside the panel `R` prompts for a session id and resumes the selected account into it.
 - The account picker is quota-aware too: when `cdxr` or `codex-account pick/repick-resume` asks you to choose an account, it now shows cached `OK/WARN/STOP` plus `5h / 7d` remaining so you do not blindly pick a dead account. Choosing a `STOP` account asks for confirmation first.

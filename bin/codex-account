@@ -841,7 +841,7 @@ run_resume() {
   local account="$1"
   shift || true
   if [[ $# -eq 0 ]]; then
-    run_codex "$account" resume --last
+    run_codex "$account" resume
   else
     run_codex "$account" resume "$@"
   fi
@@ -851,7 +851,7 @@ run_repick_resume() {
   local account
   account="$(pick_account)"
   if [[ $# -eq 0 ]]; then
-    run_codex "$account" resume --last
+    run_codex "$account" resume
   else
     run_codex "$account" resume "$@"
   fi

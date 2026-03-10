@@ -51,13 +51,13 @@ cdxshell() {
 
 cdxr() {
   if [[ $# -eq 0 ]]; then
-    codex-account repick-resume --last
+    codex-account repick-resume
   else
     if codex-account resolve "$1" >/dev/null 2>&1; then
       local account="$1"
       shift
       if [[ $# -eq 0 ]]; then
-        codex-account resume "$account" --last
+        codex-account resume "$account"
       else
         codex-account resume "$account" "$@"
       fi
