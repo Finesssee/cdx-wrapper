@@ -746,7 +746,11 @@ ensure_metadata() {
   local home_dir
   home_dir="$(account_home "$account")"
   [[ -f "$(auth_file "$home_dir")" ]] || return 0
-
+  local meta_path
+  meta_path="$(metadata_file "$home_dir")"
+  if [[ -f "$meta_path" ]]; then
+    return 0
+  fi
   write_metadata "$home_dir" "$account"
 }
 
@@ -771,11 +775,45 @@ list_accounts() {
 
 resolve_account() {
   local query="$1"
-  local account
-  while IFS= read -r account; do
-    [[ "$account" == "$query" ]] && printf '%s\n' "$account" && return 0
-    [[ "$(display_name "$account")" == "$query" ]] && printf '%s\n' "$account" && return 0
-  done < <(list_accounts)
+  python3 - "$ROOT" "$query" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+query = sys.argv[2]
+
+def load_meta(path: pathlib.Path) -> dict:
+    try:
+        return json.loads(path.read_text() or "{}")
+    except Exception:
+        return {}
+
+for path in sorted(root.iterdir()) if root.exists() else []:
+    if not path.is_dir() or path.name.startswith(".pending."):
+        continue
+    auth = path / ".codex" / "auth.json"
+    if not auth.exists():
+        continue
+    if path.name == query:
+        print(path.name)
+        raise SystemExit(0)
+
+    metadata_path = path / ".codex-account.json"
+    if metadata_path.exists():
+        meta = load_meta(metadata_path)
+        label = str(meta.get("label") or "")
+        email = str(meta.get("email") or "")
+        if label == query or email == query:
+            print(path.name)
+            raise SystemExit(0)
+
+raise SystemExit(1)
+PY
+  local status=$?
+  if [[ $status -eq 0 ]]; then
+    return 0
+  fi
   die "unknown account: $query"
 }
 
