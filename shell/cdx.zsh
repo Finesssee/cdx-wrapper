@@ -42,7 +42,7 @@ aiu() {
 }
 
 strproxy() {
-  /Users/fsos/cli-proxy-plus/start-proxy.sh "$@"
+  "${CLIPROXY_HOME:-$HOME/cli-proxy-plus}/start-proxy-bg.sh" "$@"
 }
 
 cdxlogin() {

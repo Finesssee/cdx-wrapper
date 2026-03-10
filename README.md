@@ -112,7 +112,8 @@ Notes:
 - The machine-specific pieces are the shell rc file and bin dir, which `scripts/install.sh` now detects or lets you override.
 - Quota integration looks for `CLIPROXY_HOME` first and falls back to `~/cli-proxy-plus`. Override the cache path directly with `CODEX_USAGE_CACHE_FILE` or the quota executable with `CODEX_QUOTA_TOOL` if your proxy lives somewhere else.
 - Live usage board integration follows the same pathing rules and can be overridden with `AI_USAGE_TOOL` and `AI_USAGE_LIVE_TOOL`.
-- `strproxy` is the short helper for `~/cli-proxy-plus/start-proxy.sh`.
+- `strproxy` is the short helper for `${CLIPROXY_HOME:-~/cli-proxy-plus}/start-proxy-bg.sh`, so it starts the local proxy detached in the background and returns your shell immediately.
+- Account sessions now use a shared dev-environment layer from the real home: `ZDOTDIR` points at the real shell config, `XDG_CONFIG_HOME` and `GH_CONFIG_DIR` point at the real `~/.config`, while Codex auth and `.codex` state still stay account-local under `~/.codex-accounts/<account>`.
 - If copied auth tokens are rejected on the VPS, just re-run `cdxlogin` there for the affected accounts.
 - Panel state is richer now: favorites, filter, active badge, touched badge, quota colors, quota-aware sorting, and a help overlay on `?`.
 - Quota is now wired into the wrapper: use `cdxquota`, `codex-account quota`, or use the panel's inline `quota / 5h / 5h reset / 7d / 7d reset` columns. Press `u` for the selected account's cached full breakdown, `g` to reload cached quota instantly, `G` for a live quota refresh, and `S` to cycle sort mode.

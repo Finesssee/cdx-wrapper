@@ -448,6 +448,42 @@ ensure_home() {
   mkdir -p "$home_dir"
 }
 
+ensure_optional_shared_dir_link() {
+  local target="$1"
+  local shared="$2"
+  local backup_suffix="$3"
+  local backup
+
+  [[ -e "$shared" ]] || return 0
+
+  if [[ -L "$target" ]]; then
+    local actual
+    actual="$(readlink "$target" 2>/dev/null || true)"
+    if [[ "$actual" == "$shared" ]]; then
+      return 0
+    fi
+    rm -f "$target"
+  fi
+
+  if [[ -d "$target" ]]; then
+    backup="${target}.${backup_suffix}.bak"
+    if [[ ! -e "$backup" ]]; then
+      mv "$target" "$backup"
+    else
+      rm -rf "$target"
+    fi
+  elif [[ -e "$target" ]]; then
+    backup="${target}.${backup_suffix}.bak"
+    if [[ ! -e "$backup" ]]; then
+      mv "$target" "$backup"
+    else
+      rm -f "$target"
+    fi
+  fi
+
+  ln -sfn "$shared" "$target"
+}
+
 config_file() {
   printf '%s/config.toml\n' "$(codex_dir "$1")"
 }
@@ -553,6 +589,34 @@ ensure_shared_config() {
   ensure_shared_dir_link "$account_shell_snapshots" "$GLOBAL_SHELL_SNAPSHOTS_DIR" "account-local"
   ensure_shared_dir_link "$account_sqlite" "$GLOBAL_SQLITE_DIR" "account-local"
   ensure_shared_dir_link "$account_tmp" "$GLOBAL_TMP_DIR" "account-local"
+}
+
+ensure_shared_runtime_home() {
+  local home_dir="$1"
+  local account_config_dir account_ssh_dir
+  account_config_dir="$home_dir/.config"
+  account_ssh_dir="$home_dir/.ssh"
+  ensure_optional_shared_dir_link "$account_config_dir" "$BASE_HOME/.config" "account-local"
+  ensure_optional_shared_dir_link "$account_ssh_dir" "$BASE_HOME/.ssh" "account-local"
+  mkdir -p "$home_dir/.cache"
+}
+
+exec_with_account_env() {
+  local account="$1"
+  shift
+  local home_dir
+  home_dir="$(account_home "$account")"
+  local -a env_args=(
+    "HOME=$home_dir"
+    "ZDOTDIR=$BASE_HOME"
+    "XDG_CONFIG_HOME=$BASE_HOME/.config"
+    "GH_CONFIG_DIR=$BASE_HOME/.config/gh"
+    "HISTFILE=$home_dir/.zsh_history"
+  )
+  if [[ -n "${SSH_AUTH_SOCK:-}" ]]; then
+    env_args+=("SSH_AUTH_SOCK=$SSH_AUTH_SOCK")
+  fi
+  exec env "${env_args[@]}" "$@"
 }
 
 auth_file() {
@@ -861,9 +925,10 @@ run_codex() {
   resolved="$(resolve_account "$account")"
   ensure_home "$resolved"
   ensure_shared_config "$(account_home "$resolved")"
+  ensure_shared_runtime_home "$(account_home "$resolved")"
   set_active_account "$resolved"
   set_touched_account "$resolved"
-  exec env HOME="$(account_home "$resolved")" codex "$@"
+  exec_with_account_env "$resolved" codex "$@"
 }
 
 run_codex_without_remember() {
@@ -873,8 +938,9 @@ run_codex_without_remember() {
   resolved="$(resolve_account "$account")"
   ensure_home "$resolved"
   ensure_shared_config "$(account_home "$resolved")"
+  ensure_shared_runtime_home "$(account_home "$resolved")"
   set_touched_account "$resolved"
-  exec env HOME="$(account_home "$resolved")" codex "$@"
+  exec_with_account_env "$resolved" codex "$@"
 }
 
 run_resume() {
@@ -1871,9 +1937,11 @@ case "$cmd" in
     require_account "$@"
     account="$(resolve_account "$1")"
     ensure_home "$account"
+    ensure_shared_config "$(account_home "$account")"
+    ensure_shared_runtime_home "$(account_home "$account")"
     set_active_account "$account"
     set_touched_account "$account"
-    exec env HOME="$(account_home "$account")" zsh -i
+    exec_with_account_env "$account" zsh -i
     ;;
 
   *)
