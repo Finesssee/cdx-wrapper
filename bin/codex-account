@@ -115,6 +115,46 @@ die() {
   exit 1
 }
 
+supports_color() {
+  [[ -n "${FORCE_COLOR:-}" ]] && return 0
+  [[ -t 1 || -t 2 ]] || return 1
+  [[ -z "${NO_COLOR:-}" ]]
+}
+
+picker_color() {
+  local name="$1"
+  if ! supports_color; then
+    return 0
+  fi
+  case "$name" in
+    red) tput setaf 1 2>/dev/null || true ;;
+    green) tput setaf 2 2>/dev/null || true ;;
+    yellow) tput setaf 3 2>/dev/null || true ;;
+    cyan) tput setaf 6 2>/dev/null || true ;;
+    bold) tput bold 2>/dev/null || true ;;
+    dim) tput dim 2>/dev/null || true ;;
+    reset) tput sgr0 2>/dev/null || true ;;
+  esac
+}
+
+picker_status_text() {
+  local state="${1:-}"
+  case "$state" in
+    OK)
+      printf '%sOK%s' "$(picker_color green)" "$(picker_color reset)"
+      ;;
+    WARN)
+      printf '%sWARN%s' "$(picker_color yellow)" "$(picker_color reset)"
+      ;;
+    STOP|ERR)
+      printf '%s%s%s%s' "$(picker_color bold)" "$(picker_color red)" "$state" "$(picker_color reset)"
+      ;;
+    *)
+      printf '%s' "$state"
+      ;;
+  esac
+}
+
 require_account() {
   [[ $# -ge 1 ]] || die "missing account name"
 }
@@ -1208,23 +1248,29 @@ PY
   done
 
   while true; do
-    printf 'Choose a Codex account:\n' >&2
+    printf '%sChoose a Codex account%s\n' "$(picker_color bold)" "$(picker_color reset)" >&2
+    printf '  %s%s%s\n' "$(picker_color dim)" "$sessions_hint" "$(picker_color reset)" >&2
+    printf '  %sSTOP%s asks for confirmation before use.\n' "$(picker_color red)" "$(picker_color reset)" >&2
+    printf '\n' >&2
+    printf '  %-3s %-10s %-6s %-5s %-5s %-38s %s\n' "#" "label" "state" "5h" "7d" "email" "note" >&2
+    printf '  %-3s %-10s %-6s %-5s %-5s %-38s %s\n' "---" "----------" "------" "-----" "-----" "--------------------------------------" "--------------------" >&2
     local i=1
     for row in "${rows[@]}"; do
       IFS="$picker_sep" read -r account label email note state five seven detail <<< "$row"
-      local quota_hint
-      quota_hint="$state"
-      if [[ "$state" != "-" ]]; then
-        quota_hint="$state  5h ${five:-'-'}  7d ${seven:-'-'}"
-      fi
-      if [[ -n "$note" ]]; then
-        printf '  %d) %s  [%s]  - %s  - %s  - %s\n' "$i" "${label:-$account}" "$email" "$note" "$quota_hint" "$sessions_hint" >&2
-      else
-        printf '  %d) %s  [%s]  - %s  - %s\n' "$i" "${label:-$account}" "$email" "$quota_hint" "$sessions_hint" >&2
-      fi
+      local status_text note_text
+      status_text="$(picker_status_text "$state")"
+      note_text="${note:--}"
+      printf '  %-3s %-10s %-14b %-5s %-5s %-38s %s\n' \
+        "${i})" \
+        "${label:-$account}" \
+        "$status_text" \
+        "${five:--}" \
+        "${seven:--}" \
+        "$email" \
+        "$note_text" >&2
       i=$((i + 1))
     done
-    printf 'Enter number: ' >&2
+    printf '\nEnter number: ' >&2
 
     local choice selected_state selected_five selected_seven
     IFS= read -r choice
