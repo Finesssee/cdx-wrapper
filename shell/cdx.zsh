@@ -33,6 +33,14 @@ cdxlive() {
   codex-account usage --live "$@"
 }
 
+aiusage() {
+  codex-account usage "$@"
+}
+
+aiu() {
+  codex-account usage --live "$@"
+}
+
 cdxlogin() {
   codex-account login "$@"
 }
