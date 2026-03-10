@@ -49,7 +49,7 @@ Usage:
   codex-account repick-resume [SESSION_ID] [PROMPT]
   codex-account resume <account> [resume args...]
   codex-account sessions [account]
-  codex-account sync-session-names
+  codex-account sync-session-names [--refresh-bad]
   codex-account cleanup
   codex-account favorite <account> [on|off|toggle]
   codex-account login [--browser|--device] [account]
@@ -88,6 +88,7 @@ Examples:
   codex-account sessions richard
   codex-account sessions
   codex-account sync-session-names
+  codex-account sync-session-names --refresh-bad
   codex-account favorite richard on
   codex-account login --browser
   codex-account rename richardtruong2016-at-gmail-dot-com richard
@@ -721,6 +722,29 @@ exec_with_account_env() {
   exec env "${env_args[@]}" "$@"
 }
 
+run_with_account_env() {
+  local account="$1"
+  shift
+  local home_dir
+  home_dir="$(account_home "$account")"
+  local env_zdotdir env_xdg_config_home env_gh_config_dir env_histfile
+  env_zdotdir="${CDX_ZDOTDIR_OVERRIDE:-$BASE_HOME}"
+  env_xdg_config_home="${CDX_XDG_CONFIG_HOME_OVERRIDE:-$BASE_HOME/.config}"
+  env_gh_config_dir="${CDX_GH_CONFIG_DIR_OVERRIDE:-$BASE_HOME/.config/gh}"
+  env_histfile="${CDX_HISTFILE_OVERRIDE:-$home_dir/.zsh_history}"
+  local -a env_args=(
+    "HOME=$home_dir"
+    "ZDOTDIR=$env_zdotdir"
+    "XDG_CONFIG_HOME=$env_xdg_config_home"
+    "GH_CONFIG_DIR=$env_gh_config_dir"
+    "HISTFILE=$env_histfile"
+  )
+  if [[ -n "${SSH_AUTH_SOCK:-}" ]]; then
+    env_args+=("SSH_AUTH_SOCK=$SSH_AUTH_SOCK")
+  fi
+  env "${env_args[@]}" "$@"
+}
+
 auth_file() {
   printf '%s/.codex/auth.json\n' "$1"
 }
@@ -1023,26 +1047,32 @@ auto_login() {
 run_codex() {
   local account="$1"
   shift
-  local resolved
+  local resolved status
   resolved="$(resolve_account "$account")"
   ensure_home "$resolved"
   ensure_shared_config "$(account_home "$resolved")"
   ensure_shared_runtime_home "$(account_home "$resolved")"
   set_active_account "$resolved"
   set_touched_account "$resolved"
-  exec_with_account_env "$resolved" codex "$@"
+  run_with_account_env "$resolved" codex "$@"
+  status=$?
+  sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_HISTORY_FILE" >/dev/null 2>&1 || true
+  return "$status"
 }
 
 run_codex_without_remember() {
   local account="$1"
   shift
-  local resolved
+  local resolved status
   resolved="$(resolve_account "$account")"
   ensure_home "$resolved"
   ensure_shared_config "$(account_home "$resolved")"
   ensure_shared_runtime_home "$(account_home "$resolved")"
   set_touched_account "$resolved"
-  exec_with_account_env "$resolved" codex "$@"
+  run_with_account_env "$resolved" codex "$@"
+  status=$?
+  sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_HISTORY_FILE" >/dev/null 2>&1 || true
+  return "$status"
 }
 
 run_resume() {
@@ -1221,7 +1251,8 @@ sync_session_names() {
   local sessions_root="${1:-$GLOBAL_SESSIONS_DIR}"
   local session_index="${2:-$GLOBAL_SESSION_INDEX_FILE}"
   local history_file="${3:-$GLOBAL_HISTORY_FILE}"
-  python3 - "$sessions_root" "$session_index" "$history_file" <<'PY'
+  local refresh_mode="${4:-missing}"
+  python3 - "$sessions_root" "$session_index" "$history_file" "$refresh_mode" <<'PY'
 import json
 import pathlib
 import re
@@ -1231,6 +1262,7 @@ from datetime import datetime, timezone
 sessions_dir = pathlib.Path(sys.argv[1])
 session_index = pathlib.Path(sys.argv[2])
 history_file = pathlib.Path(sys.argv[3])
+refresh_mode = sys.argv[4]
 
 if not sessions_dir.exists():
     raise SystemExit
@@ -1263,24 +1295,70 @@ def compact(text: str) -> str:
     text = re.sub(r"\s+", " ", text).strip()
     return text
 
+def clean_prompt(text: str) -> str:
+    text = compact(text)
+    if not text:
+        return ""
+
+    text = re.sub(r"https://github\.com/([^/\s]+/[^/\s]+)/issues/(\d+)", r"\1 issue #\2", text)
+    text = re.sub(r"https://github\.com/([^/\s]+/[^/\s]+)", r"\1", text)
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"[⚠️🔥😭😂🤣]+", " ", text)
+    text = re.sub(r"\b(fucking|fking|fuckin|shit|damn|wtf|lol|lmao)\b", " ", text, flags=re.I)
+    text = re.sub(r"\b(i need u to|i need you to|can u|can you|help me to|help me|please|for me|also|just)\b", " ", text, flags=re.I)
+    text = re.sub(r"\bfix this(?: issue)?\b", " ", text, flags=re.I)
+    text = re.sub(r"(?:⚠\s*)?Skipped loading.*$", "", text, flags=re.I)
+    text = re.sub(r"^(ok|okay|so|well|hey|hi|hello|yo)\b[\s,.:;-]*", "", text, flags=re.I)
+    text = re.sub(r"\s+", " ", text).strip(" .,!?:;-")
+    return text
+
+def format_label(text: str, cwd: str) -> str:
+    text = clean_prompt(text)
+    if not text:
+        return ""
+    words = text.split()
+    text = " ".join(words[:10]).strip()
+    if len(text) > 56:
+        text = text[:56].rstrip(" .,!?:;-")
+    base = pathlib.Path(cwd).name.strip() if cwd else ""
+    if base and base.casefold() not in {"fsos", "users", "tmp", "home"}:
+        if base.casefold() not in text.casefold():
+            text = f"{base} · {text}"
+    return text[:64].rstrip(" .,!?:;-")
+
+def is_placeholder_name(name: str) -> bool:
+    if not name:
+        return True
+    lowered = name.casefold().strip()
+    if lowered in {"hi", "hello", "hey", "yo", "sup", "something", "test", "ping", "ok", "okay"}:
+        return True
+    if len(lowered) < 8:
+        return True
+    if "# agents.md instructions" in lowered:
+        return True
+    if "skipped loading" in lowered:
+        return True
+    if lowered.startswith(("i need u to", "i need you to", "help me", "can u", "can you", "ok ", "okay ", "fix this", "please ")):
+        return True
+    return False
+
 def meaningful_label(texts):
     fallback = ""
     for raw in texts:
-        text = compact(raw)
+        text = clean_prompt(raw)
         if not text:
             continue
-        if not fallback:
-            fallback = text
         if text.startswith("# AGENTS.md instructions"):
             continue
         if text.startswith("<environment_context>"):
             continue
+        if not fallback:
+            fallback = text
         lowered = text.casefold()
         if lowered in {"hi", "hello", "hey", "yo", "sup", "test", "ping", "ok", "okay"}:
             continue
         if len(text) < 12:
             continue
-        text = re.sub(r"^(hi|hello|hey|yo)[,! .-]+", "", text, flags=re.I).strip()
         if text:
             return text[:64].rstrip(" .,!?:;-")
     if fallback:
@@ -1334,14 +1412,24 @@ for path in sorted(sessions_dir.rglob("*.jsonl"), key=lambda p: p.stat().st_mtim
     cwd = str(payload.get("cwd") or "").strip()
     if not session_id:
         continue
-    if existing.get(session_id):
+    current_name = existing.get(session_id, "")
+    if current_name and refresh_mode != "refresh-bad":
         continue
     label = meaningful_label(history_by_session.get(session_id, []))
     if not label:
         label = first_prompt_from_session(path)
+    label = format_label(label, cwd)
     if not label and cwd and cwd not in {"-", ""}:
-        label = pathlib.Path(cwd).name[:64]
+        base_name = pathlib.Path(cwd).name.strip()
+        if base_name and base_name.casefold() not in {"fsos", "users", "tmp", "home"}:
+            label = base_name[:64]
     if not label:
+        label = f"session {session_id[:8]}"
+    if not label:
+        continue
+    if current_name and refresh_mode == "refresh-bad" and not is_placeholder_name(current_name):
+        continue
+    if current_name == label:
         continue
     existing[session_id] = label
     appends.append({"id": session_id, "thread_name": label, "updated_at": now})
@@ -2059,7 +2147,12 @@ case "$cmd" in
     ;;
 
   sync-session-names)
-    sync_session_names
+    shift || true
+    if [[ "${1:-}" == "--refresh-bad" ]]; then
+      sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_HISTORY_FILE" "refresh-bad"
+    else
+      sync_session_names
+    fi
     ;;
 
   resolve)
