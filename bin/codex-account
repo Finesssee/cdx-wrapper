@@ -1441,9 +1441,9 @@ def is_placeholder_name(name: str) -> bool:
         return True
     if lowered.startswith("greeting-only · session "):
         return True
-    if lowered in {"hi", "hello", "hey", "yo", "sup", "something", "test", "ping", "ok", "okay", "st", ")))"}:
+    if lowered in {"hi", "hello", "hey", "yo", "sup", "test", "ping", "ok", "okay", "st", ")))"}:
         return True
-    if len(lowered) < 8:
+    if len(lowered) < 3:
         return True
     if lowered.startswith("<turn_aborted>"):
         return True
