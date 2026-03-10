@@ -41,6 +41,10 @@ aiu() {
   codex-account usage --live "$@"
 }
 
+strproxy() {
+  /Users/fsos/cli-proxy-plus/start-proxy.sh "$@"
+}
+
 cdxlogin() {
   codex-account login "$@"
 }
