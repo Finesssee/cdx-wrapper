@@ -220,6 +220,31 @@ def fit(text: str, width: int) -> str:
     return text[: width - 1] + "…"
 
 
+def table_layout(width: int) -> Dict[str, int]:
+    if width >= 165:
+        label_w, email_w, flags_w, last_w, reset7_w = 14, 27, 14, 16, 12
+    elif width >= 145:
+        label_w, email_w, flags_w, last_w, reset7_w = 12, 24, 12, 14, 11
+    elif width >= 125:
+        label_w, email_w, flags_w, last_w, reset7_w = 10, 20, 10, 12, 10
+    else:
+        label_w, email_w, flags_w, last_w, reset7_w = 8, 16, 8, 10, 9
+
+    prefix = (
+        f"> {'':<{label_w}} {'':<{email_w}} {'':<5} {'':>4} {'':<5} "
+        f"{'':>4} {'':<{reset7_w}} {'':<{flags_w}} {'':>4}  {'':<{last_w}}  "
+    )
+    note_w = max(0, width - len(prefix) - 1)
+    return {
+        "label_w": label_w,
+        "email_w": email_w,
+        "flags_w": flags_w,
+        "last_w": last_w,
+        "reset7_w": reset7_w,
+        "note_w": note_w,
+    }
+
+
 def badges(account: Dict[str, object]) -> str:
     items = []
     if account.get("favorite"):
@@ -409,9 +434,12 @@ def draw(
         stdscr.refresh()
         return
 
+    layout = table_layout(width)
     header_row = (
-        f"{'label':<14} {'email':<27} {'quota':<5} {'5h':>4} {'7d':>4} "
-        f"{'flags':<14} {'sess':>4}  {'last session':<16}  note"
+        f"{'label':<{layout['label_w']}} {'email':<{layout['email_w']}} {'quota':<5} "
+        f"{'5h':>4} {'5r':<5} {'7d':>4} {'7r':<{layout['reset7_w']}} "
+        f"{'flags':<{layout['flags_w']}} {'sess':>4}  {'last session':<{layout['last_w']}}"
+        + ("  note" if layout["note_w"] > 0 else "")
     )
     stdscr.addnstr(5, 0, fit(header_row, width - 1), width - 1, curses.A_UNDERLINE)
 
@@ -423,22 +451,27 @@ def draw(
     for row_i, account in enumerate(filtered_accounts[start : start + visible_rows], start=start):
         y = 6 + row_i - start
         marker = ">" if row_i == index else " "
-        label = fit(str(account.get("label", "")), 14)
-        email = fit(str(account.get("email", "")), 27)
+        label = fit(str(account.get("label", "")), layout["label_w"])
+        email = fit(str(account.get("email", "")), layout["email_w"])
         quota_state = fit(str(account.get("quota_state", "-")), 5)
         quota_5h = fit(str(account.get("quota_5h", "-")), 4)
+        quota_5h_reset = fit(str(account.get("quota_5h_reset", "-")), 5)
         quota_7d = fit(str(account.get("quota_7d", "-")), 4)
-        flags = fit(badges(account), 14)
+        quota_7d_reset = fit(str(account.get("quota_7d_reset", "-")), layout["reset7_w"])
+        flags = fit(badges(account), layout["flags_w"])
         sessions = str(account.get("sessions", "0"))
-        last = fit(str(account.get("last_session", "")), 16)
+        last = fit(str(account.get("last_session", "")), layout["last_w"])
         quota_note = str(account.get("quota_detail", "")).strip()
         note_text = str(account.get("note", "")).strip()
         note_value = f"{note_text} | {quota_note}".strip(" |") if quota_note else note_text
-        note = fit(note_value, max(0, width - 100))
+        note = fit(note_value, layout["note_w"])
         line = (
-            f"{marker} {label:<14} {email:<27} {quota_state:<5} {quota_5h:>4} {quota_7d:>4} "
-            f"{flags:<14} {sessions:>4}  {last:<16}  {note}"
+            f"{marker} {label:<{layout['label_w']}} {email:<{layout['email_w']}} {quota_state:<5} "
+            f"{quota_5h:>4} {quota_5h_reset:<5} {quota_7d:>4} {quota_7d_reset:<{layout['reset7_w']}} "
+            f"{flags:<{layout['flags_w']}} {sessions:>4}  {last:<{layout['last_w']}}"
         )
+        if layout["note_w"] > 0:
+            line += f"  {note}"
         attr = quota_attr(account, row_i == index)
         stdscr.addnstr(y, 0, fit(line, width - 1), width - 1, attr)
 
