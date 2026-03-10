@@ -1330,10 +1330,12 @@ sync_session_names() {
   local session_index="${2:-$GLOBAL_SESSION_INDEX_FILE}"
   local history_file="${3:-$GLOBAL_HISTORY_FILE}"
   local refresh_mode="${4:-missing}"
-  python3 - "$sessions_root" "$session_index" "$history_file" "$refresh_mode" <<'PY'
+  local state_sqlite="${5:-$GLOBAL_STATE_SQLITE_FILE}"
+  python3 - "$sessions_root" "$session_index" "$history_file" "$refresh_mode" "$state_sqlite" <<'PY'
 import json
 import pathlib
 import re
+import sqlite3
 import sys
 from datetime import datetime, timezone
 
@@ -1341,6 +1343,7 @@ sessions_dir = pathlib.Path(sys.argv[1])
 session_index = pathlib.Path(sys.argv[2])
 history_file = pathlib.Path(sys.argv[3])
 refresh_mode = sys.argv[4]
+state_sqlite = pathlib.Path(sys.argv[5])
 
 if not sessions_dir.exists():
     raise SystemExit
@@ -1381,9 +1384,11 @@ def greeting_only_text(text: str) -> bool:
     if not lowered:
         return False
     lowered = lowered.strip(" .,!?:;-)(")
+    if re.fullmatch(r"[)\](}>.:\-_/\\|]+", lowered):
+        return True
     return lowered in {
         "hi", "hello", "hey", "yo", "sup", "test", "ping", "ok", "okay",
-        "o", "k", "proceed", "procee", "yes", "y", "d", "da", ".st", "hi :)))",
+        "o", "k", "proceed", "procee", "yes", "y", "d", "da", ".st", "st", "hi :)))",
     }
 
 def clean_prompt(text: str) -> str:
@@ -1391,6 +1396,7 @@ def clean_prompt(text: str) -> str:
     if not text:
         return ""
 
+    text = re.sub(r"^<turn_aborted>.*$", "", text, flags=re.I)
     text = re.sub(r"https://github\.com/([^/\s]+/[^/\s]+)/issues/(\d+)", r"\1 issue #\2", text)
     text = re.sub(r"https://github\.com/([^/\s]+/[^/\s]+)", r"\1", text)
     text = re.sub(r"https?://\S+", "", text)
@@ -1429,9 +1435,11 @@ def is_placeholder_name(name: str) -> bool:
         return True
     if lowered.startswith("greeting-only · session "):
         return True
-    if lowered in {"hi", "hello", "hey", "yo", "sup", "something", "test", "ping", "ok", "okay"}:
+    if lowered in {"hi", "hello", "hey", "yo", "sup", "something", "test", "ping", "ok", "okay", "st", ")))"}:
         return True
     if len(lowered) < 8:
+        return True
+    if lowered.startswith("<turn_aborted>"):
         return True
     if "# agents.md instructions" in lowered:
         return True
@@ -1547,6 +1555,22 @@ if session_index.exists():
 if serialized != current_serialized:
     session_index.parent.mkdir(parents=True, exist_ok=True)
     session_index.write_text(serialized)
+
+if state_sqlite.exists():
+    try:
+        conn = sqlite3.connect(state_sqlite, timeout=2)
+        try:
+            conn.execute("PRAGMA busy_timeout = 2000")
+            for row in rows:
+                conn.execute(
+                    "UPDATE threads SET title = ? WHERE id = ? AND title != ?",
+                    (row["thread_name"], row["id"], row["thread_name"]),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
 PY
 }
 
