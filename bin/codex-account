@@ -671,6 +671,31 @@ EOF
   printf '%s\n' "$zdotdir"
 }
 
+ensure_account_shell_bashrc() {
+  local home_dir="$1"
+  local rcfile
+  rcfile="$home_dir/.cdx-bashrc"
+
+  cat >"$rcfile" <<EOF
+[[ -f "$BASE_HOME/.bashrc" ]] && source "$BASE_HOME/.bashrc"
+export HISTFILE="$home_dir/.bash_history"
+EOF
+
+  printf '%s\n' "$rcfile"
+}
+
+preferred_interactive_shell() {
+  if command -v zsh >/dev/null 2>&1; then
+    printf '%s\n' "zsh"
+    return 0
+  fi
+  if command -v bash >/dev/null 2>&1; then
+    printf '%s\n' "bash"
+    return 0
+  fi
+  return 1
+}
+
 exec_with_account_env() {
   local account="$1"
   shift
@@ -2011,13 +2036,21 @@ case "$cmd" in
     shift
     require_account "$@"
     account="$(resolve_account "$1")"
+    account_home_dir=""
+    shell_bin=""
     ensure_home "$account"
-    ensure_shared_config "$(account_home "$account")"
-    ensure_shared_runtime_home "$(account_home "$account")"
+    account_home_dir="$(account_home "$account")"
+    ensure_shared_config "$account_home_dir"
+    ensure_shared_runtime_home "$account_home_dir"
     set_active_account "$account"
     set_touched_account "$account"
-    account_zdotdir="$(ensure_account_shell_zdotdir "$(account_home "$account")")"
-    CDX_ZDOTDIR_OVERRIDE="$account_zdotdir" exec_with_account_env "$account" zsh -i
+    shell_bin="$(preferred_interactive_shell)" || die "no supported interactive shell found (need zsh or bash)"
+    if [[ "$shell_bin" == "zsh" ]]; then
+      account_zdotdir="$(ensure_account_shell_zdotdir "$account_home_dir")"
+      CDX_ZDOTDIR_OVERRIDE="$account_zdotdir" exec_with_account_env "$account" zsh -i
+    fi
+    account_bashrc="$(ensure_account_shell_bashrc "$account_home_dir")"
+    CDX_HISTFILE_OVERRIDE="$account_home_dir/.bash_history" exec_with_account_env "$account" bash --rcfile "$account_bashrc" -i
     ;;
 
   *)
