@@ -95,6 +95,10 @@ cdxactive() {
   codex-account active
 }
 
+cdxuse() {
+  codex-account use "$1"
+}
+
 cdxtouched() {
   codex-account touched
 }

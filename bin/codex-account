@@ -38,6 +38,7 @@ Usage:
   codex-account quota [--all|--active|--touched|<account>...]
   codex-account usage [--live] [interval]
   codex-account active
+  codex-account use <account>
   codex-account touched
   codex-account last
   codex-account doctor
@@ -75,6 +76,7 @@ Examples:
   codex-account usage --live
   codex-account usage --live 1
   codex-account active
+  codex-account use richard
   codex-account last
   codex-account doctor
   codex-account doctor --json
@@ -1095,6 +1097,8 @@ run_resume() {
 run_repick_resume() {
   local account
   account="$(pick_account)"
+  set_active_account "$account"
+  set_touched_account "$account"
   if [[ $# -eq 0 ]]; then
     run_codex "$account" resume
   else
@@ -2214,6 +2218,18 @@ case "$cmd" in
     account="$(get_active_account)"
     [[ -n "$account" ]] || die "no active account recorded yet"
     printf '%s\n' "$account"
+    ;;
+
+  use)
+    shift
+    require_account "$@"
+    account="$(resolve_account "$1")"
+    ensure_home "$account"
+    ensure_shared_config "$(account_home "$account")"
+    ensure_shared_runtime_home "$(account_home "$account")"
+    set_active_account "$account"
+    set_touched_account "$account"
+    printf 'Active account set to: %s\n' "$(display_name "$account")"
     ;;
 
   touched)
