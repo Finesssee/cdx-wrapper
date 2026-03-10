@@ -34,6 +34,8 @@ usage() {
 Usage:
   codex-account list
   codex-account list --json
+  codex-account quota [--all|--active|--touched|<account>...]
+  codex-account usage [--live] [interval]
   codex-account active
   codex-account touched
   codex-account last
@@ -61,6 +63,13 @@ Usage:
 Examples:
   codex-account login
   codex-account list --json
+  codex-account quota
+  codex-account quota --all
+  codex-account quota fin
+  codex-account quota --active
+  codex-account usage
+  codex-account usage --live
+  codex-account usage --live 1
   codex-account active
   codex-account last
   codex-account doctor
@@ -541,6 +550,35 @@ print(values.get(field, ""))
 PY
 }
 
+quota_tool() {
+  local cliproxy_home="${CLIPROXY_HOME:-${BASE_HOME}/cli-proxy-plus}"
+  printf '%s\n' "${CODEX_QUOTA_TOOL:-${cliproxy_home}/codex-usage}"
+}
+
+require_quota_tool() {
+  local tool_path
+  tool_path="$(quota_tool)"
+  [[ -x "$tool_path" ]] || die "codex quota tool not found or not executable: $tool_path"
+  printf '%s\n' "$tool_path"
+}
+
+usage_tool() {
+  local cliproxy_home="${CLIPROXY_HOME:-${BASE_HOME}/cli-proxy-plus}"
+  if [[ "${1:-}" == "--live" ]]; then
+    printf '%s\n' "${AI_USAGE_LIVE_TOOL:-${cliproxy_home}/ai-usage-live}"
+  else
+    printf '%s\n' "${AI_USAGE_TOOL:-${cliproxy_home}/ai-usage}"
+  fi
+}
+
+require_usage_tool() {
+  local mode="${1:-}"
+  local tool_path
+  tool_path="$(usage_tool "$mode")"
+  [[ -x "$tool_path" ]] || die "ai usage tool not found or not executable: $tool_path"
+  printf '%s\n' "$tool_path"
+}
+
 slugify() {
   local raw="${1:-account}"
   python3 - "$raw" <<'PY'
@@ -946,6 +984,112 @@ for row in records:
 PY
 }
 
+run_quota() {
+  local quota_bin
+  quota_bin="$(require_quota_tool)"
+
+  local -a email_filters=()
+  local mode="selected"
+  local arg resolved home_dir email
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --all)
+        mode="all"
+        shift
+        ;;
+      --active)
+        mode="active"
+        shift
+        ;;
+      --touched)
+        mode="touched"
+        shift
+        ;;
+      --json|--watch|--active-only|--local-only|--interval|--warn-primary-below|--warn-secondary-below|--base-url|--management-key|--auth-dir)
+        break
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        break
+        ;;
+      *)
+        resolved="$(resolve_account "$1")"
+        home_dir="$(account_home "$resolved")"
+        ensure_metadata "$resolved"
+        email="$(metadata_field "$home_dir" email)"
+        [[ -n "$email" ]] || die "saved account has no email metadata: $resolved"
+        email_filters+=("$email")
+        shift
+        ;;
+    esac
+  done
+
+  if [[ ${#email_filters[@]} -eq 0 ]]; then
+    case "$mode" in
+      all)
+        exec "$quota_bin" "$@"
+        ;;
+      active)
+        resolved="$(get_active_account)"
+        [[ -n "$resolved" ]] || die "no active account recorded yet"
+        home_dir="$(account_home "$resolved")"
+        ensure_metadata "$resolved"
+        email="$(metadata_field "$home_dir" email)"
+        [[ -n "$email" ]] || die "active account has no email metadata: $resolved"
+        email_filters+=("$email")
+        ;;
+      touched)
+        resolved="$(get_touched_account)"
+        [[ -n "$resolved" ]] || die "no touched account recorded yet"
+        home_dir="$(account_home "$resolved")"
+        ensure_metadata "$resolved"
+        email="$(metadata_field "$home_dir" email)"
+        [[ -n "$email" ]] || die "touched account has no email metadata: $resolved"
+        email_filters+=("$email")
+        ;;
+      *)
+        if [[ -t 0 && -t 1 ]]; then
+          resolved="$(pick_account)"
+          home_dir="$(account_home "$resolved")"
+          ensure_metadata "$resolved"
+          email="$(metadata_field "$home_dir" email)"
+          [[ -n "$email" ]] || die "saved account has no email metadata: $resolved"
+          email_filters+=("$email")
+        else
+          exec "$quota_bin" --active-only "$@"
+        fi
+        ;;
+    esac
+  fi
+
+  local -a cmd=("$quota_bin")
+  for email in "${email_filters[@]}"; do
+    cmd+=("--account" "$email")
+  done
+  cmd+=("$@")
+  exec "${cmd[@]}"
+}
+
+run_usage() {
+  local mode=""
+  if [[ "${1:-}" == "--live" ]]; then
+    mode="--live"
+    shift
+  fi
+
+  local usage_bin
+  usage_bin="$(require_usage_tool "$mode")"
+
+  if [[ "$mode" == "--live" ]]; then
+    exec "$usage_bin" "${@:-5}"
+  fi
+  exec "$usage_bin" "$@"
+}
+
 pick_account() {
   local accounts=()
   local account
@@ -1144,6 +1288,16 @@ case "$cmd" in
     else
       print_account_list
     fi
+    ;;
+
+  quota)
+    shift || true
+    run_quota "$@"
+    ;;
+
+  usage)
+    shift || true
+    run_usage "$@"
     ;;
 
   active)

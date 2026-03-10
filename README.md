@@ -20,6 +20,9 @@ Main commands:
 ```bash
 cdx
 cdx fin
+cdxquota
+cdxquota fin
+cdxquota --all
 cdxpanel
 cdxr fin
 cdxp
@@ -101,6 +104,10 @@ Notes:
 
 - The wrapper itself is portable because it resolves paths relative to the repo location.
 - The machine-specific pieces are the shell rc file and bin dir, which `scripts/install.sh` now detects or lets you override.
+- Quota integration looks for `CLIPROXY_HOME` first and falls back to `~/cli-proxy-plus`. Override the cache path directly with `CODEX_USAGE_CACHE_FILE` or the quota executable with `CODEX_QUOTA_TOOL` if your proxy lives somewhere else.
+- Live usage board integration follows the same pathing rules and can be overridden with `AI_USAGE_TOOL` and `AI_USAGE_LIVE_TOOL`.
 - If copied auth tokens are rejected on the VPS, just re-run `cdxlogin` there for the affected accounts.
-- Panel state is richer now: favorites, filter, active badge, touched badge, and a help overlay on `?`.
+- Panel state is richer now: favorites, filter, active badge, touched badge, quota colors, quota-aware sorting, and a help overlay on `?`.
+- Quota is now wired into the wrapper: use `cdxquota`, `codex-account quota`, or use the panel's inline `quota / 5h / 7d` columns. Press `u` for the selected account's full breakdown, `g` to reload cached quota instantly, `G` for a live quota refresh, and `S` to cycle sort mode.
+- The compact combined board is wired in too: use `cdxusage`, `cdxu`, `cdxlive`, or `codex-account usage [--live]`. Inside the panel, press `w` to open the live AI usage board without leaving the `cdx` flow.
 - Session history is still shared globally in the current design, so the panel calls that out as `sessions: shared`.

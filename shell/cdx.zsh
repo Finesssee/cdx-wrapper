@@ -13,6 +13,26 @@ cdxstatus() {
   codex-account status "$1"
 }
 
+cdxquota() {
+  codex-account quota "$@"
+}
+
+cdxq() {
+  codex-account quota "$@"
+}
+
+cdxusage() {
+  codex-account usage "$@"
+}
+
+cdxu() {
+  codex-account usage "$@"
+}
+
+cdxlive() {
+  codex-account usage --live "$@"
+}
+
 cdxlogin() {
   codex-account login "$@"
 }

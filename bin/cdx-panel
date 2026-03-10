@@ -5,10 +5,17 @@ import json
 import os
 import subprocess
 import sys
-from typing import Dict, List
+import time
+from typing import Dict, List, Tuple
 
 
 WRAPPER_BIN = sys.argv[1] if len(sys.argv) > 1 else "codex-account"
+CLIPROXY_HOME = os.environ.get("CLIPROXY_HOME", os.path.join(os.path.expanduser("~"), "cli-proxy-plus"))
+QUOTA_CACHE_FILE = os.environ.get(
+    "CODEX_USAGE_CACHE_FILE",
+    os.path.join(CLIPROXY_HOME, "logs", "codex-usage.latest.json"),
+)
+SORT_MODES = ("urgency", "label", "5h", "7d")
 
 
 def run_capture(*args: str) -> str:
@@ -28,6 +35,146 @@ def run_live(*args: str) -> int:
 def load_accounts() -> List[Dict[str, object]]:
     output = run_capture("list", "--json")
     return json.loads(output)
+
+
+def load_quota_snapshot() -> Dict[str, object]:
+    output = run_capture("quota", "--all", "--json")
+    return json.loads(output)
+
+
+def load_quota_snapshot_from_cache() -> Tuple[Dict[str, object] | None, float | None]:
+    try:
+        with open(QUOTA_CACHE_FILE, "r", encoding="utf-8") as handle:
+            snapshot = json.load(handle)
+        return snapshot, os.path.getmtime(QUOTA_CACHE_FILE)
+    except FileNotFoundError:
+        return None, None
+    except (OSError, json.JSONDecodeError):
+        return None, None
+
+
+def render_percent(value: object) -> str:
+    if value is None or value == "":
+        return "-"
+    return f"{value}%"
+
+
+def quota_row(account_quota: Dict[str, object]) -> Tuple[str, str, str, str]:
+    quota = account_quota.get("quota") or {}
+    alerts = [str(item) for item in (account_quota.get("alerts") or [])]
+    if quota.get("error"):
+        return ("ERR", "-", "-", "quota error")
+
+    primary = quota.get("primary_window") or {}
+    secondary = quota.get("secondary_window") or {}
+    primary_left = render_percent(primary.get("remaining_percent"))
+    secondary_left = render_percent(secondary.get("remaining_percent"))
+
+    if "weekly-exhausted" in alerts:
+        return ("STOP", primary_left, secondary_left, "weekly exhausted")
+    if quota.get("allowed") is False or quota.get("limit_reached"):
+        return ("STOP", primary_left, secondary_left, ",".join(alerts) or "blocked")
+    if alerts:
+        return ("WARN", primary_left, secondary_left, ",".join(alerts))
+    return ("OK", primary_left, secondary_left, quota.get("plan_type") or "")
+
+
+def merge_quota(
+    accounts: List[Dict[str, object]],
+    quota_snapshot: Dict[str, object] | None,
+) -> List[Dict[str, object]]:
+    quota_index: Dict[str, Dict[str, object]] = {}
+    quota_totals = (quota_snapshot or {}).get("quota_totals") or {}
+    for row in (quota_snapshot or {}).get("accounts") or []:
+        email = str(row.get("email") or "").strip()
+        if email:
+            quota_index[email] = row
+
+    merged = []
+    for account in accounts:
+        row = dict(account)
+        quota_match = quota_index.get(str(account.get("email") or "").strip(), {})
+        state, primary_left, secondary_left, detail = quota_row(quota_match) if quota_match else ("-", "-", "-", "")
+        row["quota_state"] = state
+        row["quota_5h"] = primary_left
+        row["quota_7d"] = secondary_left
+        row["quota_detail"] = detail
+        row["quota_alert"] = state in {"WARN", "STOP", "ERR"}
+        merged.append(row)
+
+    for row in merged:
+        row["quota_summary"] = (
+            f"quota {row['quota_state']} 5h {row['quota_5h']} 7d {row['quota_7d']}"
+        )
+
+    if quota_totals:
+        limited = quota_totals.get("limited", 0)
+        alerts = quota_totals.get("alert_accounts", 0)
+        available = quota_totals.get("available_now", 0)
+        for row in merged:
+            row["quota_totals_summary"] = f"quota ok:{available} alert:{alerts} stop:{limited}"
+
+    return merged
+
+
+def quota_state_rank(state: str) -> int:
+    return {"STOP": 0, "ERR": 1, "WARN": 2, "OK": 3, "-": 4}.get(state, 5)
+
+
+def parse_percent(text: object) -> int:
+    if text is None:
+        return -1
+    value = str(text).strip().rstrip("%")
+    if not value or value == "-":
+        return -1
+    try:
+        return int(value)
+    except ValueError:
+        return -1
+
+
+def sort_accounts(accounts: List[Dict[str, object]], sort_mode: str) -> List[Dict[str, object]]:
+    def key(row: Dict[str, object]) -> tuple:
+        label = str(row.get("label", "")).lower()
+        favorite_bucket = 0 if row.get("favorite") else 1
+        active_bucket = 0 if row.get("active") else 1
+        touched_bucket = 0 if row.get("touched") else 1
+        urgency_rank = quota_state_rank(str(row.get("quota_state", "-")))
+        five_hour = parse_percent(row.get("quota_5h"))
+        seven_day = parse_percent(row.get("quota_7d"))
+
+        if sort_mode == "5h":
+            return (five_hour if five_hour >= 0 else 101, urgency_rank, favorite_bucket, label)
+        if sort_mode == "7d":
+            return (seven_day if seven_day >= 0 else 101, urgency_rank, favorite_bucket, label)
+        if sort_mode == "label":
+            return (favorite_bucket, active_bucket, touched_bucket, label)
+        return (urgency_rank, five_hour if five_hour >= 0 else 101, seven_day if seven_day >= 0 else 101, favorite_bucket, active_bucket, touched_bucket, label)
+
+    return sorted(accounts, key=key)
+
+
+def next_sort_mode(current: str) -> str:
+    try:
+        idx = SORT_MODES.index(current)
+    except ValueError:
+        return SORT_MODES[0]
+    return SORT_MODES[(idx + 1) % len(SORT_MODES)]
+
+
+def quota_attr(account: Dict[str, object], selected: bool) -> int:
+    base = curses.A_REVERSE if selected else curses.A_NORMAL
+    state = str(account.get("quota_state", "-"))
+    pair_map = {
+        "OK": curses.color_pair(1),
+        "WARN": curses.color_pair(2),
+        "STOP": curses.color_pair(3),
+        "ERR": curses.color_pair(3),
+    }
+    attr = base | pair_map.get(state, 0)
+    if account.get("quota_alert"):
+        attr |= curses.A_BOLD
+    return attr
 
 
 def fit(text: str, width: int) -> str:
@@ -143,12 +290,14 @@ def help_lines() -> List[str]:
     return [
         "Enter launch selected account",
         "r resume selected account",
-        "s status   t sessions   l login new account",
+        "w live usage board",
+        "s status   u quota      t sessions   l login new account",
         "e rename   n note       * favorite toggle",
         "o logout   x remove     c clone",
         "E export   I import archive",
         "/ filter   C clear filter",
-        "a audit    d doctor     g refresh",
+        "a audit    d doctor     g reload cache   G live quota refresh",
+        "S cycle sort: urgency -> label -> 5h -> 7d",
         "? toggle help           q quit",
     ]
 
@@ -161,6 +310,8 @@ def draw(
     message: str,
     filter_query: str,
     show_help: bool,
+    quota_loaded_at: float | None,
+    sort_mode: str,
 ) -> None:
     stdscr.erase()
     height, width = stdscr.getmaxyx()
@@ -170,11 +321,19 @@ def draw(
     if filter_query:
       subtitle = f"/ filter: {filter_query}"
     else:
-      subtitle = "Enter launch  r resume  * favorite  / filter  ? help  q quit"
+      subtitle = "Enter launch  r resume  u quota  w usage  * favorite  / filter  ? help  q quit"
     stdscr.addnstr(2, 0, fit(subtitle, width - 1), width - 1, curses.A_DIM)
+    quota_status = "quota: not loaded"
+    if quota_loaded_at:
+        quota_status = time.strftime("quota cache: %H:%M:%S", time.localtime(quota_loaded_at))
+        summary = next((str(row.get("quota_totals_summary", "")) for row in accounts if row.get("quota_totals_summary")), "")
+        if summary:
+            quota_status = f"{quota_status}  |  {summary}"
+    quota_status = f"{quota_status}  |  sort: {sort_mode}"
+    stdscr.addnstr(3, 0, fit(quota_status, width - 1), width - 1, curses.A_DIM)
 
     if show_help:
-        for line_no, line in enumerate(help_lines(), start=4):
+        for line_no, line in enumerate(help_lines(), start=5):
             if line_no >= height - 2:
                 break
             stdscr.addnstr(line_no, 0, fit(line, width - 1), width - 1)
@@ -183,25 +342,37 @@ def draw(
         stdscr.refresh()
         return
 
-    header_row = f"{'label':<18} {'email':<30} {'flags':<16} {'sess':>4}  {'last session':<16}  note"
-    stdscr.addnstr(4, 0, fit(header_row, width - 1), width - 1, curses.A_UNDERLINE)
+    header_row = (
+        f"{'label':<14} {'email':<27} {'quota':<5} {'5h':>4} {'7d':>4} "
+        f"{'flags':<14} {'sess':>4}  {'last session':<16}  note"
+    )
+    stdscr.addnstr(5, 0, fit(header_row, width - 1), width - 1, curses.A_UNDERLINE)
 
-    visible_rows = max(1, height - 8)
+    visible_rows = max(1, height - 9)
     start = 0
     if index >= visible_rows:
         start = index - visible_rows + 1
 
     for row_i, account in enumerate(filtered_accounts[start : start + visible_rows], start=start):
-        y = 5 + row_i - start
+        y = 6 + row_i - start
         marker = ">" if row_i == index else " "
-        label = fit(str(account.get("label", "")), 18)
-        email = fit(str(account.get("email", "")), 30)
-        flags = fit(badges(account), 16)
+        label = fit(str(account.get("label", "")), 14)
+        email = fit(str(account.get("email", "")), 27)
+        quota_state = fit(str(account.get("quota_state", "-")), 5)
+        quota_5h = fit(str(account.get("quota_5h", "-")), 4)
+        quota_7d = fit(str(account.get("quota_7d", "-")), 4)
+        flags = fit(badges(account), 14)
         sessions = str(account.get("sessions", "0"))
         last = fit(str(account.get("last_session", "")), 16)
-        note = fit(str(account.get("note", "")), max(0, width - 78))
-        line = f"{marker} {label:<18} {email:<30} {flags:<16} {sessions:>4}  {last:<16}  {note}"
-        attr = curses.A_REVERSE if row_i == index else curses.A_NORMAL
+        quota_note = str(account.get("quota_detail", "")).strip()
+        note_text = str(account.get("note", "")).strip()
+        note_value = f"{note_text} | {quota_note}".strip(" |") if quota_note else note_text
+        note = fit(note_value, max(0, width - 100))
+        line = (
+            f"{marker} {label:<14} {email:<27} {quota_state:<5} {quota_5h:>4} {quota_7d:>4} "
+            f"{flags:<14} {sessions:>4}  {last:<16}  {note}"
+        )
+        attr = quota_attr(account, row_i == index)
         stdscr.addnstr(y, 0, fit(line, width - 1), width - 1, attr)
 
     if message:
@@ -219,6 +390,14 @@ def main(stdscr: "curses._CursesWindow") -> int:
         curses.use_default_colors()
     except curses.error:
         pass
+    if curses.has_colors():
+        try:
+            curses.start_color()
+            curses.init_pair(1, curses.COLOR_GREEN, -1)
+            curses.init_pair(2, curses.COLOR_YELLOW, -1)
+            curses.init_pair(3, curses.COLOR_RED, -1)
+        except curses.error:
+            pass
 
     accounts = load_accounts()
     if not accounts:
@@ -230,9 +409,20 @@ def main(stdscr: "curses._CursesWindow") -> int:
     filter_query = ""
     show_help = False
     message = ""
+    sort_mode = "urgency"
+    quota_snapshot: Dict[str, object] | None = None
+    quota_loaded_at: float | None = None
+
+    quota_snapshot, quota_loaded_at = load_quota_snapshot_from_cache()
+    if quota_snapshot is None:
+        message = "Quota cache not ready yet. Panel loaded without quota. Press G for live refresh."
+    else:
+        accounts = merge_quota(accounts, quota_snapshot)
 
     while True:
         accounts = load_accounts()
+        accounts = merge_quota(accounts, quota_snapshot)
+        accounts = sort_accounts(accounts, sort_mode)
         filtered_accounts = filter_accounts(accounts, filter_query)
         if not filtered_accounts:
             filtered_accounts = accounts
@@ -240,7 +430,7 @@ def main(stdscr: "curses._CursesWindow") -> int:
             filter_query = ""
 
         index = find_selected_index(filtered_accounts, selected_account)
-        draw(stdscr, accounts, filtered_accounts, index, message, filter_query, show_help)
+        draw(stdscr, accounts, filtered_accounts, index, message, filter_query, show_help, quota_loaded_at, sort_mode)
         message = ""
         key = stdscr.getch()
 
@@ -262,8 +452,24 @@ def main(stdscr: "curses._CursesWindow") -> int:
             filter_query = ""
             message = "Filter cleared."
             continue
+        if key == ord("S"):
+            sort_mode = next_sort_mode(sort_mode)
+            message = f"Sort mode: {sort_mode}"
+            continue
         if key == ord("g"):
-            message = "Refreshed account list."
+            quota_snapshot, quota_loaded_at = load_quota_snapshot_from_cache()
+            if quota_snapshot is None:
+                message = "Quota cache not available yet."
+            else:
+                message = "Reloaded quota cache."
+            continue
+        if key == ord("G"):
+            try:
+                quota_snapshot = load_quota_snapshot()
+                quota_loaded_at = time.time()
+                message = "Live quota refresh complete."
+            except Exception as exc:
+                message = f"Live quota refresh failed: {exc}"
             continue
         if key == ord("a"):
             pause_for_command(stdscr, "audit")
@@ -286,6 +492,12 @@ def main(stdscr: "curses._CursesWindow") -> int:
             launch_command(stdscr, "resume", account, "--last")
         if key == ord("s"):
             pause_for_command(stdscr, "status", account)
+            continue
+        if key == ord("u"):
+            pause_for_command(stdscr, "quota", account)
+            continue
+        if key == ord("w"):
+            pause_for_command(stdscr, "usage", "--live", "1")
             continue
         if key == ord("t"):
             pause_for_command(stdscr, "sessions", account)
