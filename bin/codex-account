@@ -1451,8 +1451,6 @@ def is_placeholder_name(name: str) -> bool:
         return True
     if "skipped loading" in lowered:
         return True
-    if lowered.startswith(("i need u to", "i need you to", "help me", "can u", "can you", "ok ", "okay ", "fix this", "please ")):
-        return True
     return False
 
 def meaningful_label(texts):
