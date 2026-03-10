@@ -45,6 +45,7 @@ Usage:
   codex-account audit
   codex-account panel
   codex-account pick [codex args...]
+  codex-account smart-resume [SESSION_ID|THREAD_NAME] [PROMPT]
   codex-account repick-resume [SESSION_ID] [PROMPT]
   codex-account resume <account> [resume args...]
   codex-account sessions [account]
@@ -79,6 +80,7 @@ Examples:
   codex-account audit
   codex-account panel
   codex-account pick
+  codex-account smart-resume cliproxyapiplus
   codex-account repick-resume 4f5d8e56-2a0f-4e5d-9c66-123456789abc
   codex-account resume richard
   codex-account resume richard --last
@@ -897,6 +899,76 @@ run_repick_resume() {
   fi
 }
 
+account_cached_quota_state() {
+  local account="$1"
+  local resolved home_dir cache_file
+  resolved="$(resolve_account "$account")"
+  home_dir="$(account_home "$resolved")"
+  ensure_metadata "$resolved"
+  cache_file="$(quota_cache_file)"
+  python3 - "$home_dir" "$cache_file" <<'PY'
+import json
+import pathlib
+import sys
+
+home_dir = pathlib.Path(sys.argv[1])
+cache_path = pathlib.Path(sys.argv[2]).expanduser()
+metadata_path = home_dir / ".codex-account.json"
+
+email = ""
+if metadata_path.exists():
+    try:
+        meta = json.loads(metadata_path.read_text() or "{}")
+    except json.JSONDecodeError:
+        meta = {}
+    email = str(meta.get("email") or "").strip().lower()
+
+if not email or not cache_path.exists():
+    raise SystemExit(1)
+
+try:
+    payload = json.loads(cache_path.read_text() or "{}")
+except json.JSONDecodeError:
+    raise SystemExit(1)
+
+quota_row = {}
+for row in payload.get("accounts") or []:
+    row_email = str(row.get("email") or "").strip().lower()
+    if row_email == email:
+        quota_row = row
+        break
+
+if not quota_row:
+    raise SystemExit(1)
+
+quota = quota_row.get("quota") or {}
+alerts = [str(item) for item in (quota_row.get("alerts") or [])]
+
+if quota.get("error"):
+    state = "ERR"
+elif "weekly-exhausted" in alerts or quota.get("allowed") is False or quota.get("limit_reached"):
+    state = "STOP"
+elif alerts:
+    state = "WARN"
+else:
+    state = "OK"
+
+print(state)
+PY
+}
+
+run_smart_resume() {
+  local active state
+  active="$(get_active_account)"
+  if [[ -n "$active" ]]; then
+    state="$(account_cached_quota_state "$active" 2>/dev/null || true)"
+    if [[ "$state" == "OK" ]]; then
+      run_resume "$active" "$@"
+    fi
+  fi
+  run_repick_resume "$@"
+}
+
 run_panel() {
   exec "$SCRIPT_DIR/cdx-panel" "$0"
 }
@@ -922,28 +994,44 @@ PY
 
 print_sessions() {
   local sessions_root="$GLOBAL_SESSIONS_DIR"
+  local session_index="$GLOBAL_SESSION_INDEX_FILE"
   if [[ $# -ge 1 && -n "${1:-}" ]]; then
     local account="$1"
     local home_dir
     home_dir="$(account_home "$account")"
     sessions_root="$(sessions_dir "$home_dir")"
+    session_index="$(codex_dir "$home_dir")/session_index.jsonl"
   fi
-  python3 - "$sessions_root" <<'PY'
+  python3 - "$sessions_root" "$session_index" <<'PY'
 import json
 import pathlib
 import sys
 from datetime import datetime
 
 sessions_dir = pathlib.Path(sys.argv[1])
+session_index = pathlib.Path(sys.argv[2])
 files = sorted(sessions_dir.rglob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
 
 if not files:
     print("No local sessions saved for this account.")
     raise SystemExit
 
+thread_names = {}
+if session_index.exists():
+    for line in session_index.read_text().splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        session_id = str(row.get("id") or "").strip()
+        if not session_id:
+            continue
+        thread_names[session_id] = str(row.get("thread_name") or "")
+
 for path in files:
     ts = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
     session_id = ""
+    thread_name = ""
     cwd = ""
     try:
       with path.open() as fh:
@@ -953,9 +1041,10 @@ for path in files:
         payload = row.get("payload", {})
         session_id = payload.get("id", "")
         cwd = payload.get("cwd", "")
+        thread_name = thread_names.get(session_id, "")
     except Exception:
       pass
-    print(f"{ts}\t{session_id}\t{cwd or '-'}")
+    print(f"{ts}\t{session_id}\t{thread_name or '-'}\t{cwd or '-'}")
 PY
 }
 
@@ -1636,6 +1725,11 @@ case "$cmd" in
   repick-resume)
     shift || true
     run_repick_resume "$@"
+    ;;
+
+  smart-resume)
+    shift || true
+    run_smart_resume "$@"
     ;;
 
   resume)

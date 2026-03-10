@@ -62,7 +62,7 @@ cdxr() {
         codex-account resume "$account" "$@"
       fi
     else
-      codex-account repick-resume "$@"
+      codex-account smart-resume "$@"
     fi
   fi
 }
