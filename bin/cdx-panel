@@ -381,7 +381,7 @@ def active_summary(accounts: List[Dict[str, object]]) -> str:
 def help_lines() -> List[str]:
     return [
         "Enter launch selected account",
-        "r resume selected account",
+        "r resume selected account   R resume selected account into a pasted session id",
         "w live usage board",
         "s status   u quota      t sessions   l login new account",
         "e rename   n note       * favorite toggle",
@@ -413,7 +413,7 @@ def draw(
     if filter_query:
       subtitle = f"/ filter: {filter_query}"
     else:
-      subtitle = "Enter launch  r resume  u quota  w usage  * favorite  / filter  ? help  q quit"
+      subtitle = "Enter launch  r resume  R resume-id  u quota  w usage  * favorite  / filter  ? help  q quit"
     stdscr.addnstr(2, 0, fit(subtitle, width - 1), width - 1, curses.A_DIM)
     quota_status = "quota: not loaded"
     if quota_loaded_at:
@@ -590,6 +590,12 @@ def main(stdscr: "curses._CursesWindow") -> int:
             launch_command(stdscr, account)
         if key == ord("r"):
             launch_command(stdscr, "resume", account, "--last")
+        if key == ord("R"):
+            session_id = prompt_line(stdscr, f"Session id for {account}")
+            if session_id:
+                launch_command(stdscr, "resume", account, session_id)
+            message = "Resume cancelled."
+            continue
         if key == ord("s"):
             pause_for_command(stdscr, "status", account)
             continue

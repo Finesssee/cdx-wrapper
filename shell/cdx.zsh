@@ -51,10 +51,24 @@ cdxshell() {
 
 cdxr() {
   if [[ $# -eq 0 ]]; then
-    codex-account pick resume --last
+    codex-account repick-resume --last
   else
-    codex-account resume "$@"
+    if codex-account resolve "$1" >/dev/null 2>&1; then
+      local account="$1"
+      shift
+      if [[ $# -eq 0 ]]; then
+        codex-account resume "$account" --last
+      else
+        codex-account resume "$account" "$@"
+      fi
+    else
+      codex-account repick-resume "$@"
+    fi
   fi
+}
+
+cdxresume() {
+  cdxr "$@"
 }
 
 cdxp() {
@@ -63,6 +77,10 @@ cdxp() {
   else
     codex-account "$1" resume "${@:2}"
   fi
+}
+
+cdxsessions() {
+  codex-account sessions "$@"
 }
 
 cdxdoctor() {
