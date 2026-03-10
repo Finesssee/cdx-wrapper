@@ -49,6 +49,7 @@ Usage:
   codex-account repick-resume [SESSION_ID] [PROMPT]
   codex-account resume <account> [resume args...]
   codex-account sessions [account]
+  codex-account sync-session-names
   codex-account cleanup
   codex-account favorite <account> [on|off|toggle]
   codex-account login [--browser|--device] [account]
@@ -86,6 +87,7 @@ Examples:
   codex-account resume richard --last
   codex-account sessions richard
   codex-account sessions
+  codex-account sync-session-names
   codex-account favorite richard on
   codex-account login --browser
   codex-account rename richardtruong2016-at-gmail-dot-com richard
@@ -1168,6 +1170,7 @@ print_sessions() {
     sessions_root="$(sessions_dir "$home_dir")"
     session_index="$(codex_dir "$home_dir")/session_index.jsonl"
   fi
+  sync_session_names "$sessions_root" "$session_index"
   python3 - "$sessions_root" "$session_index" <<'PY'
 import json
 import pathlib
@@ -1214,9 +1217,147 @@ for path in files:
 PY
 }
 
+sync_session_names() {
+  local sessions_root="${1:-$GLOBAL_SESSIONS_DIR}"
+  local session_index="${2:-$GLOBAL_SESSION_INDEX_FILE}"
+  local history_file="${3:-$GLOBAL_HISTORY_FILE}"
+  python3 - "$sessions_root" "$session_index" "$history_file" <<'PY'
+import json
+import pathlib
+import re
+import sys
+from datetime import datetime, timezone
+
+sessions_dir = pathlib.Path(sys.argv[1])
+session_index = pathlib.Path(sys.argv[2])
+history_file = pathlib.Path(sys.argv[3])
+
+if not sessions_dir.exists():
+    raise SystemExit
+
+existing = {}
+if session_index.exists():
+    for line in session_index.read_text().splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        session_id = str(row.get("id") or "").strip()
+        if not session_id:
+            continue
+        existing[session_id] = str(row.get("thread_name") or "").strip()
+
+history_by_session = {}
+if history_file.exists():
+    for line in history_file.read_text().splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        session_id = str(row.get("session_id") or "").strip()
+        text = str(row.get("text") or "").strip()
+        if session_id and text:
+            history_by_session.setdefault(session_id, []).append(text)
+
+def compact(text: str) -> str:
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+def meaningful_label(texts):
+    fallback = ""
+    for raw in texts:
+        text = compact(raw)
+        if not text:
+            continue
+        if not fallback:
+            fallback = text
+        if text.startswith("# AGENTS.md instructions"):
+            continue
+        if text.startswith("<environment_context>"):
+            continue
+        lowered = text.casefold()
+        if lowered in {"hi", "hello", "hey", "yo", "sup", "test", "ping", "ok", "okay"}:
+            continue
+        if len(text) < 12:
+            continue
+        text = re.sub(r"^(hi|hello|hey|yo)[,! .-]+", "", text, flags=re.I).strip()
+        if text:
+            return text[:64].rstrip(" .,!?:;-")
+    if fallback:
+        return fallback[:64].rstrip(" .,!?:;-")
+    return ""
+
+def first_prompt_from_session(path: pathlib.Path) -> str:
+    try:
+        lines = path.read_text().splitlines()[:120]
+    except OSError:
+        return ""
+    texts = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        row_type = row.get("type")
+        if row_type == "event_msg":
+            payload = row.get("payload") or {}
+            if payload.get("type") == "user_message":
+                text = str(payload.get("message") or "")
+                if text:
+                    texts.append(text)
+        elif row_type == "response_item":
+            payload = row.get("payload") or {}
+            if payload.get("type") == "message" and payload.get("role") == "user":
+                content = payload.get("content") or []
+                parts = []
+                if isinstance(content, list):
+                    for item in content:
+                        if isinstance(item, dict) and item.get("type") == "input_text":
+                            part = str(item.get("text") or "")
+                            if part:
+                                parts.append(part)
+                text = " ".join(parts)
+                if text:
+                    texts.append(text)
+    return meaningful_label(texts)
+
+appends = []
+now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+for path in sorted(sessions_dir.rglob("*.jsonl"), key=lambda p: p.stat().st_mtime):
+    try:
+        first = path.read_text().splitlines()[0]
+        row = json.loads(first)
+    except Exception:
+        continue
+    payload = row.get("payload") or {}
+    session_id = str(payload.get("id") or "").strip()
+    cwd = str(payload.get("cwd") or "").strip()
+    if not session_id:
+        continue
+    if existing.get(session_id):
+        continue
+    label = meaningful_label(history_by_session.get(session_id, []))
+    if not label:
+        label = first_prompt_from_session(path)
+    if not label and cwd and cwd not in {"-", ""}:
+        label = pathlib.Path(cwd).name[:64]
+    if not label:
+        continue
+    existing[session_id] = label
+    appends.append({"id": session_id, "thread_name": label, "updated_at": now})
+
+if appends:
+    session_index.parent.mkdir(parents=True, exist_ok=True)
+    with session_index.open("a") as fh:
+        for row in appends:
+            fh.write(json.dumps(row, separators=(",", ":")) + "\n")
+PY
+}
+
 resolve_resume_target() {
   local target="${1:-}"
   [[ -n "$target" ]] || return 1
+  sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" >/dev/null 2>&1 || true
   [[ -f "$GLOBAL_SESSION_INDEX_FILE" ]] || return 1
   python3 - "$GLOBAL_SESSION_INDEX_FILE" "$target" <<'PY'
 import json
@@ -1915,6 +2056,10 @@ case "$cmd" in
       set_touched_account "$account"
       print_sessions "$account"
     fi
+    ;;
+
+  sync-session-names)
+    sync_session_names
     ;;
 
   resolve)
