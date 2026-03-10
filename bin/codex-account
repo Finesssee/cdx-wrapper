@@ -711,6 +711,7 @@ exec_with_account_env() {
   env_histfile="${CDX_HISTFILE_OVERRIDE:-$home_dir/.zsh_history}"
   local -a env_args=(
     "HOME=$home_dir"
+    "REAL_HOME=$BASE_HOME"
     "ZDOTDIR=$env_zdotdir"
     "XDG_CONFIG_HOME=$env_xdg_config_home"
     "GH_CONFIG_DIR=$env_gh_config_dir"
@@ -734,6 +735,7 @@ run_with_account_env() {
   env_histfile="${CDX_HISTFILE_OVERRIDE:-$home_dir/.zsh_history}"
   local -a env_args=(
     "HOME=$home_dir"
+    "REAL_HOME=$BASE_HOME"
     "ZDOTDIR=$env_zdotdir"
     "XDG_CONFIG_HOME=$env_xdg_config_home"
     "GH_CONFIG_DIR=$env_gh_config_dir"
