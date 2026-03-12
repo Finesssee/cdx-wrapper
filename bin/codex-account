@@ -26,6 +26,7 @@ GLOBAL_SQLITE_DIR="$GLOBAL_CODEX_DIR/sqlite"
 GLOBAL_TMP_DIR="$GLOBAL_CODEX_DIR/tmp"
 ACTIVE_ACCOUNT_FILE="$ROOT/.active_account"
 TOUCHED_ACCOUNT_FILE="$ROOT/.touched_account"
+SESSION_PINS_FILE="$ROOT/.session-account-pins.json"
 LAST_ACCOUNT_FILE="$ACTIVE_ACCOUNT_FILE"
 LEGACY_LAST_ACCOUNT_FILE="$ROOT/.last_account"
 
@@ -646,6 +647,141 @@ ensure_shared_runtime_home() {
   mkdir -p "$home_dir/.cache"
 }
 
+latest_session_marker() {
+  python3 - "$GLOBAL_SESSION_INDEX_FILE" <<'PY'
+import json
+import pathlib
+import sys
+
+index_path = pathlib.Path(sys.argv[1])
+if not index_path.exists():
+    raise SystemExit
+
+rows = []
+for line in index_path.read_text().splitlines():
+    try:
+        row = json.loads(line)
+    except json.JSONDecodeError:
+        continue
+    session_id = str(row.get("id") or "").strip()
+    updated_at = str(row.get("updated_at") or "").strip()
+    if session_id and updated_at:
+        rows.append((updated_at, session_id))
+
+if not rows:
+    raise SystemExit
+
+rows.sort(reverse=True)
+updated_at, session_id = rows[0]
+print(f"{session_id}\t{updated_at}")
+PY
+}
+
+set_session_pin() {
+  local session_id="$1"
+  local account="$2"
+  [[ -n "$session_id" ]] || return 0
+  python3 - "$SESSION_PINS_FILE" "$session_id" "$account" <<'PY'
+import json
+import pathlib
+import sys
+from datetime import datetime, timezone
+
+path = pathlib.Path(sys.argv[1])
+session_id = sys.argv[2].strip()
+account = sys.argv[3].strip()
+
+payload = {}
+if path.exists():
+    try:
+        payload = json.loads(path.read_text() or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+
+if not isinstance(payload, dict):
+    payload = {}
+
+payload[session_id] = {
+    "account": account,
+    "updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+}
+
+path.parent.mkdir(parents=True, exist_ok=True)
+tmp = path.with_name(path.name + ".tmp")
+tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+tmp.replace(path)
+PY
+}
+
+get_session_pin() {
+  local session_id="$1"
+  [[ -n "$session_id" ]] || return 1
+  python3 - "$SESSION_PINS_FILE" "$session_id" <<'PY'
+import json
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+session_id = sys.argv[2].strip()
+if not path.exists():
+    raise SystemExit(1)
+
+try:
+    payload = json.loads(path.read_text() or "{}")
+except json.JSONDecodeError:
+    raise SystemExit(1)
+
+entry = payload.get(session_id) or {}
+account = str(entry.get("account") or "").strip()
+if not account:
+    raise SystemExit(1)
+print(account)
+PY
+}
+
+pin_recent_session_for_account() {
+  local account="$1"
+  local before_marker="${2:-}"
+  local explicit_session_id="${3:-}"
+  local after_marker touched_id before_id before_updated after_id after_updated
+
+  if [[ -n "$explicit_session_id" ]]; then
+    set_session_pin "$explicit_session_id" "$account"
+    return 0
+  fi
+
+  after_marker="$(latest_session_marker 2>/dev/null || true)"
+  [[ -n "$after_marker" ]] || return 0
+
+  before_id="${before_marker%%$'\t'*}"
+  before_updated="${before_marker#*$'\t'}"
+  after_id="${after_marker%%$'\t'*}"
+  after_updated="${after_marker#*$'\t'}"
+
+  if [[ -z "$before_marker" ]]; then
+    touched_id="$after_id"
+  elif [[ "$after_id" != "$before_id" || "$after_updated" != "$before_updated" ]]; then
+    touched_id="$after_id"
+  else
+    touched_id=""
+  fi
+
+  [[ -n "$touched_id" ]] || return 0
+  set_session_pin "$touched_id" "$account"
+}
+
+resolve_pinned_resume_account() {
+  local target="${1:-}"
+  local resolved_session pinned_account
+  [[ -n "$target" ]] || return 1
+  resolved_session="$(resolve_resume_target "$target" 2>/dev/null || true)"
+  [[ -n "$resolved_session" ]] || return 1
+  pinned_account="$(get_session_pin "$resolved_session" 2>/dev/null || true)"
+  [[ -n "$pinned_account" ]] || return 1
+  resolve_account "$pinned_account" >/dev/null 2>&1 || return 1
+  printf '%s\t%s\n' "$resolved_session" "$pinned_account"
+}
+
 ensure_account_shell_zdotdir() {
   local home_dir="$1"
   local zdotdir account_zsh_sessions
@@ -1051,35 +1187,43 @@ auto_login() {
 run_codex() {
   local account="$1"
   shift
-  local resolved status
+  local explicit_session_id="${1:-}"
+  shift || true
+  local resolved status before_marker
   resolved="$(resolve_account "$account")"
   ensure_home "$resolved"
   ensure_shared_config "$(account_home "$resolved")"
   ensure_shared_runtime_home "$(account_home "$resolved")"
   set_active_account "$resolved"
   set_touched_account "$resolved"
+  before_marker="$(latest_session_marker 2>/dev/null || true)"
   set +e
   run_with_account_env "$resolved" codex "$@"
   status=$?
   set -e
   sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_HISTORY_FILE" >/dev/null 2>&1 || true
+  pin_recent_session_for_account "$resolved" "$before_marker" "$explicit_session_id" >/dev/null 2>&1 || true
   return "$status"
 }
 
 run_codex_without_remember() {
   local account="$1"
   shift
-  local resolved status
+  local explicit_session_id="${1:-}"
+  shift || true
+  local resolved status before_marker
   resolved="$(resolve_account "$account")"
   ensure_home "$resolved"
   ensure_shared_config "$(account_home "$resolved")"
   ensure_shared_runtime_home "$(account_home "$resolved")"
   set_touched_account "$resolved"
+  before_marker="$(latest_session_marker 2>/dev/null || true)"
   set +e
   run_with_account_env "$resolved" codex "$@"
   status=$?
   set -e
   sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_HISTORY_FILE" >/dev/null 2>&1 || true
+  pin_recent_session_for_account "$resolved" "$before_marker" "$explicit_session_id" >/dev/null 2>&1 || true
   return "$status"
 }
 
@@ -1087,10 +1231,10 @@ run_resume() {
   local account="$1"
   shift || true
   if [[ $# -eq 0 ]]; then
-    run_codex "$account" resume
+    run_codex "$account" "" resume
   else
     normalize_resume_args "$@"
-    run_codex "$account" resume "${RESUME_ARGS[@]}"
+    run_codex "$account" "${RESUME_TARGET_SESSION_ID:-}" resume "${RESUME_ARGS[@]}"
   fi
 }
 
@@ -1100,10 +1244,10 @@ run_repick_resume() {
   set_active_account "$account"
   set_touched_account "$account"
   if [[ $# -eq 0 ]]; then
-    run_codex "$account" resume
+    run_codex "$account" "" resume
   else
     normalize_resume_args "$@"
-    run_codex "$account" resume "${RESUME_ARGS[@]}"
+    run_codex "$account" "${RESUME_TARGET_SESSION_ID:-}" resume "${RESUME_ARGS[@]}"
   fi
 }
 
@@ -1166,7 +1310,15 @@ PY
 }
 
 run_smart_resume() {
-  local active state
+  local active state pinned resolved_session pinned_account
+  if [[ $# -gt 0 && "${1:-}" != -* ]]; then
+    pinned="$(resolve_pinned_resume_account "$1" 2>/dev/null || true)"
+    if [[ -n "$pinned" ]]; then
+      resolved_session="${pinned%%$'\t'*}"
+      pinned_account="${pinned#*$'\t'}"
+      run_resume "$pinned_account" "$resolved_session" "${@:2}"
+    fi
+  fi
   active="$(get_active_account)"
   if [[ -n "$active" ]]; then
     state="$(account_cached_quota_state "$active" 2>/dev/null || true)"
@@ -1203,6 +1355,7 @@ PY
 print_sessions() {
   local sessions_root="$GLOBAL_SESSIONS_DIR"
   local session_index="$GLOBAL_SESSION_INDEX_FILE"
+  local session_pins="$SESSION_PINS_FILE"
   if [[ $# -ge 1 && -n "${1:-}" ]]; then
     local account="$1"
     local home_dir
@@ -1211,7 +1364,7 @@ print_sessions() {
     session_index="$(codex_dir "$home_dir")/session_index.jsonl"
   fi
   sync_session_names "$sessions_root" "$session_index"
-  python3 - "$sessions_root" "$session_index" <<'PY'
+  python3 - "$sessions_root" "$session_index" "$session_pins" "$ROOT" <<'PY'
 import json
 import pathlib
 import sys
@@ -1219,6 +1372,8 @@ from datetime import datetime, timezone
 
 sessions_dir = pathlib.Path(sys.argv[1])
 session_index = pathlib.Path(sys.argv[2])
+session_pins = pathlib.Path(sys.argv[3])
+accounts_root = pathlib.Path(sys.argv[4])
 files = sorted(sessions_dir.rglob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
 
 if not files:
@@ -1236,6 +1391,35 @@ if session_index.exists():
         if not session_id:
             continue
         thread_names[session_id] = str(row.get("thread_name") or "")
+
+pin_index = {}
+if session_pins.exists():
+    try:
+        pin_payload = json.loads(session_pins.read_text() or "{}")
+    except json.JSONDecodeError:
+        pin_payload = {}
+    if isinstance(pin_payload, dict):
+        for session_id, entry in pin_payload.items():
+            if not isinstance(entry, dict):
+                continue
+            account = str(entry.get("account") or "").strip()
+            if account:
+                pin_index[str(session_id).strip()] = account
+
+label_index = {}
+if accounts_root.exists():
+    for path in sorted(accounts_root.iterdir()):
+        if not path.is_dir() or path.name.startswith(".pending."):
+            continue
+        meta_path = path / ".codex-account.json"
+        if not meta_path.exists():
+            continue
+        try:
+            meta = json.loads(meta_path.read_text() or "{}")
+        except json.JSONDecodeError:
+            continue
+        label = str(meta.get("label") or path.name).strip()
+        label_index[path.name] = label
 
 def compact(text: str) -> str:
     return " ".join(text.split()).strip()
@@ -1327,7 +1511,9 @@ for path in files:
     if greeting_only_session(session_texts(path)):
       badges.append("greeting-only")
     badge_text = ",".join(badges) if badges else "-"
-    print(f"{ts}\t{session_id}\t{thread_name or '-'}\t{badge_text}\t{cwd or '-'}")
+    pinned = pin_index.get(session_id, "")
+    pinned_label = label_index.get(pinned, pinned) if pinned else "-"
+    print(f"{ts}\t{session_id}\t{thread_name or '-'}\t{badge_text}\t{cwd or '-'}\t{pinned_label}")
 PY
 }
 
@@ -1581,7 +1767,9 @@ PY
 resolve_resume_target() {
   local target="${1:-}"
   [[ -n "$target" ]] || return 1
-  sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" >/dev/null 2>&1 || true
+  if [[ ! -f "$GLOBAL_SESSION_INDEX_FILE" ]]; then
+    sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" >/dev/null 2>&1 || true
+  fi
   [[ -f "$GLOBAL_SESSION_INDEX_FILE" ]] || return 1
   python3 - "$GLOBAL_SESSION_INDEX_FILE" "$target" <<'PY'
 import json
@@ -1651,6 +1839,7 @@ PY
 }
 
 normalize_resume_args() {
+  RESUME_TARGET_SESSION_ID=""
   RESUME_ARGS=()
   if [[ $# -eq 0 ]]; then
     return 0
@@ -1666,6 +1855,7 @@ normalize_resume_args() {
   local resolved
   resolved="$(resolve_resume_target "$target" 2>/dev/null || true)"
   if [[ -n "$resolved" ]]; then
+    RESUME_TARGET_SESSION_ID="$resolved"
     RESUME_ARGS=("$resolved" "$@")
   else
     RESUME_ARGS=("$target" "$@")
@@ -2262,7 +2452,7 @@ case "$cmd" in
   pick)
     shift
     account="$(pick_account)"
-    run_codex "$account" "$@"
+    run_codex "$account" "" "$@"
     ;;
 
   repick-resume)
@@ -2329,9 +2519,9 @@ case "$cmd" in
       auto_login "$login_flag"
     else
       if [[ -n "$login_flag" ]]; then
-        run_codex "$1" login "$login_flag"
+        run_codex "$1" "" login "$login_flag"
       else
-        run_codex "$1" login
+        run_codex "$1" "" login
       fi
     fi
     ;;
@@ -2406,7 +2596,7 @@ case "$cmd" in
     require_account "$@"
     account="$(resolve_account "$1")"
     if [[ "$logout_force" == "yes" ]] || confirm_action "Log out $(display_name "$account")?"; then
-      run_codex_without_remember "$account" logout
+      run_codex_without_remember "$account" "" logout
     else
       die "logout cancelled"
     fi
@@ -2415,7 +2605,7 @@ case "$cmd" in
   status)
     shift
     require_account "$@"
-    run_codex_without_remember "$1" login status
+    run_codex_without_remember "$1" "" login status
     ;;
 
   shell)
@@ -2442,6 +2632,6 @@ case "$cmd" in
   *)
     account="$1"
     shift || true
-    run_codex "$account" "$@"
+    run_codex "$account" "" "$@"
     ;;
 esac

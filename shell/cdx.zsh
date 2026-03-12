@@ -190,7 +190,7 @@ codex() {
     case "$cmd" in
       resume)
         shift
-        codex-account resume "$selected_account" "$@"
+        codex-account smart-resume "$@"
         return
         ;;
       ""|exec|review|login|logout|fork|cloud)
