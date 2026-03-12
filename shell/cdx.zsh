@@ -4,6 +4,9 @@ alias cdxaccount='codex-account'
 cdx() {
   if [[ $# -eq 0 ]]; then
     codex-account panel
+  elif [[ "$1" == "resume" ]]; then
+    shift
+    codex-account repick-resume "$@"
   else
     codex-account "$@"
   fi

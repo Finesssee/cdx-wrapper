@@ -20,6 +20,8 @@ Main commands:
 ```bash
 cdx
 cdx fin
+cdx resume
+cdx resume cliproxyapiplus
 cdxquota
 cdxquota fin
 cdxquota --all
@@ -124,6 +126,10 @@ Notes:
 - The compact combined board is wired in too: use `cdxusage`, `cdxu`, `cdxlive`, `aiusage`, `aiu`, or `codex-account usage [--live]`. The board now shows snapshot age, per-account 5h/7d deltas since the previous cache snapshot, and a tiny transition strip when an account flips to `STOP`, hits `LOW`, or clears back out. Inside the panel, press `w` to open the live AI usage board without leaving the `cdx` flow.
 - Session history is still shared globally in the current design, so the panel calls that out as `sessions: shared`.
 - Session auth can now be pinned independently from the machine-wide active account. `cdxr <session-id-or-thread-name>` first checks whether that session already has a saved account pin; if it does, it resumes on that pinned account immediately. If not, it falls back to the current active account when healthy, and only then to the quota-aware picker. After a resume or normal wrapped Codex run exits, the latest touched session is auto-pinned back to the account that ran it, so future resumes keep following the same auth choice.
+- There are now three resume shapes:
+  - `cdx resume [session-id-or-thread-name]` = pick account first, then native Codex resume flow
+  - `cdxr [session-id-or-thread-name]` = smart resume (pinned session account, then healthy active account, then picker)
+  - `codex resume ...` = native command surface, but still routed through the wrapper's auth layer in normal shells
 - Resume is less annoying now: `cdxr` opens the account picker first, then drops you into Codex's own resume picker for that chosen account. `cdxr <account>` does the same thing, but pinned to that account. `cdxr <session-id-or-thread-name>` now takes the fast path: pinned session account first, then healthy active account, then picker. Named session targets are resolved against the shared session index first, so commands like `cdxr cliproxyapiplus` can jump straight to the real session id instead of making Codex do a slower fuzzy search after account selection. `cdxresume` is an alias for the same flow, `cdxsessions` shows the shared session list directly with thread names next to exact ids plus the pinned account label when one exists, and inside the panel `R` prompts for a session id and resumes the selected account into it.
 - When `cdxr` falls back to the account picker and you choose a different account, that selection is promoted to the global active account immediately before the resume handoff, so fresh terminals should follow it too.
 - The account picker is quota-aware too: when `cdxr` or `codex-account pick/repick-resume` asks you to choose an account, it now shows cached `OK/WARN/STOP` plus `5h / 7d` remaining so you do not blindly pick a dead account. Choosing a `STOP` account asks for confirmation first.
