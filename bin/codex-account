@@ -677,6 +677,63 @@ print(f"{session_id}\t{updated_at}")
 PY
 }
 
+canonicalize_shared_rollout_paths() {
+  python3 - "$GLOBAL_STATE_SQLITE_FILE" "$ROOT" "$GLOBAL_SESSIONS_DIR" <<'PY'
+import os
+import pathlib
+import sqlite3
+import sys
+
+db_path = pathlib.Path(sys.argv[1])
+accounts_root = pathlib.Path(sys.argv[2])
+global_sessions_dir = pathlib.Path(sys.argv[3])
+
+if not db_path.exists():
+    raise SystemExit(0)
+
+conn = sqlite3.connect(db_path, timeout=2)
+cur = conn.cursor()
+rows = cur.execute(
+    "SELECT id, rollout_path FROM threads WHERE rollout_path LIKE ?",
+    (f"{accounts_root}/%/.codex/sessions/%",),
+).fetchall()
+
+updates = []
+global_prefix = str(global_sessions_dir) + os.sep
+
+for session_id, rollout_path in rows:
+    new_path = None
+    try:
+        resolved = pathlib.Path(rollout_path).resolve()
+    except OSError:
+        resolved = None
+
+    if resolved is not None:
+        resolved_str = str(resolved)
+        if resolved_str.startswith(global_prefix):
+            new_path = resolved_str
+
+    if new_path is None:
+        marker = "/.codex/sessions/"
+        if marker not in rollout_path:
+            continue
+        suffix = rollout_path.split(marker, 1)[1]
+        new_path = str(global_sessions_dir / suffix)
+
+    if new_path != rollout_path:
+        updates.append((new_path, session_id))
+
+if updates:
+    cur.executemany(
+        "UPDATE threads SET rollout_path = ? WHERE id = ?",
+        updates,
+    )
+    conn.commit()
+
+conn.close()
+PY
+}
+
 set_session_pin() {
   local session_id="$1"
   local account="$2"
@@ -1194,6 +1251,7 @@ run_codex() {
   ensure_home "$resolved"
   ensure_shared_config "$(account_home "$resolved")"
   ensure_shared_runtime_home "$(account_home "$resolved")"
+  canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
   set_active_account "$resolved"
   set_touched_account "$resolved"
   before_marker="$(latest_session_marker 2>/dev/null || true)"
@@ -1202,6 +1260,7 @@ run_codex() {
   status=$?
   set -e
   sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_HISTORY_FILE" >/dev/null 2>&1 || true
+  canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
   pin_recent_session_for_account "$resolved" "$before_marker" "$explicit_session_id" >/dev/null 2>&1 || true
   return "$status"
 }
@@ -1216,6 +1275,7 @@ run_codex_without_remember() {
   ensure_home "$resolved"
   ensure_shared_config "$(account_home "$resolved")"
   ensure_shared_runtime_home "$(account_home "$resolved")"
+  canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
   set_touched_account "$resolved"
   before_marker="$(latest_session_marker 2>/dev/null || true)"
   set +e
@@ -1223,6 +1283,7 @@ run_codex_without_remember() {
   status=$?
   set -e
   sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_HISTORY_FILE" >/dev/null 2>&1 || true
+  canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
   pin_recent_session_for_account "$resolved" "$before_marker" "$explicit_session_id" >/dev/null 2>&1 || true
   return "$status"
 }
