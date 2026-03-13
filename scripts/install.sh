@@ -6,10 +6,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BIN_DIR="${CDX_WRAPPER_BIN_DIR:-${HOME}/.local/bin}"
 WRAPPER_LINK="${BIN_DIR}/codex-account"
+DROID_WRAPPER_LINK="${BIN_DIR}/droid-account"
 SOURCE_BLOCK_START="# >>> cdx-wrapper >>>"
 SOURCE_BLOCK_END="# <<< cdx-wrapper <<<"
 SOURCE_LINE="source ${REPO_DIR}/shell/cdx.zsh"
-PATH_LINE='export PATH="$HOME/.local/bin:$PATH"'
+PATH_LINE="export PATH=\"${BIN_DIR}:\$PATH\""
 
 detect_shell_rc() {
   if [[ -n "${CDX_WRAPPER_RC_FILE:-}" ]]; then
@@ -45,6 +46,7 @@ SHELL_RC="$(detect_shell_rc)"
 
 mkdir -p "$BIN_DIR"
 ln -sfn "${REPO_DIR}/bin/codex-account" "$WRAPPER_LINK"
+ln -sfn "${REPO_DIR}/bin/droid-account" "$DROID_WRAPPER_LINK"
 
 touch "$SHELL_RC"
 
@@ -72,6 +74,7 @@ PY
 
 printf 'Installed cdx-wrapper from %s\n' "$REPO_DIR"
 printf 'Linked wrapper: %s -> %s\n' "$WRAPPER_LINK" "${REPO_DIR}/bin/codex-account"
+printf 'Linked wrapper: %s -> %s\n' "$DROID_WRAPPER_LINK" "${REPO_DIR}/bin/droid-account"
 printf 'Updated shell rc: %s\n' "$SHELL_RC"
 printf 'Run: source %s\n' "$SHELL_RC"
 printf 'Override defaults with CDX_WRAPPER_BIN_DIR or CDX_WRAPPER_RC_FILE if needed.\n'

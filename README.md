@@ -5,8 +5,10 @@ Local Codex CLI account wrapper for switching ChatGPT-backed Codex identities wi
 This repo currently provides:
 
 - `bin/codex-account`
+- `bin/droid-account`
 - `bin/cdx-panel`
 - `shell/cdx.zsh`
+- `shell/ddx.zsh`
 
 The design goal is:
 
@@ -47,23 +49,37 @@ cdxremove fin-backup
 cdxlast
 strproxy
 cdxaccount doctor
+ddx
+ddxlogin
+ddxuse alt
+ddxactive
+ddxshell alt
+ddx resume
+ddx resume 0927d392-f965-4bda-9856-870dd26c7021
+ddxr 0927d392-f965-4bda-9856-870dd26c7021
+ddxsessions
+ddxusage
 ```
 
 Repo layout:
 
 - `bin/codex-account`: main wrapper
+- `bin/droid-account`: Droid account wrapper
 - `bin/cdx-panel`: keyboard-driven account control panel
 - `scripts/install.sh`: install the wrapper into your shell rc and link `codex-account`
-- `shell/cdx.zsh`: shell aliases/functions
+- `shell/cdx.zsh`: Codex shell aliases/functions
+- `shell/ddx.zsh`: Droid shell aliases/functions
 
 Current machine paths:
 
 - shared Codex state: `~/.codex`
 - per-account auth roots: `~/.codex-accounts`
+- per-account Droid roots: `~/.droid-accounts`
 
 Shell support:
 
 - `shell/cdx.zsh` is intended for `zsh` and works fine in typical Linux/macOS shells.
+- `shell/ddx.zsh` is sourced from `cdx.zsh`, so one shell block enables both wrappers.
 - `scripts/install.sh` auto-detects `~/.zshrc` or `~/.bashrc`.
 - On Windows, use WSL or Git Bash for this wrapper. Native PowerShell/CMD support is not wired up yet.
 - You can override installer targets with `CDX_WRAPPER_BIN_DIR` and `CDX_WRAPPER_RC_FILE`.
@@ -117,6 +133,7 @@ Notes:
 - `strproxy` is the short helper for `${CLIPROXY_HOME:-~/cli-proxy-plus}/start-proxy-bg.sh`, so it starts the local proxy detached in the background and returns your shell immediately.
 - `ampproxy` and `ampx` run the local `amp` CLI through your local CLIProxyAPIPlus setup by reading the proxy port and proxy API key from `${CLIPROXY_HOME:-~/cli-proxy-plus}/config.yaml`, then exporting `AMP_URL` and `AMP_API_KEY` for that invocation only.
 - `cdxuse <account>` is the explicit "make this the global active Codex account" switch. `cdxr` and other wrapped launches already update the active account when they repick, but `cdxuse` gives you a simple machine-wide override without needing to launch or resume anything.
+- `ddxuse <account>` is the matching Droid override. Plain `droid` in a wrapped shell follows the active Droid account in the same way plain `codex` follows the active Codex account.
 - Account sessions now use a shared dev-environment layer from the real home: interactive account shells use a tiny wrapper around the host shell (`zsh` on macOS, `bash` fallback elsewhere) so they still source the real shell config but restore account-local history, `XDG_CONFIG_HOME` and `GH_CONFIG_DIR` point at the real `~/.config`, and real-home `.ssh`, `.npmrc`, and `.acpx` are shared only if they actually exist. `REAL_HOME` is also exported to the real machine home so agents can safely target paths like `$REAL_HOME/Desktop/...` while `HOME` stays account-local. Codex auth and `.codex` state still stay account-local under `~/.codex-accounts/<account>`.
 - Old account-local shell/config files are intentionally left in place as backups when the wrapper switches a path over to the shared model. They are no longer the active source of truth once the shared env layer is in effect.
 - If copied auth tokens are rejected on the VPS, just re-run `cdxlogin` there for the affected accounts.
@@ -127,6 +144,13 @@ Notes:
 - Session history is still shared globally in the current design, so the panel calls that out as `sessions: shared`.
 - Session auth can now be pinned independently from the machine-wide active account. `cdxr <session-id-or-thread-name>` first checks whether that session already has a saved account pin; if it does, it resumes on that pinned account immediately. If not, it falls back to the current active account when healthy, and only then to the quota-aware picker. After a resume or normal wrapped Codex run exits, the latest touched session is auto-pinned back to the account that ran it, so future resumes keep following the same auth choice.
 - Wrapped Codex launches now also normalize shared rollout paths back to the global `~/.codex/sessions/...` root before and after launch. That keeps the shared state DB from accumulating account-local symlink paths and cuts down on slow native resume read-repair churn.
+- Droid has a parallel wrapper now, but its storage model is separate from Codex on purpose:
+  - account roots live under `~/.droid-accounts/<account>`
+  - auth is isolated per account in `<account>/.factory/auth.encrypted`
+  - sessions/history are shared by default with the real `~/.factory`, with per-account opt-out via `droid-account sharing <account> isolated`
+  - `ddx resume` is picker-first, while `ddxr` is the smart pinned/active-account path
+  - `ddxsessions` reads the shared Droid sessions and shows pinned account labels
+  - plain `droid` in a wrapped shell routes through the active Droid account unless you bypass the wrapper with `command droid`
 - There are now three resume shapes:
   - `cdx resume [session-id-or-thread-name]` = pick account first, then native Codex resume flow
   - `cdxr [session-id-or-thread-name]` = smart resume (pinned session account, then healthy active account, then picker)

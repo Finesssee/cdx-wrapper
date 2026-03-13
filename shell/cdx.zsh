@@ -1,6 +1,15 @@
 # Codex account helpers. Auth stays per-account; the rest of Codex state is shared.
 alias cdxaccount='codex-account'
 
+__CDX_WRAPPER_SHELL_DIR="${CDX_WRAPPER_SHELL_DIR:-$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)}"
+
+if [[ -z "${__DDX_WRAPPER_LOADED:-}" ]]; then
+  __DDX_WRAPPER_LOADED=1
+  if [[ -f "${__CDX_WRAPPER_SHELL_DIR}/ddx.zsh" ]]; then
+    source "${__CDX_WRAPPER_SHELL_DIR}/ddx.zsh"
+  fi
+fi
+
 cdx() {
   if [[ $# -eq 0 ]]; then
     codex-account panel
