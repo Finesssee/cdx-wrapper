@@ -16,6 +16,7 @@ QUOTA_CACHE_FILE = os.environ.get(
     "CODEX_USAGE_CACHE_FILE",
     os.path.join(CLIPROXY_HOME, "logs", "codex-usage.latest.json"),
 )
+QUOTA_CACHE_MAX_AGE_SECONDS = int(os.environ.get("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "75"))
 SORT_MODES = ("urgency", "label", "5h", "7d")
 
 
@@ -65,6 +66,12 @@ def load_quota_snapshot_from_cache() -> Tuple[Dict[str, object] | None, float | 
         return None, None
     except (OSError, json.JSONDecodeError):
         return None, None
+
+
+def cache_is_fresh(loaded_at: float | None) -> bool:
+    if loaded_at is None:
+        return False
+    return (time.time() - loaded_at) <= QUOTA_CACHE_MAX_AGE_SECONDS
 
 
 def render_percent(value: object) -> str:
@@ -514,9 +521,17 @@ def main(stdscr: "curses._CursesWindow") -> int:
     quota_loaded_at: float | None = None
 
     quota_snapshot, quota_loaded_at = load_quota_snapshot_from_cache()
-    if quota_snapshot is None:
-        message = "Quota cache not ready yet. Panel loaded without quota. Press G for live refresh."
-    else:
+    if quota_snapshot is None or not cache_is_fresh(quota_loaded_at):
+        try:
+            quota_snapshot = load_quota_snapshot()
+            quota_loaded_at = time.time()
+            message = "Quota cache refreshed."
+        except Exception as exc:
+            if quota_snapshot is None:
+                message = f"Quota cache not ready yet. Panel loaded without quota. ({exc})"
+            else:
+                message = "Quota cache is stale. Showing stale quota until refresh succeeds."
+    if quota_snapshot is not None:
         accounts = merge_quota(accounts, quota_snapshot)
 
     while True:
@@ -560,6 +575,13 @@ def main(stdscr: "curses._CursesWindow") -> int:
             quota_snapshot, quota_loaded_at = load_quota_snapshot_from_cache()
             if quota_snapshot is None:
                 message = "Quota cache not available yet."
+            elif not cache_is_fresh(quota_loaded_at):
+                try:
+                    quota_snapshot = load_quota_snapshot()
+                    quota_loaded_at = time.time()
+                    message = "Quota cache refreshed."
+                except Exception as exc:
+                    message = f"Quota cache stale and refresh failed: {exc}"
             else:
                 message = "Reloaded quota cache."
             continue

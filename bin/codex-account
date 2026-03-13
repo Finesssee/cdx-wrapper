@@ -1000,6 +1000,52 @@ quota_cache_file() {
   printf '%s\n' "${CODEX_USAGE_CACHE_FILE:-${cliproxy_home}/logs/codex-usage.latest.json}"
 }
 
+quota_cache_max_age_seconds() {
+  printf '%s\n' "${CODEX_USAGE_CACHE_MAX_AGE_SECONDS:-75}"
+}
+
+quota_cache_age_seconds() {
+  local cache_file="$1"
+  python3 - "$cache_file" <<'PY'
+import pathlib
+import sys
+import time
+
+path = pathlib.Path(sys.argv[1]).expanduser()
+try:
+    stat = path.stat()
+except FileNotFoundError:
+    print("")
+    raise SystemExit
+except OSError:
+    print("")
+    raise SystemExit
+
+age = max(time.time() - stat.st_mtime, 0.0)
+print(int(age))
+PY
+}
+
+quota_cache_is_fresh() {
+  local cache_file="$1"
+  local max_age="${2:-$(quota_cache_max_age_seconds)}"
+  local age
+  age="$(quota_cache_age_seconds "$cache_file")"
+  [[ -n "$age" ]] || return 1
+  (( age <= max_age ))
+}
+
+ensure_quota_cache_fresh() {
+  local cache_file quota_bin
+  cache_file="$(quota_cache_file)"
+  quota_bin="$(require_quota_tool)"
+  if quota_cache_is_fresh "$cache_file"; then
+    return 0
+  fi
+  "$quota_bin" --all --json >/dev/null 2>&1 || true
+  quota_cache_is_fresh "$cache_file"
+}
+
 usage_tool() {
   local cliproxy_home="${CLIPROXY_HOME:-${BASE_HOME}/cli-proxy-plus}"
   if [[ "${1:-}" == "--live" ]]; then
@@ -2167,8 +2213,12 @@ EOF
     sessions_hint="no local sessions"
   fi
 
-  local cache_file
+  local cache_file quota_fresh="1"
   cache_file="$(quota_cache_file)"
+  if ! ensure_quota_cache_fresh; then
+    quota_fresh="0"
+    cache_file="/dev/null"
+  fi
 
   local -a rows accounts states five_left seven_left
   local picker_sep=$'\x1f'
@@ -2254,7 +2304,11 @@ PY
   while true; do
     printf '%sChoose a Codex account%s\n' "$(picker_color bold)" "$(picker_color reset)" >&2
     printf '  %s%s%s\n' "$(picker_color dim)" "$sessions_hint" "$(picker_color reset)" >&2
-    printf '  %sSTOP%s asks for confirmation before use.\n' "$(picker_color red)" "$(picker_color reset)" >&2
+    if [[ "$quota_fresh" == "1" ]]; then
+      printf '  %sSTOP%s asks for confirmation before use.\n' "$(picker_color red)" "$(picker_color reset)" >&2
+    else
+      printf '  %sQuota cache is stale%s — showing unverified account states.\n' "$(picker_color yellow)" "$(picker_color reset)" >&2
+    fi
     printf '\n' >&2
     printf '  %-3s %-10s %-6s %-5s %-5s %-38s %s\n' "#" "label" "state" "5h" "7d" "email" "note" >&2
     printf '  %-3s %-10s %-6s %-5s %-5s %-38s %s\n' "---" "----------" "------" "-----" "-----" "--------------------------------------" "--------------------" >&2
@@ -2284,7 +2338,7 @@ PY
     selected_state="${states[$((choice - 1))]}"
     selected_five="${five_left[$((choice - 1))]}"
     selected_seven="${seven_left[$((choice - 1))]}"
-    if [[ "$selected_state" == "STOP" ]]; then
+    if [[ "$quota_fresh" == "1" && "$selected_state" == "STOP" ]]; then
       if confirm_action "That account is STOP (5h ${selected_five:-'-'} / 7d ${selected_seven:-'-'}). Use it anyway?"; then
         printf '%s\n' "${accounts[$((choice - 1))]}"
         return 0
