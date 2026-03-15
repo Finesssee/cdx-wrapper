@@ -1,5 +1,6 @@
 # Codex account helpers. Auth stays per-account; the rest of Codex state is shared.
 alias cdxaccount='codex-account'
+alias cdxauthbin='codex-auth'
 
 __CDX_WRAPPER_SHELL_DIR="${CDX_WRAPPER_SHELL_DIR:-$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)}"
 
@@ -27,6 +28,14 @@ cdxstatus() {
 
 cdxquota() {
   codex-account quota "$@"
+}
+
+cdxauth() {
+  codex-auth "$@"
+}
+
+cdxmirror() {
+  codex-auth mirror-base "$@"
 }
 
 cdxq() {

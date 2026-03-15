@@ -4,8 +4,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-BIN_DIR="${CDX_WRAPPER_BIN_DIR:-${HOME}/.local/bin}"
+HOST_HOME="${REAL_HOME:-$HOME}"
+BIN_DIR="${CDX_WRAPPER_BIN_DIR:-${HOST_HOME}/.local/bin}"
 WRAPPER_LINK="${BIN_DIR}/codex-account"
+AUTH_LINK="${BIN_DIR}/codex-auth"
+SESSION_LINK="${BIN_DIR}/codex-session"
 DROID_WRAPPER_LINK="${BIN_DIR}/droid-account"
 SOURCE_BLOCK_START="# >>> cdx-wrapper >>>"
 SOURCE_BLOCK_END="# <<< cdx-wrapper <<<"
@@ -25,18 +28,18 @@ detect_shell_rc() {
 
   case "$shell_name" in
     zsh)
-      printf '%s/.zshrc\n' "$HOME"
+      printf '%s/.zshrc\n' "$HOST_HOME"
       ;;
     bash)
-      printf '%s/.bashrc\n' "$HOME"
+      printf '%s/.bashrc\n' "$HOST_HOME"
       ;;
     *)
-      if [[ -f "${HOME}/.zshrc" ]]; then
-        printf '%s/.zshrc\n' "$HOME"
-      elif [[ -f "${HOME}/.bashrc" ]]; then
-        printf '%s/.bashrc\n' "$HOME"
+      if [[ -f "${HOST_HOME}/.zshrc" ]]; then
+        printf '%s/.zshrc\n' "$HOST_HOME"
+      elif [[ -f "${HOST_HOME}/.bashrc" ]]; then
+        printf '%s/.bashrc\n' "$HOST_HOME"
       else
-        printf '%s/.zshrc\n' "$HOME"
+        printf '%s/.zshrc\n' "$HOST_HOME"
       fi
       ;;
   esac
@@ -46,6 +49,8 @@ SHELL_RC="$(detect_shell_rc)"
 
 mkdir -p "$BIN_DIR"
 ln -sfn "${REPO_DIR}/bin/codex-account" "$WRAPPER_LINK"
+ln -sfn "${REPO_DIR}/bin/codex-auth" "$AUTH_LINK"
+ln -sfn "${REPO_DIR}/bin/codex-session" "$SESSION_LINK"
 ln -sfn "${REPO_DIR}/bin/droid-account" "$DROID_WRAPPER_LINK"
 
 touch "$SHELL_RC"
@@ -74,6 +79,8 @@ PY
 
 printf 'Installed cdx-wrapper from %s\n' "$REPO_DIR"
 printf 'Linked wrapper: %s -> %s\n' "$WRAPPER_LINK" "${REPO_DIR}/bin/codex-account"
+printf 'Linked wrapper: %s -> %s\n' "$AUTH_LINK" "${REPO_DIR}/bin/codex-auth"
+printf 'Linked wrapper: %s -> %s\n' "$SESSION_LINK" "${REPO_DIR}/bin/codex-session"
 printf 'Linked wrapper: %s -> %s\n' "$DROID_WRAPPER_LINK" "${REPO_DIR}/bin/droid-account"
 printf 'Updated shell rc: %s\n' "$SHELL_RC"
 printf 'Run: source %s\n' "$SHELL_RC"

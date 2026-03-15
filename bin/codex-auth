@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+BASE_HOME = Path(os.environ.get("CODEX_BASE_HOME", SCRIPT_DIR.parent.parent)).resolve()
+ROOT = Path(os.environ.get("CODEX_ACCOUNT_ROOT", str(BASE_HOME / ".codex-accounts"))).expanduser()
+GLOBAL_CODEX_DIR = BASE_HOME / ".codex"
+ACTIVE_ACCOUNT_FILE = ROOT / ".active_account"
+LEGACY_LAST_ACCOUNT_FILE = ROOT / ".last_account"
+CACHE_FILE = Path(
+    os.environ.get("CODEX_AUTH_HEALTH_CACHE_FILE", str(GLOBAL_CODEX_DIR / "auth_health.json"))
+).expanduser()
+CACHE_MAX_AGE_SECONDS = int(os.environ.get("CODEX_AUTH_HEALTH_CACHE_MAX_AGE_SECONDS", "300"))
+PROBE_WORKDIR = Path(os.environ.get("CODEX_AUTH_PROBE_WORKDIR", "/tmp/codex-empty"))
+PROBE_PROMPT = os.environ.get("CODEX_AUTH_PROBE_PROMPT", "Reply with exactly: hello")
+
+
+def real_codex_bin() -> str:
+    candidate = os.environ.get("REAL_CODEX_BIN", "/usr/bin/codex")
+    if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        return candidate
+    fallback = "/bin/codex"
+    if os.path.isfile(fallback) and os.access(fallback, os.X_OK):
+        return fallback
+    raise SystemExit(f"codex-auth: real codex binary not found ({candidate})")
+
+
+def auth_file(home_dir: Path) -> Path:
+    return home_dir / ".codex" / "auth.json"
+
+
+def metadata_file(home_dir: Path) -> Path:
+    return home_dir / ".codex-account.json"
+
+
+def account_home(account: str) -> Path:
+    return ROOT / account
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def read_json(path: Path, default: Any) -> Any:
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return default
+
+
+def decode_id_token_email(data: dict[str, Any]) -> str:
+    tokens = data.get("tokens") or {}
+    token = str(tokens.get("id_token") or "")
+    if token.count(".") < 2:
+        return ""
+    payload = token.split(".")[1]
+    payload += "=" * (-len(payload) % 4)
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+    except Exception:
+        return ""
+    return str(claims.get("email") or "").strip()
+
+
+def list_accounts() -> list[str]:
+    if not ROOT.exists():
+        return []
+    rows = []
+    for path in sorted(ROOT.iterdir()):
+        if not path.is_dir() or path.name.startswith(".pending."):
+            continue
+        if auth_file(path).exists():
+            rows.append(path.name)
+    return rows
+
+
+def load_metadata(account: str) -> dict[str, Any]:
+    return read_json(metadata_file(account_home(account)), {})
+
+
+def resolve_account(query: str) -> str:
+    if not query:
+        raise SystemExit("codex-auth: missing account")
+    for account in list_accounts():
+        if account == query:
+            return account
+        meta = load_metadata(account)
+        if str(meta.get("label") or "") == query:
+            return account
+        if str(meta.get("email") or "") == query:
+            return account
+    raise SystemExit(f"codex-auth: unknown account: {query}")
+
+
+def read_marker(*paths: Path) -> str:
+    for path in paths:
+        try:
+            value = path.read_text().strip()
+        except OSError:
+            value = ""
+        if value:
+            return value
+    return ""
+
+
+def active_account() -> str:
+    return read_marker(ACTIVE_ACCOUNT_FILE, LEGACY_LAST_ACCOUNT_FILE)
+
+
+def auth_payload(account: str) -> dict[str, Any]:
+    return read_json(auth_file(account_home(account)), {})
+
+
+def account_record(account: str) -> dict[str, Any]:
+    home_dir = account_home(account)
+    payload = auth_payload(account)
+    meta = load_metadata(account)
+    return {
+        "account": account,
+        "label": str(meta.get("label") or account),
+        "email": str(meta.get("email") or decode_id_token_email(payload) or ""),
+        "auth_mode": payload.get("auth_mode"),
+        "last_refresh": payload.get("last_refresh"),
+        "home_dir": str(home_dir),
+        "auth_file": str(auth_file(home_dir)),
+        "active": account == active_account(),
+    }
+
+
+def cache_payload() -> dict[str, Any]:
+    payload = read_json(CACHE_FILE, {})
+    if not isinstance(payload, dict):
+        return {"entries": {}}
+    entries = payload.get("entries") or {}
+    if not isinstance(entries, dict):
+        entries = {}
+    payload["entries"] = entries
+    return payload
+
+
+def write_cache(payload: dict[str, Any]) -> None:
+    CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CACHE_FILE.with_name(f"{CACHE_FILE.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    tmp.replace(CACHE_FILE)
+
+
+def cache_entry_is_fresh(entry: dict[str, Any]) -> bool:
+    checked_at = str(entry.get("checked_at") or "").strip()
+    if not checked_at:
+        return False
+    try:
+        when = datetime.fromisoformat(checked_at.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    age = (datetime.now(timezone.utc) - when).total_seconds()
+    return age <= CACHE_MAX_AGE_SECONDS
+
+
+def classify_probe(output: str, returncode: int) -> tuple[str, list[str], str]:
+    lower = output.casefold()
+    issues: list[str] = []
+    if "refresh_token_reused" in lower:
+        issues.append("refresh_token_reused")
+    if "usage limit" in lower or "purchase more credits" in lower or "try again at" in lower:
+        issues.append("usage_limited")
+    if "token_expired" in lower or "provided authentication token is expired" in lower:
+        issues.append("expired_or_unauthorized")
+    if "401 unauthorized" in lower and "refresh_token_reused" not in lower:
+        issues.append("expired_or_unauthorized")
+
+    if "usage_limited" in issues:
+        status = "usage_limited"
+    elif "refresh_token_reused" in issues:
+        status = "refresh_token_reused"
+    elif "expired_or_unauthorized" in issues or returncode != 0:
+        status = "expired_or_unauthorized"
+    else:
+        status = "healthy"
+
+    if status == "refresh_token_reused":
+        summary = "refresh token reused"
+    elif status == "usage_limited":
+        summary = "usage limited"
+    elif status == "expired_or_unauthorized":
+        summary = "expired or unauthorized"
+    else:
+        summary = ""
+        for line in reversed([line.strip() for line in output.splitlines() if line.strip()]):
+            if line.startswith("tokens used"):
+                continue
+            if re.fullmatch(r"[0-9,]+", line):
+                continue
+            summary = line
+            break
+        if not summary:
+            summary = status
+    return status, issues, summary
+
+
+def run_probe(account: str) -> dict[str, Any]:
+    record = account_record(account)
+    PROBE_WORKDIR.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["HOME"] = str(account_home(account))
+    env["REAL_HOME"] = str(BASE_HOME)
+    cmd = [
+        real_codex_bin(),
+        "exec",
+        "-C",
+        str(PROBE_WORKDIR),
+        "--skip-git-repo-check",
+        PROBE_PROMPT,
+    ]
+    started = time.time()
+    result = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+    duration = round(time.time() - started, 3)
+    combined = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
+    status, issues, summary = classify_probe(combined, result.returncode)
+    return {
+        **record,
+        "status": status,
+        "issues": issues,
+        "usable": result.returncode == 0,
+        "exit_code": result.returncode,
+        "duration_sec": duration,
+        "checked_at": now_iso(),
+        "summary": summary,
+    }
+
+
+def render_rows(rows: list[dict[str, Any]], as_json: bool) -> int:
+    if as_json:
+        print(json.dumps({"generated_at": now_iso(), "accounts": rows}, indent=2))
+        return 0
+    for row in rows:
+        issues = ",".join(row.get("issues") or []) or "-"
+        stale = " stale" if row.get("stale") else ""
+        print(
+            f"{row['account']}\t{row.get('status','-')}{stale}\t"
+            f"{row.get('email','') or '-'}\tissues={issues}\t"
+            f"checked={row.get('checked_at','-')}\t{row.get('summary','-')}"
+        )
+    return 0
+
+
+def target_accounts(args: argparse.Namespace) -> list[str]:
+    if args.all:
+        return list_accounts()
+    if args.active:
+        active = active_account()
+        return [active] if active else []
+    if args.accounts:
+        return [resolve_account(item) for item in args.accounts]
+    active = active_account()
+    return [active] if active else []
+
+
+def command_probe(args: argparse.Namespace) -> int:
+    targets = target_accounts(args)
+    if not targets:
+        raise SystemExit("codex-auth: no target accounts")
+
+    cache = cache_payload()
+    entries = cache["entries"]
+    rows: list[dict[str, Any]] = []
+
+    for account in targets:
+        cached = entries.get(account) or {}
+        if not args.force and cache_entry_is_fresh(cached):
+            row = dict(cached)
+            row["source"] = "cache"
+        else:
+            row = run_probe(account)
+            row["source"] = "live"
+            entries[account] = row
+        rows.append(row)
+
+    cache["generated_at"] = now_iso()
+    write_cache(cache)
+    return render_rows(rows, args.json)
+
+
+def command_summary(args: argparse.Namespace) -> int:
+    targets = target_accounts(args)
+    if not targets:
+        raise SystemExit("codex-auth: no target accounts")
+    cache = cache_payload()
+    entries = cache["entries"]
+    rows = []
+    for account in targets:
+        row = dict(entries.get(account) or account_record(account))
+        row.setdefault("status", "stale_unknown")
+        row["stale"] = not cache_entry_is_fresh(row)
+        rows.append(row)
+    return render_rows(rows, args.json)
+
+
+def command_mirror_base(args: argparse.Namespace) -> int:
+    account = resolve_account(args.account) if args.account else active_account()
+    if not account:
+        raise SystemExit("codex-auth: no active account to mirror")
+    src = auth_file(account_home(account))
+    if not src.exists():
+        raise SystemExit(f"codex-auth: missing auth file for {account}")
+
+    dst = GLOBAL_CODEX_DIR / "auth.json"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    backup = None
+    if dst.exists():
+        backup = dst.with_name(f"auth.json.bak-{datetime.now().strftime('%Y%m%d%H%M%S')}")
+        shutil.copy2(dst, backup)
+    shutil.copy2(src, dst)
+    os.chmod(dst, 0o600)
+
+    payload = {
+        "account": account,
+        "mirrored_to": str(dst),
+        "backup": str(backup) if backup else "",
+        "mirrored_at": now_iso(),
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"Mirrored {account} -> {dst}")
+        if backup:
+            print(f"Backup: {backup}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="codex-auth")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    for name in ("probe", "summary"):
+        sub = subparsers.add_parser(name)
+        sub.add_argument("accounts", nargs="*")
+        sub.add_argument("--all", action="store_true")
+        sub.add_argument("--active", action="store_true")
+        sub.add_argument("--json", action="store_true")
+        if name == "probe":
+            sub.add_argument("--force", action="store_true")
+            sub.set_defaults(func=command_probe)
+        else:
+            sub.set_defaults(func=command_summary)
+
+    mirror = subparsers.add_parser("mirror-base")
+    mirror.add_argument("account", nargs="?")
+    mirror.add_argument("--json", action="store_true")
+    mirror.set_defaults(func=command_mirror_base)
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

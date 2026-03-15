@@ -396,7 +396,7 @@ audit_account() {
   local account="$1"
   local count="${2:-0}"
   local last="${3:-}"
-  local home_dir label email note has_auth logged_in codex_starts
+  local home_dir label email note has_auth logged_in codex_starts auth_state
   local status_output
 
   home_dir="$(account_home "$account")"
@@ -424,13 +424,16 @@ audit_account() {
     logged_in="no"
   fi
 
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  auth_state="$(account_cached_auth_state "$account")"
+
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "${label:-$account}" \
     "$email" \
     "${note:-}" \
     "$has_auth" \
     "$logged_in" \
     "$codex_starts" \
+    "${auth_state:--}" \
     "${count:-0}" \
     "${last:-}"
 }
@@ -441,7 +444,7 @@ audit_accounts() {
 $(session_summary)
 EOF
   local account
-  printf 'label\temail\tnote\thas_auth\tlogged_in\tcodex_starts\tsessions\tlast_session\n'
+  printf 'label\temail\tnote\thas_auth\tlogged_in\tcodex_starts\tauth_health\tsessions\tlast_session\n'
   while IFS= read -r account; do
     audit_account "$account" "$count" "$last"
   done < <(list_accounts)
@@ -651,195 +654,32 @@ ensure_shared_runtime_home() {
 }
 
 latest_session_marker() {
-  python3 - "$GLOBAL_SESSION_INDEX_FILE" <<'PY'
-import json
-import pathlib
-import sys
-
-index_path = pathlib.Path(sys.argv[1])
-if not index_path.exists():
-    raise SystemExit
-
-rows = []
-for line in index_path.read_text().splitlines():
-    try:
-        row = json.loads(line)
-    except json.JSONDecodeError:
-        continue
-    session_id = str(row.get("id") or "").strip()
-    updated_at = str(row.get("updated_at") or "").strip()
-    if session_id and updated_at:
-        rows.append((updated_at, session_id))
-
-if not rows:
-    raise SystemExit
-
-rows.sort(reverse=True)
-updated_at, session_id = rows[0]
-print(f"{session_id}\t{updated_at}")
-PY
+  "$(session_tool)" latest-marker
 }
 
 canonicalize_shared_rollout_paths() {
-  python3 - "$GLOBAL_STATE_SQLITE_FILE" "$ROOT" "$GLOBAL_SESSIONS_DIR" <<'PY'
-import os
-import pathlib
-import sqlite3
-import sys
-
-db_path = pathlib.Path(sys.argv[1])
-accounts_root = pathlib.Path(sys.argv[2])
-global_sessions_dir = pathlib.Path(sys.argv[3])
-
-if not db_path.exists():
-    raise SystemExit(0)
-
-conn = sqlite3.connect(db_path, timeout=2)
-cur = conn.cursor()
-rows = cur.execute(
-    "SELECT id, rollout_path FROM threads WHERE rollout_path LIKE ?",
-    (f"{accounts_root}/%/.codex/sessions/%",),
-).fetchall()
-
-updates = []
-global_prefix = str(global_sessions_dir) + os.sep
-
-for session_id, rollout_path in rows:
-    new_path = None
-    try:
-        resolved = pathlib.Path(rollout_path).resolve()
-    except OSError:
-        resolved = None
-
-    if resolved is not None:
-        resolved_str = str(resolved)
-        if resolved_str.startswith(global_prefix):
-            new_path = resolved_str
-
-    if new_path is None:
-        marker = "/.codex/sessions/"
-        if marker not in rollout_path:
-            continue
-        suffix = rollout_path.split(marker, 1)[1]
-        new_path = str(global_sessions_dir / suffix)
-
-    if new_path != rollout_path:
-        updates.append((new_path, session_id))
-
-if updates:
-    cur.executemany(
-        "UPDATE threads SET rollout_path = ? WHERE id = ?",
-        updates,
-    )
-    conn.commit()
-
-conn.close()
-PY
+  "$(session_tool)" canonicalize-rollout-paths
 }
 
 set_session_pin() {
-  local session_id="$1"
-  local account="$2"
-  [[ -n "$session_id" ]] || return 0
-  python3 - "$SESSION_PINS_FILE" "$session_id" "$account" <<'PY'
-import json
-import pathlib
-import sys
-from datetime import datetime, timezone
-
-path = pathlib.Path(sys.argv[1])
-session_id = sys.argv[2].strip()
-account = sys.argv[3].strip()
-
-payload = {}
-if path.exists():
-    try:
-        payload = json.loads(path.read_text() or "{}")
-    except json.JSONDecodeError:
-        payload = {}
-
-if not isinstance(payload, dict):
-    payload = {}
-
-payload[session_id] = {
-    "account": account,
-    "updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-}
-
-path.parent.mkdir(parents=True, exist_ok=True)
-tmp = path.with_name(path.name + ".tmp")
-tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-tmp.replace(path)
-PY
+  "$(session_tool)" set-pin "$@"
 }
 
 get_session_pin() {
-  local session_id="$1"
-  [[ -n "$session_id" ]] || return 1
-  python3 - "$SESSION_PINS_FILE" "$session_id" <<'PY'
-import json
-import pathlib
-import sys
-
-path = pathlib.Path(sys.argv[1])
-session_id = sys.argv[2].strip()
-if not path.exists():
-    raise SystemExit(1)
-
-try:
-    payload = json.loads(path.read_text() or "{}")
-except json.JSONDecodeError:
-    raise SystemExit(1)
-
-entry = payload.get(session_id) or {}
-account = str(entry.get("account") or "").strip()
-if not account:
-    raise SystemExit(1)
-print(account)
-PY
+  "$(session_tool)" get-pin "$@"
 }
 
 pin_recent_session_for_account() {
-  local account="$1"
-  local before_marker="${2:-}"
-  local explicit_session_id="${3:-}"
-  local after_marker touched_id before_id before_updated after_id after_updated
-
-  if [[ -n "$explicit_session_id" ]]; then
-    set_session_pin "$explicit_session_id" "$account"
-    return 0
-  fi
-
-  after_marker="$(latest_session_marker 2>/dev/null || true)"
-  [[ -n "$after_marker" ]] || return 0
-
-  before_id="${before_marker%%$'\t'*}"
-  before_updated="${before_marker#*$'\t'}"
-  after_id="${after_marker%%$'\t'*}"
-  after_updated="${after_marker#*$'\t'}"
-
-  if [[ -z "$before_marker" ]]; then
-    touched_id="$after_id"
-  elif [[ "$after_id" != "$before_id" || "$after_updated" != "$before_updated" ]]; then
-    touched_id="$after_id"
-  else
-    touched_id=""
-  fi
-
-  [[ -n "$touched_id" ]] || return 0
-  set_session_pin "$touched_id" "$account"
+  "$(session_tool)" pin-recent "$@"
 }
 
 resolve_pinned_resume_account() {
-  local target="${1:-}"
-  local resolved_session pinned_account
-  [[ -n "$target" ]] || return 1
-  resolved_session="$(resolve_resume_target "$target" 2>/dev/null || true)"
-  [[ -n "$resolved_session" ]] || return 1
-  pinned_account="$(get_session_pin "$resolved_session" 2>/dev/null || true)"
-  [[ -n "$pinned_account" ]] || return 1
+  local resolved
+  resolved="$("$(session_tool)" resolve-pinned "${1:-}" 2>/dev/null || true)"
+  [[ -n "$resolved" ]] || return 1
+  local pinned_account="${resolved#*$'\t'}"
   resolve_account "$pinned_account" >/dev/null 2>&1 || return 1
-  printf '%s\t%s\n' "$resolved_session" "$pinned_account"
+  printf '%s\n' "$resolved"
 }
 
 ensure_account_shell_zdotdir() {
@@ -1058,12 +898,59 @@ usage_tool() {
   fi
 }
 
+auth_tool() {
+  printf '%s\n' "${CODEX_AUTH_BIN:-${SCRIPT_DIR}/codex-auth}"
+}
+
+auth_cache_file() {
+  printf '%s\n' "${CODEX_AUTH_HEALTH_CACHE_FILE:-${GLOBAL_CODEX_DIR}/auth_health.json}"
+}
+
+session_tool() {
+  printf '%s\n' "${CODEX_SESSION_BIN:-${SCRIPT_DIR}/codex-session}"
+}
+
 require_usage_tool() {
   local mode="${1:-}"
   local tool_path
   tool_path="$(usage_tool "$mode")"
   [[ -x "$tool_path" ]] || die "ai usage tool not found or not executable: $tool_path"
   printf '%s\n' "$tool_path"
+}
+
+account_cached_auth_state() {
+  local account="$1"
+  python3 - "$account" "$(auth_cache_file)" <<'PY'
+import json
+import pathlib
+import sys
+from datetime import datetime, timezone
+
+account = sys.argv[1]
+cache_path = pathlib.Path(sys.argv[2])
+if not cache_path.exists():
+    print("-")
+    raise SystemExit
+
+try:
+    payload = json.loads(cache_path.read_text() or "{}")
+except json.JSONDecodeError:
+    print("-")
+    raise SystemExit
+
+entry = (payload.get("entries") or {}).get(account) or {}
+status = str(entry.get("status") or "").strip() or "-"
+checked_at = str(entry.get("checked_at") or "").strip()
+if checked_at:
+    try:
+        when = datetime.fromisoformat(checked_at.replace("Z", "+00:00"))
+        age = int((datetime.now(timezone.utc) - when).total_seconds())
+        if age > 300:
+            status = f"{status}:stale"
+    except ValueError:
+        pass
+print(status)
+PY
 }
 
 slugify() {
@@ -1292,139 +1179,42 @@ auto_login() {
 
 post_run_queue_has_jobs() {
   [[ -d "$POST_RUN_QUEUE_DIR" ]] || return 1
-  local -a job_files=()
-  shopt -s nullglob
-  job_files=("$POST_RUN_QUEUE_DIR"/job.*)
-  shopt -u nullglob
-  (( ${#job_files[@]} > 0 ))
+  find "$POST_RUN_QUEUE_DIR" -maxdepth 1 -type f -name 'job.*.json' -print -quit 2>/dev/null | grep -q .
 }
 
 post_run_lock_is_live() {
-  local pid_file="$POST_RUN_LOCK_DIR/pid"
-  [[ -d "$POST_RUN_LOCK_DIR" ]] || return 1
-  [[ -f "$pid_file" ]] || return 0
-
-  local first second now
-  read -r first second <"$pid_file" || return 0
-  if [[ "${first:-}" == "pending" ]]; then
-    now="$(date +%s 2>/dev/null || printf '0')"
-    if [[ "${second:-0}" =~ ^[0-9]+$ ]] && (( now - second <= 30 )); then
-      return 0
-    fi
-    return 1
-  fi
-
-  if [[ "${first:-}" =~ ^[0-9]+$ ]] && kill -0 "$first" 2>/dev/null; then
-    return 0
-  fi
   return 1
 }
 
 clear_stale_post_run_lock() {
-  if [[ -d "$POST_RUN_LOCK_DIR" ]] && ! post_run_lock_is_live; then
-    rm -rf "$POST_RUN_LOCK_DIR"
-  fi
+  :
 }
 
 spawn_post_run_worker_if_needed() {
-  mkdir -p "$POST_RUN_QUEUE_DIR"
-  post_run_queue_has_jobs || return 0
-  clear_stale_post_run_lock
-  if [[ -d "$POST_RUN_LOCK_DIR" ]]; then
-    return 0
-  fi
-  if mkdir "$POST_RUN_LOCK_DIR" 2>/dev/null; then
-    printf 'pending %s\n' "$(date +%s 2>/dev/null || printf '0')" >"$POST_RUN_LOCK_DIR/pid"
-    nohup bash "$SCRIPT_DIR/codex-account" __post-run-drain >/dev/null 2>&1 &
-  fi
+  "$(session_tool)" drain-post-run >/dev/null 2>&1 &
 }
 
 queue_post_run_housekeeping() {
-  local account="$1"
-  local before_marker="${2:-}"
-  local explicit_session_id="${3:-}"
-  mkdir -p "$POST_RUN_QUEUE_DIR"
-  local job_file
-  job_file="$(mktemp "$POST_RUN_QUEUE_DIR/job.XXXXXX")"
-  {
-    printf '%s\n' "$account"
-    printf '%s\n' "$before_marker"
-    printf '%s\n' "$explicit_session_id"
-  } >"$job_file"
-  spawn_post_run_worker_if_needed
+  "$(session_tool)" queue-post-run "$@"
 }
 
 drain_post_run_housekeeping_queue() {
-  mkdir -p "$POST_RUN_QUEUE_DIR" "$POST_RUN_DIR"
-  clear_stale_post_run_lock
-  if [[ ! -d "$POST_RUN_LOCK_DIR" ]]; then
-    mkdir "$POST_RUN_LOCK_DIR" 2>/dev/null || exit 0
-  fi
-  printf '%s\n' "$$" >"$POST_RUN_LOCK_DIR/pid"
-  trap 'rm -rf "$POST_RUN_LOCK_DIR"' EXIT
-
-  while true; do
-    local -a job_files=()
-    shopt -s nullglob
-    job_files=("$POST_RUN_QUEUE_DIR"/job.*)
-    shopt -u nullglob
-
-    if (( ${#job_files[@]} == 0 )); then
-      sleep 1
-      shopt -s nullglob
-      job_files=("$POST_RUN_QUEUE_DIR"/job.*)
-      shopt -u nullglob
-      (( ${#job_files[@]} == 0 )) && break
-    fi
-
-    local -a batch_entries=()
-    local job_file account before_marker explicit_session_id
-    for job_file in "${job_files[@]}"; do
-      [[ -f "$job_file" ]] || continue
-      account=""
-      before_marker=""
-      explicit_session_id=""
-      {
-        IFS= read -r account || true
-        IFS= read -r before_marker || true
-        IFS= read -r explicit_session_id || true
-      } <"$job_file"
-      rm -f "$job_file"
-      [[ -n "$account" ]] || continue
-      batch_entries+=("$account"$'\x1f'"$before_marker"$'\x1f'"$explicit_session_id")
-    done
-
-    perform_post_run_housekeeping_batch "${batch_entries[@]}"
-  done
-
-  trap - EXIT
-  rm -rf "$POST_RUN_LOCK_DIR"
-  spawn_post_run_worker_if_needed
+  "$(session_tool)" drain-post-run
 }
 
 perform_post_run_housekeeping() {
-  local account="$1"
+  local account="${1:-}"
   local before_marker="${2:-}"
   local explicit_session_id="${3:-}"
-  sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_HISTORY_FILE" >/dev/null 2>&1 || true
+  sync_session_names >/dev/null 2>&1 || true
   canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
   pin_recent_session_for_account "$account" "$before_marker" "$explicit_session_id" >/dev/null 2>&1 || true
 }
 
 perform_post_run_housekeeping_batch() {
-  local -a batch_entries=("$@")
-  (( ${#batch_entries[@]} > 0 )) || return 0
-  sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_HISTORY_FILE" >/dev/null 2>&1 || true
-  canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
-
-  local entry account before_marker explicit_session_id rest
-  for entry in "${batch_entries[@]}"; do
-    account="${entry%%$'\x1f'*}"
-    rest="${entry#*$'\x1f'}"
-    before_marker="${rest%%$'\x1f'*}"
-    explicit_session_id="${rest#*$'\x1f'}"
-    [[ -n "$account" ]] || continue
-    pin_recent_session_for_account "$account" "$before_marker" "$explicit_session_id" >/dev/null 2>&1 || true
+  local entry
+  for entry in "$@"; do
+    perform_post_run_housekeeping "$entry"
   done
 }
 
@@ -1762,324 +1552,15 @@ PY
 }
 
 sync_session_names() {
-  local sessions_root="${1:-$GLOBAL_SESSIONS_DIR}"
-  local session_index="${2:-$GLOBAL_SESSION_INDEX_FILE}"
-  local history_file="${3:-$GLOBAL_HISTORY_FILE}"
-  local refresh_mode="${4:-missing}"
-  local state_sqlite="${5:-$GLOBAL_STATE_SQLITE_FILE}"
-  python3 - "$sessions_root" "$session_index" "$history_file" "$refresh_mode" "$state_sqlite" <<'PY'
-import json
-import pathlib
-import re
-import sqlite3
-import sys
-from datetime import datetime, timezone
-
-sessions_dir = pathlib.Path(sys.argv[1])
-session_index = pathlib.Path(sys.argv[2])
-history_file = pathlib.Path(sys.argv[3])
-refresh_mode = sys.argv[4]
-state_sqlite = pathlib.Path(sys.argv[5])
-
-if not sessions_dir.exists():
-    raise SystemExit
-
-existing = {}
-if session_index.exists():
-    for line in session_index.read_text().splitlines():
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        session_id = str(row.get("id") or "").strip()
-        if not session_id:
-            continue
-        existing[session_id] = {
-            "thread_name": str(row.get("thread_name") or "").strip(),
-            "updated_at": str(row.get("updated_at") or "").strip(),
-        }
-
-history_by_session = {}
-if history_file.exists():
-    for line in history_file.read_text().splitlines():
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        session_id = str(row.get("session_id") or "").strip()
-        text = str(row.get("text") or "").strip()
-        if session_id and text:
-            history_by_session.setdefault(session_id, []).append(text)
-
-def compact(text: str) -> str:
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
-
-def greeting_only_text(text: str) -> bool:
-    lowered = compact(text).casefold()
-    if not lowered:
-        return False
-    lowered = lowered.strip(" .,!?:;-)(")
-    if re.fullmatch(r"[)\](}>.:\-_/\\|]+", lowered):
-        return True
-    return lowered in {
-        "hi", "hello", "hey", "yo", "sup", "test", "ping", "ok", "okay",
-        "o", "k", "proceed", "procee", "yes", "y", "d", "da", ".st", "st", "hi :)))",
-    }
-
-def clean_prompt(text: str) -> str:
-    text = compact(text)
-    if not text:
-        return ""
-
-    text = re.sub(r"^<turn_aborted>.*$", "", text, flags=re.I)
-    text = re.sub(r"https://github\.com/([^/\s]+/[^/\s]+)/issues/(\d+)", r"\1 issue #\2", text)
-    text = re.sub(r"https://github\.com/([^/\s]+/[^/\s]+)", r"\1", text)
-    text = re.sub(r"https?://\S+", "", text)
-    text = re.sub(r"[⚠️🔥😭😂🤣]+", " ", text)
-    text = re.sub(r"\b(fucking|fking|fuckin|shit|damn|wtf|lol|lmao)\b", " ", text, flags=re.I)
-    text = re.sub(r"\b(i need u to|i need you to|can u|can you|help me to|help me|please|for me|also|just)\b", " ", text, flags=re.I)
-    text = re.sub(r"\bfix this(?: issue)?\b", " ", text, flags=re.I)
-    text = re.sub(r"(?:⚠\s*)?Skipped loading.*$", "", text, flags=re.I)
-    text = re.sub(r"^(ok|okay|so|well|hey|hi|hello|yo)\b[\s,.:;-]*", "", text, flags=re.I)
-    text = re.sub(r"\s+", " ", text).strip(" .,!?:;-")
-    return text
-
-def format_label(text: str, cwd: str, session_id: str) -> str:
-    text = clean_prompt(text)
-    if not text:
-        return f"greeting-only · session {session_id[:8]}"
-    if greeting_only_text(text):
-        return f"greeting-only · session {session_id[:8]}"
-    if not text:
-        return ""
-    words = text.split()
-    text = " ".join(words[:10]).strip()
-    if len(text) > 56:
-        text = text[:56].rstrip(" .,!?:;-")
-    base = pathlib.Path(cwd).name.strip() if cwd else ""
-    if base and base.casefold() not in {"fsos", "users", "tmp", "home"}:
-        if base.casefold() not in text.casefold():
-            text = f"{base} · {text}"
-    return text[:64].rstrip(" .,!?:;-")
-
-def is_placeholder_name(name: str) -> bool:
-    if not name:
-        return True
-    lowered = name.casefold().strip()
-    if lowered.startswith("session "):
-        return True
-    if lowered.startswith("greeting-only · session "):
-        return True
-    if lowered in {"hi", "hello", "hey", "yo", "sup", "test", "ping", "ok", "okay", "st", ")))"}:
-        return True
-    if len(lowered) < 3:
-        return True
-    if lowered.startswith("<turn_aborted>"):
-        return True
-    if "# agents.md instructions" in lowered:
-        return True
-    if "skipped loading" in lowered:
-        return True
-    return False
-
-def meaningful_label(texts):
-    fallback = ""
-    for raw in texts:
-        text = clean_prompt(raw)
-        if not text:
-            continue
-        if text.startswith("# AGENTS.md instructions"):
-            continue
-        if text.startswith("<environment_context>"):
-            continue
-        if not fallback:
-            fallback = text
-        lowered = text.casefold()
-        if lowered in {"hi", "hello", "hey", "yo", "sup", "test", "ping", "ok", "okay"}:
-            continue
-        if len(text) < 12:
-            continue
-        if text:
-            return text[:64].rstrip(" .,!?:;-")
-    if fallback:
-        return fallback[:64].rstrip(" .,!?:;-")
-    return ""
-
-def first_prompt_from_session(path: pathlib.Path) -> str:
-    try:
-        lines = path.read_text().splitlines()[:120]
-    except OSError:
-        return ""
-    texts = []
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        row_type = row.get("type")
-        if row_type == "event_msg":
-            payload = row.get("payload") or {}
-            if payload.get("type") == "user_message":
-                text = str(payload.get("message") or "")
-                if text:
-                    texts.append(text)
-        elif row_type == "response_item":
-            payload = row.get("payload") or {}
-            if payload.get("type") == "message" and payload.get("role") == "user":
-                content = payload.get("content") or []
-                parts = []
-                if isinstance(content, list):
-                    for item in content:
-                        if isinstance(item, dict) and item.get("type") == "input_text":
-                            part = str(item.get("text") or "")
-                            if part:
-                                parts.append(part)
-                text = " ".join(parts)
-                if text:
-                    texts.append(text)
-    return meaningful_label(texts)
-
-def session_updated_at(path: pathlib.Path) -> str:
-    return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-session_rows = {}
-for path in sorted(sessions_dir.rglob("*.jsonl"), key=lambda p: p.stat().st_mtime):
-    try:
-        first = path.read_text().splitlines()[0]
-        row = json.loads(first)
-    except Exception:
-        continue
-    payload = row.get("payload") or {}
-    session_id = str(payload.get("id") or "").strip()
-    cwd = str(payload.get("cwd") or "").strip()
-    if not session_id:
-        continue
-    current = existing.get(session_id, {})
-    current_name = str(current.get("thread_name") or "").strip()
-    if current_name and refresh_mode != "refresh-bad":
-        label = current_name
-    else:
-        if current_name and refresh_mode == "refresh-bad" and not is_placeholder_name(current_name):
-            label = current_name
-        else:
-            label = meaningful_label(history_by_session.get(session_id, []))
-            if not label:
-                label = first_prompt_from_session(path)
-            label = format_label(label, cwd, session_id)
-            if not label and cwd and cwd not in {"-", ""}:
-                base_name = pathlib.Path(cwd).name.strip()
-                if base_name and base_name.casefold() not in {"fsos", "users", "tmp", "home"}:
-                    label = base_name[:64]
-            if not label:
-                label = f"session {session_id[:8]}"
-    session_rows[session_id] = {
-        "id": session_id,
-        "thread_name": label,
-        "updated_at": session_updated_at(path),
-    }
-
-rows = sorted(session_rows.values(), key=lambda item: item["updated_at"], reverse=True)
-serialized = "\n".join(json.dumps(row, separators=(",", ":")) for row in rows)
-if serialized:
-    serialized += "\n"
-current_serialized = ""
-if session_index.exists():
-    current_serialized = session_index.read_text()
-if serialized != current_serialized:
-    session_index.parent.mkdir(parents=True, exist_ok=True)
-    session_index.write_text(serialized)
-
-if state_sqlite.exists():
-    try:
-        conn = sqlite3.connect(state_sqlite, timeout=2)
-        try:
-            conn.execute("PRAGMA busy_timeout = 2000")
-            for row in rows:
-                conn.execute(
-                    "UPDATE threads SET title = ? WHERE id = ? AND title != ?",
-                    (row["thread_name"], row["id"], row["thread_name"]),
-                )
-            conn.commit()
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        pass
-PY
+  local refresh_flag=""
+  if [[ "${4:-missing}" == "refresh-bad" ]]; then
+    refresh_flag="--refresh-bad"
+  fi
+  "$(session_tool)" sync-names $refresh_flag
 }
 
 resolve_resume_target() {
-  local target="${1:-}"
-  [[ -n "$target" ]] || return 1
-  if [[ ! -f "$GLOBAL_SESSION_INDEX_FILE" ]]; then
-    sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" >/dev/null 2>&1 || true
-  fi
-  [[ -f "$GLOBAL_SESSION_INDEX_FILE" ]] || return 1
-  python3 - "$GLOBAL_SESSION_INDEX_FILE" "$target" <<'PY'
-import json
-import pathlib
-import re
-import sys
-
-index_path = pathlib.Path(sys.argv[1])
-target = sys.argv[2].strip()
-if not target:
-    raise SystemExit(1)
-
-full_id = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
-if full_id.match(target):
-    print(target)
-    raise SystemExit
-
-try:
-    lines = index_path.read_text().splitlines()
-except OSError:
-    raise SystemExit(1)
-
-rows = []
-for line in lines:
-    try:
-        row = json.loads(line)
-    except json.JSONDecodeError:
-        continue
-    session_id = str(row.get("id") or "").strip()
-    thread_name = str(row.get("thread_name") or "").strip()
-    updated_at = str(row.get("updated_at") or "")
-    if session_id:
-        rows.append((session_id, thread_name, updated_at))
-
-if not rows:
-    raise SystemExit(1)
-
-rows.sort(key=lambda item: item[2], reverse=True)
-needle = target.casefold()
-
-def emit_unique(matches):
-    unique = []
-    seen = set()
-    for session_id, _, _ in matches:
-        if session_id in seen:
-            continue
-        seen.add(session_id)
-        unique.append(session_id)
-    if len(unique) == 1:
-        print(unique[0])
-        raise SystemExit
-
-exact_name = [row for row in rows if row[1].casefold() == needle]
-emit_unique(exact_name)
-
-exact_id_prefix = [row for row in rows if row[0].casefold().startswith(needle)]
-emit_unique(exact_id_prefix)
-
-prefix_name = [row for row in rows if row[1].casefold().startswith(needle)]
-emit_unique(prefix_name)
-
-contains_name = [row for row in rows if needle in row[1].casefold()]
-emit_unique(contains_name)
-
-raise SystemExit(1)
-PY
+  "$(session_tool)" resolve-target "${1:-}"
 }
 
 normalize_resume_args() {
