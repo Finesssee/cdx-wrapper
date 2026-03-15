@@ -29,6 +29,9 @@ TOUCHED_ACCOUNT_FILE="$ROOT/.touched_account"
 SESSION_PINS_FILE="$ROOT/.session-account-pins.json"
 LAST_ACCOUNT_FILE="$ACTIVE_ACCOUNT_FILE"
 LEGACY_LAST_ACCOUNT_FILE="$ROOT/.last_account"
+POST_RUN_DIR="$ROOT/.post-run"
+POST_RUN_QUEUE_DIR="$POST_RUN_DIR/queue"
+POST_RUN_LOCK_DIR="$POST_RUN_DIR/worker.lock"
 
 usage() {
   cat <<'EOF'
@@ -1287,6 +1290,144 @@ auto_login() {
   printf 'Saved account as: %s\n' "$final_label"
 }
 
+post_run_queue_has_jobs() {
+  [[ -d "$POST_RUN_QUEUE_DIR" ]] || return 1
+  local -a job_files=()
+  shopt -s nullglob
+  job_files=("$POST_RUN_QUEUE_DIR"/job.*)
+  shopt -u nullglob
+  (( ${#job_files[@]} > 0 ))
+}
+
+post_run_lock_is_live() {
+  local pid_file="$POST_RUN_LOCK_DIR/pid"
+  [[ -d "$POST_RUN_LOCK_DIR" ]] || return 1
+  [[ -f "$pid_file" ]] || return 0
+
+  local first second now
+  read -r first second <"$pid_file" || return 0
+  if [[ "${first:-}" == "pending" ]]; then
+    now="$(date +%s 2>/dev/null || printf '0')"
+    if [[ "${second:-0}" =~ ^[0-9]+$ ]] && (( now - second <= 30 )); then
+      return 0
+    fi
+    return 1
+  fi
+
+  if [[ "${first:-}" =~ ^[0-9]+$ ]] && kill -0 "$first" 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+clear_stale_post_run_lock() {
+  if [[ -d "$POST_RUN_LOCK_DIR" ]] && ! post_run_lock_is_live; then
+    rm -rf "$POST_RUN_LOCK_DIR"
+  fi
+}
+
+spawn_post_run_worker_if_needed() {
+  mkdir -p "$POST_RUN_QUEUE_DIR"
+  post_run_queue_has_jobs || return 0
+  clear_stale_post_run_lock
+  if [[ -d "$POST_RUN_LOCK_DIR" ]]; then
+    return 0
+  fi
+  if mkdir "$POST_RUN_LOCK_DIR" 2>/dev/null; then
+    printf 'pending %s\n' "$(date +%s 2>/dev/null || printf '0')" >"$POST_RUN_LOCK_DIR/pid"
+    nohup bash "$SCRIPT_DIR/codex-account" __post-run-drain >/dev/null 2>&1 &
+  fi
+}
+
+queue_post_run_housekeeping() {
+  local account="$1"
+  local before_marker="${2:-}"
+  local explicit_session_id="${3:-}"
+  mkdir -p "$POST_RUN_QUEUE_DIR"
+  local job_file
+  job_file="$(mktemp "$POST_RUN_QUEUE_DIR/job.XXXXXX")"
+  {
+    printf '%s\n' "$account"
+    printf '%s\n' "$before_marker"
+    printf '%s\n' "$explicit_session_id"
+  } >"$job_file"
+  spawn_post_run_worker_if_needed
+}
+
+drain_post_run_housekeeping_queue() {
+  mkdir -p "$POST_RUN_QUEUE_DIR" "$POST_RUN_DIR"
+  clear_stale_post_run_lock
+  if [[ ! -d "$POST_RUN_LOCK_DIR" ]]; then
+    mkdir "$POST_RUN_LOCK_DIR" 2>/dev/null || exit 0
+  fi
+  printf '%s\n' "$$" >"$POST_RUN_LOCK_DIR/pid"
+  trap 'rm -rf "$POST_RUN_LOCK_DIR"' EXIT
+
+  while true; do
+    local -a job_files=()
+    shopt -s nullglob
+    job_files=("$POST_RUN_QUEUE_DIR"/job.*)
+    shopt -u nullglob
+
+    if (( ${#job_files[@]} == 0 )); then
+      sleep 1
+      shopt -s nullglob
+      job_files=("$POST_RUN_QUEUE_DIR"/job.*)
+      shopt -u nullglob
+      (( ${#job_files[@]} == 0 )) && break
+    fi
+
+    local -a batch_entries=()
+    local job_file account before_marker explicit_session_id
+    for job_file in "${job_files[@]}"; do
+      [[ -f "$job_file" ]] || continue
+      account=""
+      before_marker=""
+      explicit_session_id=""
+      {
+        IFS= read -r account || true
+        IFS= read -r before_marker || true
+        IFS= read -r explicit_session_id || true
+      } <"$job_file"
+      rm -f "$job_file"
+      [[ -n "$account" ]] || continue
+      batch_entries+=("$account"$'\x1f'"$before_marker"$'\x1f'"$explicit_session_id")
+    done
+
+    perform_post_run_housekeeping_batch "${batch_entries[@]}"
+  done
+
+  trap - EXIT
+  rm -rf "$POST_RUN_LOCK_DIR"
+  spawn_post_run_worker_if_needed
+}
+
+perform_post_run_housekeeping() {
+  local account="$1"
+  local before_marker="${2:-}"
+  local explicit_session_id="${3:-}"
+  sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_HISTORY_FILE" >/dev/null 2>&1 || true
+  canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
+  pin_recent_session_for_account "$account" "$before_marker" "$explicit_session_id" >/dev/null 2>&1 || true
+}
+
+perform_post_run_housekeeping_batch() {
+  local -a batch_entries=("$@")
+  (( ${#batch_entries[@]} > 0 )) || return 0
+  sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_HISTORY_FILE" >/dev/null 2>&1 || true
+  canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
+
+  local entry account before_marker explicit_session_id rest
+  for entry in "${batch_entries[@]}"; do
+    account="${entry%%$'\x1f'*}"
+    rest="${entry#*$'\x1f'}"
+    before_marker="${rest%%$'\x1f'*}"
+    explicit_session_id="${rest#*$'\x1f'}"
+    [[ -n "$account" ]] || continue
+    pin_recent_session_for_account "$account" "$before_marker" "$explicit_session_id" >/dev/null 2>&1 || true
+  done
+}
+
 run_codex() {
   local account="$1"
   shift
@@ -1305,9 +1446,7 @@ run_codex() {
   run_with_account_env "$resolved" codex "$@"
   status=$?
   set -e
-  sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_HISTORY_FILE" >/dev/null 2>&1 || true
-  canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
-  pin_recent_session_for_account "$resolved" "$before_marker" "$explicit_session_id" >/dev/null 2>&1 || true
+  queue_post_run_housekeeping "$resolved" "$before_marker" "$explicit_session_id"
   return "$status"
 }
 
@@ -1328,9 +1467,7 @@ run_codex_without_remember() {
   run_with_account_env "$resolved" codex "$@"
   status=$?
   set -e
-  sync_session_names "$GLOBAL_SESSIONS_DIR" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_HISTORY_FILE" >/dev/null 2>&1 || true
-  canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
-  pin_recent_session_for_account "$resolved" "$before_marker" "$explicit_session_id" >/dev/null 2>&1 || true
+  queue_post_run_housekeeping "$resolved" "$before_marker" "$explicit_session_id"
   return "$status"
 }
 
@@ -2573,6 +2710,16 @@ case "$cmd" in
   repick-resume)
     shift || true
     run_repick_resume "$@"
+    ;;
+
+  __post-run)
+    shift || true
+    perform_post_run_housekeeping "${1:-}" "${2:-}" "${3:-}"
+    ;;
+
+  __post-run-drain)
+    shift || true
+    drain_post_run_housekeeping_queue
     ;;
 
   smart-resume)
