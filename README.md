@@ -35,6 +35,8 @@ cdxmirror
 cdxhot --json
 cdxowner pweter
 cdxbootstrap ./cdx-pweter.tar.gz
+cdxaccount mcp-status
+cdxaccount cleanup
 cdxpanel
 cdxr
 cdxr fin
@@ -159,6 +161,7 @@ Notes:
 - Session auth can now be pinned independently from the machine-wide active account. `cdxr <session-id-or-thread-name>` first checks whether that session already has a saved account pin; if it does, it resumes on that pinned account immediately. If not, it falls back to the current active account when healthy, and only then to the quota-aware picker. After a resume or normal wrapped Codex run exits, the latest touched session is auto-pinned back to the account that ran it, so future resumes keep following the same auth choice.
 - Wrapped Codex post-run housekeeping is now queued behind a single background worker instead of running synchronously in the foreground. That keeps normal `codex`/`cdxr` responses fast without letting overlapping session-sync jobs pile up and race on shared state files.
 - Wrapped Codex launches now also normalize shared rollout paths back to the global `~/.codex/sessions/...` root before and after launch. That keeps the shared state DB from accumulating account-local symlink paths and cuts down on slow native resume read-repair churn.
+- Wrapper-owned MCP cleanup is now part of session maintenance too. `codex-session mcp-status` or `codex-account mcp-status` shows stale account-local `morph-mcp` groups that no longer have a live Codex ancestor, `codex-account cleanup` reaps them, and wrapped launches run the same cleanup pass automatically before starting a new Codex process. Global/manual `npx @morphllm/morphmcp` runs are intentionally ignored by default so the janitor only touches wrapper-owned account homes unless you explicitly opt into `--include-global`.
 - The current architecture is split on purpose:
   - `codex-account` owns account launch, active/touched state, login/logout, and compatibility shims
   - `codex-auth` owns real auth-health truth

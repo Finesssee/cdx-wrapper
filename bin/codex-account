@@ -55,6 +55,7 @@ Usage:
   codex-account resume <account> [resume args...]
   codex-account sessions [account]
   codex-account sync-session-names [--refresh-bad]
+  codex-account mcp-status [--json] [--min-age-seconds N]
   codex-account cleanup
   codex-account favorite <account> [on|off|toggle]
   codex-account login [--browser|--device] [account]
@@ -95,6 +96,7 @@ Examples:
   codex-account sessions
   codex-account sync-session-names
   codex-account sync-session-names --refresh-bad
+  codex-account mcp-status
   codex-account favorite richard on
   codex-account login --browser
   codex-account rename richardtruong2016-at-gmail-dot-com richard
@@ -1468,6 +1470,18 @@ perform_post_run_housekeeping_batch() {
   done
 }
 
+cleanup_stale_mcp_processes() {
+  local -a args=()
+  if [[ "${1:-}" == "--quiet" ]]; then
+    args+=("--quiet")
+    shift || true
+  fi
+  if [[ -n "${1:-}" ]]; then
+    args+=("--min-age-seconds" "$1")
+  fi
+  "$(session_tool)" cleanup-stale-mcp "${args[@]}"
+}
+
 run_codex() {
   local account="$1"
   shift
@@ -1479,6 +1493,7 @@ run_codex() {
   ensure_shared_config "$(account_home "$resolved")"
   ensure_shared_runtime_home "$(account_home "$resolved")"
   canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
+  cleanup_stale_mcp_processes --quiet >/dev/null 2>&1 || true
   set_active_account "$resolved"
   set_touched_account "$resolved"
   before_marker="$(latest_session_marker 2>/dev/null || true)"
@@ -1502,6 +1517,7 @@ run_codex_without_remember() {
   ensure_shared_config "$(account_home "$resolved")"
   ensure_shared_runtime_home "$(account_home "$resolved")"
   canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
+  cleanup_stale_mcp_processes --quiet >/dev/null 2>&1 || true
   set_touched_account "$resolved"
   before_marker="$(latest_session_marker 2>/dev/null || true)"
   set +e
@@ -2500,6 +2516,11 @@ case "$cmd" in
     fi
     ;;
 
+  mcp-status)
+    shift || true
+    "$(session_tool)" mcp-status "$@"
+    ;;
+
   resolve)
     shift
     require_account "$@"
@@ -2507,8 +2528,10 @@ case "$cmd" in
     ;;
 
   cleanup)
+    shift || true
     mkdir -p "$ROOT"
     find "$ROOT" -mindepth 1 -maxdepth 1 -type d -name '.pending.*' -exec rm -rf '{}' ';'
+    cleanup_stale_mcp_processes "$@"
     ;;
 
   login)
