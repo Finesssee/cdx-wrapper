@@ -33,6 +33,9 @@ def real_codex_bin() -> str:
     candidate = os.environ.get("REAL_CODEX_BIN", "/usr/bin/codex")
     if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
         return candidate
+    path_candidate = shutil.which("codex")
+    if path_candidate:
+        return path_candidate
     fallback = "/bin/codex"
     if os.path.isfile(fallback) and os.access(fallback, os.X_OK):
         return fallback
