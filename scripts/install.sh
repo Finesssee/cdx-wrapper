@@ -10,6 +10,7 @@ WRAPPER_LINK="${BIN_DIR}/codex-account"
 AUTH_LINK="${BIN_DIR}/codex-auth"
 SESSION_LINK="${BIN_DIR}/codex-session"
 DROID_WRAPPER_LINK="${BIN_DIR}/droid-account"
+PANEL_LINK="${BIN_DIR}/cdx-panel"
 SOURCE_BLOCK_START="# >>> cdx-wrapper >>>"
 SOURCE_BLOCK_END="# <<< cdx-wrapper <<<"
 SOURCE_LINE="source ${REPO_DIR}/shell/cdx.zsh"
@@ -52,6 +53,7 @@ ln -sfn "${REPO_DIR}/bin/codex-account" "$WRAPPER_LINK"
 ln -sfn "${REPO_DIR}/bin/codex-auth" "$AUTH_LINK"
 ln -sfn "${REPO_DIR}/bin/codex-session" "$SESSION_LINK"
 ln -sfn "${REPO_DIR}/bin/droid-account" "$DROID_WRAPPER_LINK"
+ln -sfn "${REPO_DIR}/bin/cdx-panel" "$PANEL_LINK"
 
 touch "$SHELL_RC"
 
@@ -82,6 +84,7 @@ printf 'Linked wrapper: %s -> %s\n' "$WRAPPER_LINK" "${REPO_DIR}/bin/codex-accou
 printf 'Linked wrapper: %s -> %s\n' "$AUTH_LINK" "${REPO_DIR}/bin/codex-auth"
 printf 'Linked wrapper: %s -> %s\n' "$SESSION_LINK" "${REPO_DIR}/bin/codex-session"
 printf 'Linked wrapper: %s -> %s\n' "$DROID_WRAPPER_LINK" "${REPO_DIR}/bin/droid-account"
+printf 'Linked wrapper: %s -> %s\n' "$PANEL_LINK" "${REPO_DIR}/bin/cdx-panel"
 printf 'Updated shell rc: %s\n' "$SHELL_RC"
 printf 'Run: source %s\n' "$SHELL_RC"
 printf 'Override defaults with CDX_WRAPPER_BIN_DIR or CDX_WRAPPER_RC_FILE if needed.\n'

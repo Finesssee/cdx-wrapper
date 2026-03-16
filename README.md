@@ -136,7 +136,7 @@ cdx
 
 Notes:
 
-- The wrapper itself is portable because it resolves paths relative to the repo location.
+- `scripts/install.sh` links `codex-account`, `codex-auth`, `codex-session`, `droid-account`, and `cdx-panel` into your bin dir so the wrapper commands and panel launcher stay together.
 - The machine-specific pieces are the shell rc file and bin dir, which `scripts/install.sh` now detects or lets you override.
 - Quota integration looks for `CLIPROXY_HOME` first and falls back to `~/cli-proxy-plus`. Override the cache path directly with `CODEX_USAGE_CACHE_FILE` or the quota executable with `CODEX_QUOTA_TOOL` if your proxy lives somewhere else.
 - Live usage board integration follows the same pathing rules and can be overridden with `AI_USAGE_TOOL` and `AI_USAGE_LIVE_TOOL`.
