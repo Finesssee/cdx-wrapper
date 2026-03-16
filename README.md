@@ -32,6 +32,9 @@ cdxquota --all
 cdxauth probe --active
 cdxauth probe --all
 cdxmirror
+cdxhot --json
+cdxowner pweter
+cdxbootstrap ./cdx-pweter.tar.gz
 cdxpanel
 cdxr
 cdxr fin
@@ -148,8 +151,10 @@ Notes:
 - Quota is now wired into the wrapper: use `cdxquota`, `codex-account quota`, or use the panel's inline `quota / 5h / 5h reset / 7d / 7d reset` columns. Press `u` for the selected account's cached full breakdown, `g` to reload cached quota instantly, `G` for a live quota refresh, and `S` to cycle sort mode.
 - Session naming is less cursed now: new wrapper-launched Codex sessions get backfilled automatically after Codex exits, and `codex-account sessions` / resume target resolution also backfill missing names from your real Codex history. Stable human-readable names are written into `~/.codex/session_index.jsonl`, so native `codex resume --all` benefits too. `codex-account sessions` layers dynamic badges like `active`, `stale`, `old`, and `greeting-only` on top for display, while the saved thread name stays clean. Labels use a cleaner custom scheme instead of raw `hi`/`hello` garbage, and `codex-account sync-session-names --refresh-bad` is intentionally conservative: it rewrites only explicit junk or fallback labels such as `hi`, `ok`, `greeting-only · session ...`, `session ...`, `<turn_aborted> ...`, or loader-noise placeholders, and leaves rough/manual human labels alone.
 - The compact combined board is wired in too: use `cdxusage`, `cdxu`, `cdxlive`, `aiusage`, `aiu`, or `codex-account usage [--live]`. The board now shows snapshot age, per-account 5h/7d deltas since the previous cache snapshot, and a tiny transition strip when an account flips to `STOP`, hits `LOW`, or clears back out. Inside the panel, press `w` to open the live AI usage board without leaving the `cdx` flow.
-- Auth truth has its own tool now: use `cdxauth probe --active`, `cdxauth probe --all`, or `codex-auth summary --all --json`. This runs a real lightweight `codex exec` probe and classifies accounts as `healthy`, `refresh_token_reused`, `usage_limited`, `expired_or_unauthorized`, or `stale_unknown`, instead of trusting `login status` alone.
-- `cdxmirror [account]` mirrors one chosen account's auth into `~/.codex/auth.json` so raw `/usr/bin/codex` can follow the same identity. This is a convenience path only; per-account wrapper auth remains the primary source of truth.
+- Auth truth has its own tool now: use `cdxauth probe --active`, `cdxauth probe --all`, `cdxauth probe --hot`, or `codex-auth summary --all --json`. This runs a real lightweight `codex exec` probe and classifies accounts as `healthy`, `refresh_token_reused`, `usage_limited`, `expired_or_unauthorized`, or `stale_unknown`, instead of trusting `login status` alone.
+- Auth lineage is machine-aware now. Account metadata tracks `owner_machine`, whether auth was created by a fresh local login or a bootstrap import, last local use, and token lineage fingerprints. `cdxowner [account]` shows the current machine-vs-owner view, and `cdxhot` shows the inferred hot set from the last 7 days of local use.
+- `cdxbootstrap <archive>` is the explicit copied-auth path. Imported accounts are marked as `bootstrap_import` on the current machine, not “fresh here”. Use `cdxlogin` on a machine to make an account truly fresh there.
+- `cdxmirror [account]` mirrors one chosen account's auth into `~/.codex/auth.json` so raw `/usr/bin/codex` can follow the same identity. This is a convenience path only; per-account wrapper auth remains the primary source of truth, and mirror now warns when you are copying shared-lineage or non-fresh auth.
 - Session history is still shared globally in the current design, so the panel calls that out as `sessions: shared`.
 - Session auth can now be pinned independently from the machine-wide active account. `cdxr <session-id-or-thread-name>` first checks whether that session already has a saved account pin; if it does, it resumes on that pinned account immediately. If not, it falls back to the current active account when healthy, and only then to the quota-aware picker. After a resume or normal wrapped Codex run exits, the latest touched session is auto-pinned back to the account that ran it, so future resumes keep following the same auth choice.
 - Wrapped Codex post-run housekeeping is now queued behind a single background worker instead of running synchronously in the foreground. That keeps normal `codex`/`cdxr` responses fast without letting overlapping session-sync jobs pile up and race on shared state files.

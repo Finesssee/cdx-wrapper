@@ -38,6 +38,18 @@ cdxmirror() {
   codex-auth mirror-base "$@"
 }
 
+cdxhot() {
+  codex-auth hot "$@"
+}
+
+cdxowner() {
+  codex-auth owner "$@"
+}
+
+cdxbootstrap() {
+  codex-auth bootstrap-import "$@"
+}
+
 cdxq() {
   codex-account quota "$@"
 }

@@ -396,7 +396,7 @@ audit_account() {
   local account="$1"
   local count="${2:-0}"
   local last="${3:-}"
-  local home_dir label email note has_auth logged_in codex_starts auth_state
+  local home_dir label email note has_auth logged_in codex_starts auth_state auth_risk owner_machine fresh_here hot
   local status_output
 
   home_dir="$(account_home "$account")"
@@ -425,8 +425,11 @@ audit_account() {
   fi
 
   auth_state="$(account_cached_auth_state "$account")"
+  IFS=$'\t' read -r auth_state auth_risk owner_machine fresh_here hot <<EOF
+$(account_cached_auth_snapshot "$account")
+EOF
 
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "${label:-$account}" \
     "$email" \
     "${note:-}" \
@@ -434,6 +437,10 @@ audit_account() {
     "$logged_in" \
     "$codex_starts" \
     "${auth_state:--}" \
+    "${auth_risk:--}" \
+    "${owner_machine:--}" \
+    "${fresh_here:--}" \
+    "${hot:--}" \
     "${count:-0}" \
     "${last:-}"
 }
@@ -444,7 +451,7 @@ audit_accounts() {
 $(session_summary)
 EOF
   local account
-  printf 'label\temail\tnote\thas_auth\tlogged_in\tcodex_starts\tauth_health\tsessions\tlast_session\n'
+  printf 'label\temail\tnote\thas_auth\tlogged_in\tcodex_starts\tauth_health\tlineage_risk\towner_machine\tfresh_here\thot\tsessions\tlast_session\n'
   while IFS= read -r account; do
     audit_account "$account" "$count" "$last"
   done < <(list_accounts)
@@ -953,6 +960,101 @@ print(status)
 PY
 }
 
+account_cached_auth_snapshot() {
+  local account="$1"
+  python3 - "$account" "$(auth_cache_file)" "$(account_home "$account")" "$(current_machine)" <<'PY'
+import json
+import pathlib
+import sys
+from datetime import datetime, timezone
+
+account = sys.argv[1]
+cache_path = pathlib.Path(sys.argv[2])
+home_dir = pathlib.Path(sys.argv[3])
+current_machine = sys.argv[4]
+meta_path = home_dir / ".codex-account.json"
+
+def parse_ts(raw: str):
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+def metadata_row():
+    if not meta_path.exists():
+        return {}
+    try:
+        return json.loads(meta_path.read_text() or "{}")
+    except json.JSONDecodeError:
+        return {}
+
+def infer_lineage(meta: dict):
+    owner_machine = str(meta.get("owner_machine") or "unknown")
+    auth_source = str(meta.get("auth_source") or "unknown")
+    fresh_here = auth_source == "fresh_login" and str(meta.get("last_login_machine") or "") == current_machine
+    if auth_source == "bootstrap_import" and owner_machine not in {"", "unknown", current_machine}:
+        risk = "shared_lineage"
+    elif owner_machine not in {"", "unknown", current_machine}:
+        risk = "owner_elsewhere"
+    elif auth_source == "bootstrap_import":
+        risk = "bootstrapped_here"
+    elif fresh_here:
+        risk = "fresh_here"
+    else:
+        risk = "unknown_origin"
+
+    hot = False
+    for field in ("last_used_at", "last_login_at"):
+        when = parse_ts(str(meta.get(field) or ""))
+        if when is not None and (datetime.now(timezone.utc) - when).total_seconds() <= 7 * 86400:
+            hot = True
+            break
+    return risk, owner_machine, fresh_here, hot
+
+meta = metadata_row()
+risk, owner, fresh_here, hot = infer_lineage(meta)
+if not cache_path.exists():
+    print(f"-\t{risk}\t{owner or '-'}\t{'yes' if fresh_here else 'no'}\t{'yes' if hot else 'no'}")
+    raise SystemExit
+
+try:
+    payload = json.loads(cache_path.read_text() or "{}")
+except json.JSONDecodeError:
+    print(f"-\t{risk}\t{owner or '-'}\t{'yes' if fresh_here else 'no'}\t{'yes' if hot else 'no'}")
+    raise SystemExit
+
+entry = (payload.get("entries") or {}).get(account) or {}
+status = str(entry.get("status") or "").strip() or "-"
+checked_at = str(entry.get("checked_at") or "").strip()
+if checked_at:
+    try:
+        when = datetime.fromisoformat(checked_at.replace("Z", "+00:00"))
+        age = int((datetime.now(timezone.utc) - when).total_seconds())
+        if age > 300:
+            status = f"{status}:stale"
+    except ValueError:
+        pass
+risk = str(entry.get("lineage_risk") or "") or risk
+owner = str(entry.get("owner_machine") or "") or owner
+fresh_here = bool(entry.get("fresh_here")) if "fresh_here" in entry else fresh_here
+hot = bool(entry.get("hot")) if "hot" in entry else hot
+print(
+    "\t".join(
+        [
+            status,
+            risk or "-",
+            owner or "-",
+            "yes" if fresh_here else "no",
+            "yes" if hot else "no",
+        ]
+    )
+)
+PY
+}
+
 slugify() {
   local raw="${1:-account}"
   python3 - "$raw" <<'PY'
@@ -986,21 +1088,35 @@ unique_label() {
   printf '%s\n' "$candidate"
 }
 
+current_machine() {
+  local raw="${CDX_MACHINE_ID:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || printf 'unknown-machine')}"
+  python3 - "$raw" <<'PY'
+import re
+import sys
+
+name = sys.argv[1].strip().lower()
+name = re.sub(r"[^a-z0-9._-]+", "-", name)
+name = re.sub(r"-{2,}", "-", name).strip("-")
+print(name or "unknown-machine")
+PY
+}
+
 write_metadata() {
   local home_dir="$1"
   local label="$2"
   local auth_json
   auth_json="$(auth_file "$home_dir")"
-  local email name plan
+  local email name plan machine
   email="$(auth_field "$auth_json" email)"
   name="$(auth_field "$auth_json" name)"
   plan="$(auth_field "$auth_json" plan)"
-  python3 - "$home_dir" "$label" "$email" "$name" "$plan" <<'PY'
+  machine="$(current_machine)"
+  python3 - "$home_dir" "$label" "$email" "$name" "$plan" "$machine" <<'PY'
 import json
 import pathlib
 import sys
 
-home_dir, label, email, name, plan = sys.argv[1:6]
+home_dir, label, email, name, plan, machine = sys.argv[1:7]
 path = pathlib.Path(home_dir) / ".codex-account.json"
 existing = {}
 if path.exists():
@@ -1014,10 +1130,142 @@ existing.update({
     "email": existing.get("email") or email,
     "name": existing.get("name") or name,
     "plan": existing.get("plan") or plan,
+    "owner_machine": existing.get("owner_machine") or "unknown",
+    "last_login_machine": existing.get("last_login_machine") or "",
+    "last_login_at": existing.get("last_login_at") or "",
+    "last_bootstrap_machine": existing.get("last_bootstrap_machine") or "",
+    "last_bootstrap_at": existing.get("last_bootstrap_at") or "",
+    "last_used_machine": existing.get("last_used_machine") or "",
+    "last_used_at": existing.get("last_used_at") or "",
+    "auth_lineage_id": existing.get("auth_lineage_id") or "",
+    "auth_refresh_fingerprint": existing.get("auth_refresh_fingerprint") or "",
+    "auth_access_fingerprint": existing.get("auth_access_fingerprint") or "",
+    "auth_source": existing.get("auth_source") or "unknown",
+    "metadata_machine": machine,
 })
 
 path.write_text(json.dumps(existing, indent=2) + "\n")
 PY
+}
+
+update_auth_metadata() {
+  local home_dir="$1"
+  local source="${2:-unknown}"
+  local auth_json machine
+  auth_json="$(auth_file "$home_dir")"
+  [[ -f "$auth_json" ]] || return 0
+  machine="$(current_machine)"
+  python3 - "$home_dir" "$auth_json" "$source" "$machine" <<'PY'
+import hashlib
+import json
+import pathlib
+import sys
+from datetime import datetime, timezone
+
+home_dir = pathlib.Path(sys.argv[1])
+auth_json = pathlib.Path(sys.argv[2])
+source = sys.argv[3]
+machine = sys.argv[4]
+meta_path = home_dir / ".codex-account.json"
+
+def load(path: pathlib.Path):
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text() or "{}")
+    except json.JSONDecodeError:
+        return {}
+
+def fp(value: str) -> str:
+    if not value:
+        return ""
+    return hashlib.sha256(value.encode()).hexdigest()[:16]
+
+meta = load(meta_path)
+auth = load(auth_json)
+tokens = auth.get("tokens") or {}
+email = meta.get("email") or ""
+name = meta.get("name") or ""
+plan = meta.get("plan") or ""
+
+refresh_fp = fp(str(tokens.get("refresh_token") or ""))
+access_fp = fp(str(tokens.get("access_token") or ""))
+id_fp = fp(str(tokens.get("id_token") or ""))
+seed = refresh_fp or id_fp or access_fp or str(tokens.get("account_id") or "") or email or home_dir.name
+lineage_id = fp(seed) or ""
+now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+meta.update({
+    "label": meta.get("label") or home_dir.name,
+    "email": email,
+    "name": name,
+    "plan": plan,
+    "auth_lineage_id": lineage_id,
+    "auth_refresh_fingerprint": refresh_fp,
+    "auth_access_fingerprint": access_fp,
+    "auth_source": source if source else (meta.get("auth_source") or "unknown"),
+    "metadata_machine": machine,
+})
+
+if source == "fresh_login":
+    meta["owner_machine"] = machine
+    meta["last_login_machine"] = machine
+    meta["last_login_at"] = now
+elif source == "bootstrap_import":
+    meta["owner_machine"] = meta.get("owner_machine") or "unknown"
+    meta["last_bootstrap_machine"] = machine
+    meta["last_bootstrap_at"] = now
+elif not meta.get("owner_machine"):
+    meta["owner_machine"] = "unknown"
+
+meta_path.write_text(json.dumps(meta, indent=2) + "\n")
+PY
+}
+
+mark_account_used() {
+  local account="$1"
+  local home_dir machine
+  home_dir="$(account_home "$account")"
+  machine="$(current_machine)"
+  python3 - "$home_dir" "$machine" <<'PY'
+import json
+import pathlib
+import sys
+from datetime import datetime, timezone
+
+home_dir = pathlib.Path(sys.argv[1])
+machine = sys.argv[2]
+path = home_dir / ".codex-account.json"
+data = {}
+if path.exists():
+    try:
+        data = json.loads(path.read_text() or "{}")
+    except json.JSONDecodeError:
+        data = {}
+data["last_used_machine"] = machine
+data["last_used_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+path.write_text(json.dumps(data, indent=2) + "\n")
+PY
+}
+
+warn_auth_copy_risk() {
+  local action="$1"
+  shift || true
+  local machine account home_dir owner auth_source
+  machine="$(current_machine)"
+  printf 'Warning: %s live auth blobs can cause shared-lineage token rot; prefer fresh login on the destination machine.\n' "$action" >&2
+  for account in "$@"; do
+    [[ -n "$account" ]] || continue
+    home_dir="$(account_home "$account")"
+    owner="$(metadata_field "$home_dir" owner_machine)"
+    auth_source="$(metadata_field "$home_dir" auth_source)"
+    if [[ -n "$owner" && "$owner" != "unknown" && "$owner" != "$machine" ]]; then
+      printf 'Warning: %s is owned by %s, current machine is %s.\n' "$account" "$owner" "$machine" >&2
+    fi
+    if [[ "$auth_source" == "bootstrap_import" ]]; then
+      printf 'Warning: %s was bootstrapped from copied auth, not freshly logged in here.\n' "$account" >&2
+    fi
+  done
 }
 
 metadata_field() {
@@ -1172,8 +1420,10 @@ auto_login() {
   mv "$tmp_home" "$final_home"
   ensure_shared_config "$final_home"
   write_metadata "$final_home" "$final_label"
+  update_auth_metadata "$final_home" "fresh_login"
   set_active_account "$final_label"
   set_touched_account "$final_label"
+  mark_account_used "$final_label"
   printf 'Saved account as: %s\n' "$final_label"
 }
 
@@ -1236,6 +1486,7 @@ run_codex() {
   run_with_account_env "$resolved" codex "$@"
   status=$?
   set -e
+  mark_account_used "$resolved"
   queue_post_run_housekeeping "$resolved" "$before_marker" "$explicit_session_id"
   return "$status"
 }
@@ -1257,6 +1508,7 @@ run_codex_without_remember() {
   run_with_account_env "$resolved" codex "$@"
   status=$?
   set -e
+  mark_account_used "$resolved"
   queue_post_run_housekeeping "$resolved" "$before_marker" "$explicit_session_id"
   return "$status"
 }
@@ -2018,12 +2270,14 @@ clone_account() {
   [[ ! -e "$target_home" ]] || die "target account already exists: $target_label"
   source_home="$(account_home "$resolved")"
   mkdir -p "$(codex_dir "$target_home")"
+  warn_auth_copy_risk "cloning" "$resolved"
   cp "$(auth_file "$source_home")" "$(auth_file "$target_home")"
   if [[ -f "$(metadata_file "$source_home")" ]]; then
     cp "$(metadata_file "$source_home")" "$(metadata_file "$target_home")"
   fi
   ensure_shared_config "$target_home"
   set_metadata_field "$target_home" label "$target_label"
+  update_auth_metadata "$target_home" "bootstrap_import"
   set_touched_account "$target_label"
   printf 'Cloned %s -> %s\n' "$resolved" "$target_label"
 }
@@ -2047,6 +2301,7 @@ export_accounts() {
   fi
 
   local account
+  warn_auth_copy_risk "exporting" "${sources[@]}"
   for account in "${sources[@]}"; do
     files+=("$account/.codex/auth.json")
     if [[ -f "$ROOT/$account/.codex-account.json" ]]; then
@@ -2066,6 +2321,12 @@ import_accounts() {
 
   local entries existing=()
   entries="$(tar -tzf "$archive_path" | cut -d/ -f1 | grep -v '^$' | sort -u)"
+  local -a import_entries=()
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    import_entries+=("$entry")
+  done <<< "$entries"
+  warn_auth_copy_risk "importing" "${import_entries[@]}"
   while IFS= read -r entry; do
     [[ -n "$entry" ]] || continue
     if [[ -e "$ROOT/$entry" ]]; then
@@ -2088,6 +2349,8 @@ import_accounts() {
   while IFS= read -r entry; do
     [[ -n "$entry" ]] || continue
     ensure_shared_config "$ROOT/$entry"
+    write_metadata "$ROOT/$entry" "$entry"
+    update_auth_metadata "$ROOT/$entry" "bootstrap_import"
   done <<< "$entries"
   printf 'Imported archive: %s\n' "$archive_path"
 }
@@ -2150,6 +2413,7 @@ case "$cmd" in
     ensure_shared_runtime_home "$(account_home "$account")"
     set_active_account "$account"
     set_touched_account "$account"
+    mark_account_used "$account"
     printf 'Active account set to: %s\n' "$(display_name "$account")"
     ;;
 
@@ -2261,11 +2525,13 @@ case "$cmd" in
     if [[ $# -eq 0 ]]; then
       auto_login "$login_flag"
     else
+      account="$(resolve_account "$1")"
       if [[ -n "$login_flag" ]]; then
-        run_codex "$1" "" login "$login_flag"
+        run_codex "$account" "" login "$login_flag"
       else
-        run_codex "$1" "" login
+        run_codex "$account" "" login
       fi
+      update_auth_metadata "$(account_home "$account")" "fresh_login"
     fi
     ;;
 
