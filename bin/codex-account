@@ -32,6 +32,15 @@ LEGACY_LAST_ACCOUNT_FILE="$ROOT/.last_account"
 POST_RUN_DIR="$ROOT/.post-run"
 POST_RUN_QUEUE_DIR="$POST_RUN_DIR/queue"
 POST_RUN_LOCK_DIR="$POST_RUN_DIR/worker.lock"
+SCRUBBED_PROVIDER_ENV_VARS=(
+  OPENAI_API_KEY
+  OPENAI_BASE_URL
+  OPENAI_API_BASE
+  OPENAI_BASE_URI
+  OPENAI_ORGANIZATION
+  OPENAI_ORG_ID
+  OPENAI_PROJECT
+)
 
 usage() {
   cat <<'EOF'
@@ -888,7 +897,12 @@ exec_with_account_env() {
   if [[ -n "${SSH_AUTH_SOCK:-}" ]]; then
     env_args+=("SSH_AUTH_SOCK=$SSH_AUTH_SOCK")
   fi
-  exec env "${env_args[@]}" "$@"
+  local -a unset_env_args=()
+  local key
+  for key in "${SCRUBBED_PROVIDER_ENV_VARS[@]}"; do
+    unset_env_args+=("-u" "$key")
+  done
+  exec env "${unset_env_args[@]}" "${env_args[@]}" "$@"
 }
 
 run_with_account_env() {
@@ -912,7 +926,12 @@ run_with_account_env() {
   if [[ -n "${SSH_AUTH_SOCK:-}" ]]; then
     env_args+=("SSH_AUTH_SOCK=$SSH_AUTH_SOCK")
   fi
-  env "${env_args[@]}" "$@"
+  local -a unset_env_args=()
+  local key
+  for key in "${SCRUBBED_PROVIDER_ENV_VARS[@]}"; do
+    unset_env_args+=("-u" "$key")
+  done
+  env "${unset_env_args[@]}" "${env_args[@]}" "$@"
 }
 
 auth_file() {
@@ -1527,13 +1546,20 @@ auto_login() {
   local tmp_home
   tmp_home="$(mktemp -d "$ROOT/.pending.XXXXXX")"
 
+  local -a login_env_args=("HOME=$tmp_home")
+  local -a unset_env_args=()
+  local key
+  for key in "${SCRUBBED_PROVIDER_ENV_VARS[@]}"; do
+    unset_env_args+=("-u" "$key")
+  done
+
   if [[ -n "$login_flag" ]]; then
-    if ! env HOME="$tmp_home" codex login "$login_flag"; then
+    if ! env "${unset_env_args[@]}" "${login_env_args[@]}" codex login "$login_flag"; then
       rm -rf "$tmp_home"
       exit 1
     fi
   else
-    if ! env HOME="$tmp_home" codex login; then
+    if ! env "${unset_env_args[@]}" "${login_env_args[@]}" codex login; then
       rm -rf "$tmp_home"
       exit 1
     fi

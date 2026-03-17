@@ -12,6 +12,16 @@ use clap::{CommandFactory, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+const SCRUBBED_PROVIDER_ENV_VARS: &[&str] = &[
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "OPENAI_API_BASE",
+    "OPENAI_BASE_URI",
+    "OPENAI_ORGANIZATION",
+    "OPENAI_ORG_ID",
+    "OPENAI_PROJECT",
+];
+
 #[derive(Parser, Debug)]
 #[command(name = "codex-account")]
 #[command(
@@ -840,10 +850,18 @@ fn usage_tool(env: &Env, live: bool) -> PathBuf {
     }
 }
 
+fn scrub_provider_env(command: &mut Command) {
+    // Wrapped Codex launches should follow saved ChatGPT auth, not ambient host overrides.
+    for key in SCRUBBED_PROVIDER_ENV_VARS {
+        command.env_remove(key);
+    }
+}
+
 fn codex_env_command(env: &Env, account: &str) -> Result<Command> {
     let codex = find_command("codex")?;
     let home_dir = env.account_home(account);
     let mut command = Command::new(codex);
+    scrub_provider_env(&mut command);
     command.env("HOME", &home_dir);
     command.env("REAL_HOME", &env.base_home);
     command.env(
@@ -2122,5 +2140,29 @@ fn exit_code(code: Option<i32>) -> ExitCode {
         Some(code) if (0..=255).contains(&code) => ExitCode::from(code as u8),
         Some(_) => ExitCode::from(1),
         None => ExitCode::from(1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrub_provider_env_removes_host_openai_overrides() {
+        let mut command = Command::new("true");
+        scrub_provider_env(&mut command);
+        let envs = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().to_string(),
+                    value.map(|value| value.to_os_string()),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+
+        for key in SCRUBBED_PROVIDER_ENV_VARS {
+            assert_eq!(envs.get(*key), Some(&None), "expected {key} to be removed");
+        }
     }
 }
