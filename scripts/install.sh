@@ -9,6 +9,7 @@ BIN_DIR="${CDX_WRAPPER_BIN_DIR:-${HOST_HOME}/.local/bin}"
 WRAPPER_LINK="${BIN_DIR}/codex-account"
 AUTH_LINK="${BIN_DIR}/codex-auth"
 SESSION_LINK="${BIN_DIR}/codex-session"
+SESSION_RUST_BIN="${REPO_DIR}/target/release/codex-session"
 DROID_WRAPPER_LINK="${BIN_DIR}/droid-account"
 PANEL_LINK="${BIN_DIR}/cdx-panel"
 MCP_JANITOR_LABEL="cdx-wrapper.mcp-janitor"
@@ -56,9 +57,18 @@ if [[ -f "${SCRIPT_DIR}/launch-agent-helper.sh" ]]; then
 fi
 
 mkdir -p "$BIN_DIR"
+
+if command -v cargo >/dev/null 2>&1 && [[ -f "${REPO_DIR}/Cargo.toml" ]]; then
+  cargo build --manifest-path "${REPO_DIR}/Cargo.toml" --release --bin codex-session
+fi
+
 ln -sfn "${REPO_DIR}/bin/codex-account" "$WRAPPER_LINK"
 ln -sfn "${REPO_DIR}/bin/codex-auth" "$AUTH_LINK"
-ln -sfn "${REPO_DIR}/bin/codex-session" "$SESSION_LINK"
+if [[ -x "$SESSION_RUST_BIN" ]]; then
+  ln -sfn "$SESSION_RUST_BIN" "$SESSION_LINK"
+else
+  ln -sfn "${REPO_DIR}/bin/codex-session" "$SESSION_LINK"
+fi
 ln -sfn "${REPO_DIR}/bin/droid-account" "$DROID_WRAPPER_LINK"
 ln -sfn "${REPO_DIR}/bin/cdx-panel" "$PANEL_LINK"
 
@@ -89,7 +99,11 @@ PY
 printf 'Installed cdx-wrapper from %s\n' "$REPO_DIR"
 printf 'Linked wrapper: %s -> %s\n' "$WRAPPER_LINK" "${REPO_DIR}/bin/codex-account"
 printf 'Linked wrapper: %s -> %s\n' "$AUTH_LINK" "${REPO_DIR}/bin/codex-auth"
-printf 'Linked wrapper: %s -> %s\n' "$SESSION_LINK" "${REPO_DIR}/bin/codex-session"
+if [[ -x "$SESSION_RUST_BIN" ]]; then
+  printf 'Linked wrapper: %s -> %s\n' "$SESSION_LINK" "$SESSION_RUST_BIN"
+else
+  printf 'Linked wrapper: %s -> %s\n' "$SESSION_LINK" "${REPO_DIR}/bin/codex-session"
+fi
 printf 'Linked wrapper: %s -> %s\n' "$DROID_WRAPPER_LINK" "${REPO_DIR}/bin/droid-account"
 printf 'Linked wrapper: %s -> %s\n' "$PANEL_LINK" "${REPO_DIR}/bin/cdx-panel"
 printf 'Updated shell rc: %s\n' "$SHELL_RC"

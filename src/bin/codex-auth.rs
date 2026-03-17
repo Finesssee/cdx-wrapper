@@ -7,6 +7,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE;
+use cdx_wrapper::default_base_home;
 use chrono::{DateTime, Duration, Utc};
 use clap::{Parser, Subcommand};
 use regex::Regex;
@@ -136,21 +137,7 @@ fn main() -> Result<()> {
 
 impl Env {
     fn load() -> Self {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|path| path.parent().map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("."));
-        let default_base_home = exe_dir
-            .parent()
-            .and_then(|path| path.parent())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())));
-
-        let base_home = std::env::var("CODEX_BASE_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| default_base_home.clone())
-            .canonicalize()
-            .unwrap_or(default_base_home);
+        let base_home = default_base_home();
         let root = std::env::var("CODEX_ACCOUNT_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|_| base_home.join(".codex-accounts"));

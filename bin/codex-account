@@ -1037,7 +1037,15 @@ auth_cache_file() {
 }
 
 session_tool() {
-  printf '%s\n' "${CODEX_SESSION_BIN:-${SCRIPT_DIR}/codex-session}"
+  if [[ -n "${CODEX_SESSION_BIN:-}" ]]; then
+    printf '%s\n' "$CODEX_SESSION_BIN"
+  elif [[ -x "${SCRIPT_DIR}/../target/release/codex-session" ]]; then
+    printf '%s\n' "${SCRIPT_DIR}/../target/release/codex-session"
+  elif [[ -x "${SCRIPT_DIR}/../target/debug/codex-session" ]]; then
+    printf '%s\n' "${SCRIPT_DIR}/../target/debug/codex-session"
+  else
+    printf '%s\n' "${SCRIPT_DIR}/codex-session"
+  fi
 }
 
 require_usage_tool() {

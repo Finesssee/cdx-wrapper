@@ -1,4 +1,7 @@
 use anyhow::{Result, bail};
+use std::path::PathBuf;
+
+pub mod session;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShellKind {
@@ -16,6 +19,23 @@ impl ShellKind {
             other => bail!("unsupported shell: {other}"),
         }
     }
+}
+
+pub fn default_base_home() -> PathBuf {
+    if let Ok(value) = std::env::var("CODEX_BASE_HOME") {
+        return canonical_or_original(PathBuf::from(value));
+    }
+    if let Ok(value) = std::env::var("REAL_HOME") {
+        return canonical_or_original(PathBuf::from(value));
+    }
+    if let Ok(value) = std::env::var("HOME") {
+        return canonical_or_original(PathBuf::from(value));
+    }
+    PathBuf::from(".")
+}
+
+fn canonical_or_original(path: PathBuf) -> PathBuf {
+    path.canonicalize().unwrap_or(path)
 }
 
 pub fn codex_shell_init(shell: ShellKind) -> String {
