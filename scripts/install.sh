@@ -11,6 +11,9 @@ AUTH_LINK="${BIN_DIR}/codex-auth"
 SESSION_LINK="${BIN_DIR}/codex-session"
 DROID_WRAPPER_LINK="${BIN_DIR}/droid-account"
 PANEL_LINK="${BIN_DIR}/cdx-panel"
+MCP_JANITOR_LABEL="cdx-wrapper.mcp-janitor"
+MCP_JANITOR_LOG_FILE="${HOST_HOME}/.codex/log/mcp-janitor.log"
+MCP_JANITOR_INTERVAL_SECONDS="${CDX_MCP_JANITOR_INTERVAL_SECONDS:-900}"
 SOURCE_BLOCK_START="# >>> cdx-wrapper >>>"
 SOURCE_BLOCK_END="# <<< cdx-wrapper <<<"
 SOURCE_LINE="source ${REPO_DIR}/shell/cdx.zsh"
@@ -47,6 +50,10 @@ detect_shell_rc() {
 }
 
 SHELL_RC="$(detect_shell_rc)"
+
+if [[ -f "${SCRIPT_DIR}/launch-agent-helper.sh" ]]; then
+  . "${SCRIPT_DIR}/launch-agent-helper.sh"
+fi
 
 mkdir -p "$BIN_DIR"
 ln -sfn "${REPO_DIR}/bin/codex-account" "$WRAPPER_LINK"
@@ -86,5 +93,19 @@ printf 'Linked wrapper: %s -> %s\n' "$SESSION_LINK" "${REPO_DIR}/bin/codex-sessi
 printf 'Linked wrapper: %s -> %s\n' "$DROID_WRAPPER_LINK" "${REPO_DIR}/bin/droid-account"
 printf 'Linked wrapper: %s -> %s\n' "$PANEL_LINK" "${REPO_DIR}/bin/cdx-panel"
 printf 'Updated shell rc: %s\n' "$SHELL_RC"
+
+if [[ "${CDX_WRAPPER_DISABLE_MCP_JANITOR:-0}" == "1" ]]; then
+  if command -v remove_launch_agent >/dev/null 2>&1; then
+    remove_launch_agent "$MCP_JANITOR_LABEL"
+  fi
+  printf 'MCP janitor LaunchAgent disabled by CDX_WRAPPER_DISABLE_MCP_JANITOR=1\n'
+elif [[ "$OSTYPE" == darwin* ]] && command -v launchctl >/dev/null 2>&1 && command -v write_periodic_launch_agent_plist >/dev/null 2>&1; then
+  PLIST_PATH="$(write_periodic_launch_agent_plist "$MCP_JANITOR_LABEL" "$MCP_JANITOR_LOG_FILE" "$MCP_JANITOR_INTERVAL_SECONDS" "$SESSION_LINK" cleanup-stale-mcp --quiet --trigger-source periodic --require-consecutive-stale)"
+  restart_launch_agent "$MCP_JANITOR_LABEL" "$PLIST_PATH"
+  printf 'Installed MCP janitor LaunchAgent: %s\n' "$PLIST_PATH"
+else
+  printf 'Skipped MCP janitor LaunchAgent install on this platform.\n'
+fi
+
 printf 'Run: source %s\n' "$SHELL_RC"
 printf 'Override defaults with CDX_WRAPPER_BIN_DIR or CDX_WRAPPER_RC_FILE if needed.\n'

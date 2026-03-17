@@ -260,8 +260,83 @@ doctor_check_link() {
   fi
 }
 
+doctor_mcp_summary() {
+  python3 - "$("$(session_tool)" mcp-report --json --all-states)" "$("$(session_tool)" janitor-status --json)" <<'PY'
+import json
+import sys
+
+try:
+    report = json.loads(sys.argv[1])
+except Exception:
+    report = {}
+try:
+    janitor = json.loads(sys.argv[2])
+except Exception:
+    janitor = {}
+
+summary = report.get("summary") or {}
+by_state = summary.get("by_state") or {}
+stale = int(by_state.get("stale", 0))
+candidate = int(by_state.get("candidate_stale", 0))
+unmanaged = int(summary.get("unmanaged_server_count", 0))
+warn_count = 0
+if stale or candidate or unmanaged:
+    warn_count += 1
+
+installed = bool(janitor.get("installed"))
+loaded = bool(janitor.get("loaded"))
+supported = bool(janitor.get("supported"))
+plist_path = str(janitor.get("plist_path") or "")
+log_path = str(janitor.get("log_path") or "")
+if supported:
+    janitor_state = "loaded" if loaded else ("installed" if installed else "missing")
+    janitor_prefix = "OK" if loaded else "WARN"
+    if not loaded:
+        warn_count += 1
+    janitor_line = f"{janitor_prefix}  mcp-janitor: {janitor_state} {plist_path}"
+else:
+    janitor_line = "INFO  mcp-janitor: unsupported on this platform"
+
+status = "WARN" if warn_count else "OK"
+print(f"{warn_count}\t{stale}\t{candidate}\t{unmanaged}")
+print(f"{status}  mcp: stale {stale} · candidate {candidate} · unmanaged {unmanaged}")
+print(janitor_line)
+if log_path:
+    print(f"INFO  mcp-janitor-log: {log_path}")
+
+last_periodic = str(report.get("last_periodic_run") or "").strip()
+if last_periodic:
+    print(f"INFO  mcp-last-periodic-run: {last_periodic}")
+
+unmanaged_servers = report.get("unmanaged_servers") or []
+for entry in unmanaged_servers:
+    name = str(entry.get("name") or "")
+    command = str(entry.get("command") or "")
+    print(f"WARN  unmanaged-local-mcp: {name} ({command})")
+PY
+}
+
+mcp_account_metrics_tsv() {
+  python3 - "$("$(session_tool)" mcp-report --json --all-states)" <<'PY'
+import json
+import sys
+
+try:
+    report = json.loads(sys.argv[1])
+except Exception:
+    report = {}
+accounts = ((report.get("summary") or {}).get("accounts") or {})
+for account, payload in sorted(accounts.items()):
+    stale = int(payload.get("stale", 0))
+    candidate = int(payload.get("candidate_stale", 0))
+    rss_mb = float(payload.get("rss_kb", 0)) / 1024.0
+    print(f"{account}\t{stale}\t{candidate}\t{rss_mb:.1f}")
+PY
+}
+
 doctor() {
   local failures=0
+  local warnings=0
   local active touched
 
   doctor_check_file "accounts-root" "$ROOT" || failures=$((failures + 1))
@@ -310,8 +385,19 @@ doctor() {
     doctor_check_link "tmp" "$(codex_dir "$home_dir")/tmp" "$GLOBAL_TMP_DIR" || failures=$((failures + 1))
   done < <(list_accounts)
 
-  if [[ "$failures" -eq 0 ]]; then
+  local mcp_summary mcp_meta
+  mcp_summary="$(doctor_mcp_summary)"
+  mcp_meta="$(printf '%s\n' "$mcp_summary" | head -n 1)"
+  IFS=$'\t' read -r mcp_warn _mcp_stale _mcp_candidate _mcp_unmanaged <<EOF
+$mcp_meta
+EOF
+  warnings=$((warnings + ${mcp_warn:-0}))
+  printf '%s\n' "$mcp_summary" | tail -n +2
+
+  if [[ "$failures" -eq 0 && "$warnings" -eq 0 ]]; then
     printf 'OK    doctor: all checks passed\n'
+  elif [[ "$failures" -eq 0 ]]; then
+    printf 'WARN  doctor: 0 failures, %d warning(s)\n' "$warnings"
   else
     printf 'FAIL  doctor: %d check(s) failed\n' "$failures"
     return 1
@@ -319,9 +405,10 @@ doctor() {
 }
 
 doctor_json() {
-  python3 - "$ROOT" "$GLOBAL_CODEX_DIR" "$GLOBAL_CONFIG_FILE" "$GLOBAL_AGENTS_FILE" "$GLOBAL_HISTORY_FILE" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_STATE_SQLITE_FILE" "$ACTIVE_ACCOUNT_FILE" "$LEGACY_LAST_ACCOUNT_FILE" "$TOUCHED_ACCOUNT_FILE" <<'PY'
+  python3 - "$ROOT" "$GLOBAL_CODEX_DIR" "$GLOBAL_CONFIG_FILE" "$GLOBAL_AGENTS_FILE" "$GLOBAL_HISTORY_FILE" "$GLOBAL_SESSION_INDEX_FILE" "$GLOBAL_STATE_SQLITE_FILE" "$ACTIVE_ACCOUNT_FILE" "$LEGACY_LAST_ACCOUNT_FILE" "$TOUCHED_ACCOUNT_FILE" "$(session_tool)" <<'PY'
 import json
 import pathlib
+import subprocess
 import sys
 
 root = pathlib.Path(sys.argv[1])
@@ -334,9 +421,17 @@ global_state_sqlite = pathlib.Path(sys.argv[7])
 active_marker = pathlib.Path(sys.argv[8])
 legacy_marker = pathlib.Path(sys.argv[9])
 touched_marker = pathlib.Path(sys.argv[10])
+session_tool = sys.argv[11]
 
 def read_marker(path: pathlib.Path) -> str:
     return path.read_text().strip() if path.exists() else ""
+
+def run_json(args):
+    try:
+        result = subprocess.run([session_tool, *args], capture_output=True, text=True, check=True)
+        return json.loads(result.stdout)
+    except Exception:
+        return {}
 
 active_value = read_marker(active_marker) or read_marker(legacy_marker)
 
@@ -384,12 +479,17 @@ for entry in sorted(root.iterdir()) if root.exists() else []:
         )
     accounts.append({"account": entry.name, "auth_ok": auth.exists(), "checks": account_checks})
 
+mcp_report = run_json(["mcp-report", "--json", "--all-states"])
+mcp_janitor = run_json(["janitor-status", "--json"])
+
 print(json.dumps({
     "ok": all(item["ok"] for item in checks) and all(all(c["ok"] for c in a["checks"]) and a["auth_ok"] for a in accounts),
     "active_account": active_value,
     "touched_account": read_marker(touched_marker),
     "checks": checks,
     "accounts": accounts,
+    "mcp": mcp_report,
+    "mcp_janitor": mcp_janitor,
 }, indent=2))
 PY
 }
@@ -398,6 +498,9 @@ audit_account() {
   local account="$1"
   local count="${2:-0}"
   local last="${3:-}"
+  local mcp_stale="${4:-0}"
+  local mcp_candidate="${5:-0}"
+  local mcp_rss_mb="${6:-0.0}"
   local home_dir label email note has_auth logged_in codex_starts auth_state auth_risk owner_machine fresh_here hot
   local status_output
 
@@ -431,7 +534,7 @@ audit_account() {
 $(account_cached_auth_snapshot "$account")
 EOF
 
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "${label:-$account}" \
     "$email" \
     "${note:-}" \
@@ -443,20 +546,38 @@ EOF
     "${owner_machine:--}" \
     "${fresh_here:--}" \
     "${hot:--}" \
+    "${mcp_stale:-0}" \
+    "${mcp_candidate:-0}" \
+    "${mcp_rss_mb:-0.0}" \
     "${count:-0}" \
     "${last:-}"
 }
 
 audit_accounts() {
   local count last
+  local metrics_file
   IFS=$'\t' read -r count last <<EOF
 $(session_summary)
 EOF
+  metrics_file="$(mktemp)"
+  mcp_account_metrics_tsv > "$metrics_file"
   local account
-  printf 'label\temail\tnote\thas_auth\tlogged_in\tcodex_starts\tauth_health\tlineage_risk\towner_machine\tfresh_here\thot\tsessions\tlast_session\n'
+  printf 'label\temail\tnote\thas_auth\tlogged_in\tcodex_starts\tauth_health\tlineage_risk\towner_machine\tfresh_here\thot\tmcp_stale\tmcp_candidate\tmcp_rss_mb\tsessions\tlast_session\n'
   while IFS= read -r account; do
-    audit_account "$account" "$count" "$last"
+    local metric_line metric_stale metric_candidate metric_rss
+    metric_line="$(awk -F'\t' -v acct="$account" '$1==acct {print $2 "\t" $3 "\t" $4; found=1} END {if(!found) print "0\t0\t0.0"}' "$metrics_file")"
+    IFS=$'\t' read -r metric_stale metric_candidate metric_rss <<EOF
+$metric_line
+EOF
+    audit_account \
+      "$account" \
+      "$count" \
+      "$last" \
+      "${metric_stale:-0}" \
+      "${metric_candidate:-0}" \
+      "${metric_rss:-0.0}"
   done < <(list_accounts)
+  rm -f "$metrics_file"
 }
 
 metadata_file() {
@@ -1471,14 +1592,34 @@ perform_post_run_housekeeping_batch() {
 }
 
 cleanup_stale_mcp_processes() {
+  local trigger_source="manual"
   local -a args=()
-  if [[ "${1:-}" == "--quiet" ]]; then
-    args+=("--quiet")
-    shift || true
-  fi
-  if [[ -n "${1:-}" ]]; then
-    args+=("--min-age-seconds" "$1")
-  fi
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --quiet|--json|--include-global|--require-consecutive-stale)
+        args+=("$1")
+        shift
+        ;;
+      --trigger-source)
+        [[ $# -ge 2 ]] || die "missing value for --trigger-source"
+        trigger_source="$2"
+        shift 2
+        ;;
+      --min-age-seconds)
+        [[ $# -ge 2 ]] || die "missing value for --min-age-seconds"
+        args+=("$1" "$2")
+        shift 2
+        ;;
+      '')
+        shift
+        ;;
+      *)
+        args+=("--min-age-seconds" "$1")
+        shift
+        ;;
+    esac
+  done
+  args+=("--trigger-source" "$trigger_source")
   "$(session_tool)" cleanup-stale-mcp "${args[@]}"
 }
 
@@ -1493,7 +1634,7 @@ run_codex() {
   ensure_shared_config "$(account_home "$resolved")"
   ensure_shared_runtime_home "$(account_home "$resolved")"
   canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
-  cleanup_stale_mcp_processes --quiet >/dev/null 2>&1 || true
+  cleanup_stale_mcp_processes --quiet --trigger-source launch >/dev/null 2>&1 || true
   set_active_account "$resolved"
   set_touched_account "$resolved"
   before_marker="$(latest_session_marker 2>/dev/null || true)"
@@ -1517,7 +1658,7 @@ run_codex_without_remember() {
   ensure_shared_config "$(account_home "$resolved")"
   ensure_shared_runtime_home "$(account_home "$resolved")"
   canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
-  cleanup_stale_mcp_processes --quiet >/dev/null 2>&1 || true
+  cleanup_stale_mcp_processes --quiet --trigger-source launch >/dev/null 2>&1 || true
   set_touched_account "$resolved"
   before_marker="$(latest_session_marker 2>/dev/null || true)"
   set +e

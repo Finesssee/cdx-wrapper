@@ -36,6 +36,7 @@ cdxhot --json
 cdxowner pweter
 cdxbootstrap ./cdx-pweter.tar.gz
 cdxaccount mcp-status
+cdxaccount mcp-status --include-global --min-age-seconds 60
 cdxaccount cleanup
 cdxpanel
 cdxr
@@ -79,6 +80,7 @@ Repo layout:
 - `bin/droid-account`: Droid account wrapper
 - `bin/cdx-panel`: keyboard-driven account control panel
 - `scripts/install.sh`: install the wrapper into your shell rc and link `codex-account`
+- `scripts/launch-agent-helper.sh`: macOS LaunchAgent helper for periodic background maintenance
 - `shell/cdx.zsh`: Codex shell aliases/functions
 - `shell/ddx.zsh`: Droid shell aliases/functions
 
@@ -95,6 +97,8 @@ Shell support:
 - `scripts/install.sh` auto-detects `~/.zshrc` or `~/.bashrc`.
 - On Windows, use WSL or Git Bash for this wrapper. Native PowerShell/CMD support is not wired up yet.
 - You can override installer targets with `CDX_WRAPPER_BIN_DIR` and `CDX_WRAPPER_RC_FILE`.
+- On macOS, install also wires a periodic `cdx-wrapper.mcp-janitor` LaunchAgent unless you set `CDX_WRAPPER_DISABLE_MCP_JANITOR=1`.
+- If you need a custom LaunchAgent PATH, set `CDX_WRAPPER_LAUNCH_AGENT_PATH` before running `scripts/install.sh`.
 
 Install locally:
 
@@ -161,7 +165,11 @@ Notes:
 - Session auth can now be pinned independently from the machine-wide active account. `cdxr <session-id-or-thread-name>` first checks whether that session already has a saved account pin; if it does, it resumes on that pinned account immediately. If not, it falls back to the current active account when healthy, and only then to the quota-aware picker. After a resume or normal wrapped Codex run exits, the latest touched session is auto-pinned back to the account that ran it, so future resumes keep following the same auth choice.
 - Wrapped Codex post-run housekeeping is now queued behind a single background worker instead of running synchronously in the foreground. That keeps normal `codex`/`cdxr` responses fast without letting overlapping session-sync jobs pile up and race on shared state files.
 - Wrapped Codex launches now also normalize shared rollout paths back to the global `~/.codex/sessions/...` root before and after launch. That keeps the shared state DB from accumulating account-local symlink paths and cuts down on slow native resume read-repair churn.
-- Wrapper-owned MCP cleanup is now part of session maintenance too. `codex-session mcp-status` or `codex-account mcp-status` shows stale account-local `morph-mcp` groups that no longer have a live Codex ancestor, `codex-account cleanup` reaps them, and wrapped launches run the same cleanup pass automatically before starting a new Codex process. Global/manual `npx @morphllm/morphmcp` runs are intentionally ignored by default so the janitor only touches wrapper-owned account homes unless you explicitly opt into `--include-global`.
+- Wrapper-owned MCP cleanup is now part of session maintenance too. `codex-session mcp-status` or `codex-account mcp-status` shows candidate/stale account-local `morph-mcp` groups that no longer have a live Codex ancestor, `codex-account cleanup` reaps them, and wrapped launches run the same cleanup pass automatically before starting a new Codex process.
+- The deeper MCP lifecycle layer is Morph-first but generic internally: `codex-session mcp-report --json --all-states` classifies managed local MCP groups as `active`, `candidate_stale`, `stale`, `global_manual`, or `unsafe_group`, tracks unmanaged local command-backed MCP servers from your Codex config, and writes janitor state under `~/.codex/cache/mcp-janitor-state.json`.
+- A periodic macOS janitor now exists too. `scripts/install.sh` installs `~/Library/LaunchAgents/cdx-wrapper.mcp-janitor.plist`, which runs `codex-session cleanup-stale-mcp --quiet --trigger-source periodic --require-consecutive-stale` every 15 minutes. Event logs go to `~/.codex/log/mcp-janitor-events.jsonl`, and `codex-session janitor-status --json` or `cdxdoctor` will tell you whether that agent is actually loaded.
+- Global/manual `npx @morphllm/morphmcp` runs are still ignored by default so the janitor only touches wrapper-owned account homes unless you explicitly opt into `--include-global`.
+- `cdxaudit` now includes `mcp_stale`, `mcp_candidate`, and `mcp_rss_mb` columns so you can see which accounts are carrying local MCP memory, and `cdxdoctor` now warns when the janitor is missing, stale managed MCP groups exist, or unmanaged command-backed local MCP servers are configured.
 - The current architecture is split on purpose:
   - `codex-account` owns account launch, active/touched state, login/logout, and compatibility shims
   - `codex-auth` owns real auth-health truth
