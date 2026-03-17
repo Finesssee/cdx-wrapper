@@ -86,6 +86,59 @@ enum Commands {
     Status {
         account: String,
     },
+    Pick {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    RepickResume {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    SmartResume {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    Resume {
+        account: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    Sessions {
+        account: Option<String>,
+    },
+    Login {
+        #[arg(long)]
+        browser: bool,
+        #[arg(long)]
+        device: bool,
+        account: Option<String>,
+    },
+    Shell {
+        account: String,
+    },
+    Clone {
+        account: String,
+        new_label: String,
+    },
+    Export {
+        scope: String,
+        archive: Option<String>,
+    },
+    Import {
+        #[arg(long)]
+        force: bool,
+        archive: String,
+    },
+    Remove {
+        #[arg(long)]
+        force: bool,
+        account: String,
+    },
+    Logout {
+        #[arg(long)]
+        force: bool,
+        account: String,
+    },
     #[command(external_subcommand)]
     External(Vec<OsString>),
 }
@@ -267,7 +320,89 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Some(Commands::Status { account }) => run_status(&env, &account),
-        Some(Commands::External(args)) => fallback_to_legacy(&env, args),
+        Some(Commands::Pick { args }) => fallback_to_legacy(
+            &env,
+            std::iter::once(OsString::from("pick"))
+                .chain(args)
+                .collect(),
+        ),
+        Some(Commands::RepickResume { args }) => fallback_to_legacy(
+            &env,
+            std::iter::once(OsString::from("repick-resume"))
+                .chain(args)
+                .collect(),
+        ),
+        Some(Commands::SmartResume { args }) => run_smart_resume(&env, args),
+        Some(Commands::Resume { account, args }) => run_resume(&env, &account, args),
+        Some(Commands::Sessions { account }) => run_sessions(&env, account.as_deref()),
+        Some(Commands::Login {
+            browser,
+            device,
+            account,
+        }) => {
+            let mut args = vec![OsString::from("login")];
+            if browser {
+                args.push(OsString::from("--browser"));
+            }
+            if device {
+                args.push(OsString::from("--device"));
+            }
+            if let Some(account) = account {
+                args.push(OsString::from(account));
+            }
+            fallback_to_legacy(&env, args)
+        }
+        Some(Commands::Shell { account }) => {
+            fallback_to_legacy(&env, vec![OsString::from("shell"), OsString::from(account)])
+        }
+        Some(Commands::Clone { account, new_label }) => fallback_to_legacy(
+            &env,
+            vec![
+                OsString::from("clone"),
+                OsString::from(account),
+                OsString::from(new_label),
+            ],
+        ),
+        Some(Commands::Export { scope, archive }) => {
+            let mut args = vec![OsString::from("export"), OsString::from(scope)];
+            if let Some(archive) = archive {
+                args.push(OsString::from(archive));
+            }
+            fallback_to_legacy(&env, args)
+        }
+        Some(Commands::Import { force, archive }) => {
+            let mut args = vec![OsString::from("import")];
+            if force {
+                args.push(OsString::from("--force"));
+            }
+            args.push(OsString::from(archive));
+            fallback_to_legacy(&env, args)
+        }
+        Some(Commands::Remove { force, account }) => {
+            let mut args = vec![OsString::from("remove")];
+            if force {
+                args.push(OsString::from("--force"));
+            }
+            args.push(OsString::from(account));
+            fallback_to_legacy(&env, args)
+        }
+        Some(Commands::Logout { force, account }) => {
+            let mut args = vec![OsString::from("logout")];
+            if force {
+                args.push(OsString::from("--force"));
+            }
+            args.push(OsString::from(account));
+            fallback_to_legacy(&env, args)
+        }
+        Some(Commands::External(args)) => {
+            if let Some(first) = args.first() {
+                let first = first.to_string_lossy().to_string();
+                if !first.starts_with('-') && resolve_account(&env, &first).is_ok() {
+                    return run_codex_command(&env, &first, None, true, &args[1..]);
+                }
+            }
+            fallback_to_legacy(&env, args)
+        }
         None => {
             let mut cmd = Cli::command();
             cmd.print_help()?;
@@ -1321,6 +1456,227 @@ fn run_status(env: &Env, account: &str) -> Result<ExitCode> {
         .arg("status")
         .status()?;
     Ok(exit_code(status.code()))
+}
+
+fn latest_marker(env: &Env) -> Result<String> {
+    let output = Command::new(codex_session_binary(env)?)
+        .arg("latest-marker")
+        .output()?;
+    if !output.status.success() {
+        return Ok(String::new());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn queue_post_run(
+    env: &Env,
+    account: &str,
+    before_marker: &str,
+    explicit_session_id: &str,
+) -> Result<()> {
+    let mut command = Command::new(codex_session_binary(env)?);
+    command
+        .arg("queue-post-run")
+        .arg(account)
+        .arg(before_marker)
+        .arg(explicit_session_id);
+    let _ = command.status()?;
+    Ok(())
+}
+
+fn run_codex_command(
+    env: &Env,
+    account: &str,
+    explicit_session_id: Option<&str>,
+    remember_active: bool,
+    args: &[OsString],
+) -> Result<ExitCode> {
+    let resolved = resolve_account(env, account)?;
+    if remember_active {
+        set_marker(&env.active_account_file, &resolved)?;
+    }
+    set_marker(&env.touched_account_file, &resolved)?;
+    let _ = run_session_passthrough(env, "canonicalize-rollout-paths", Vec::<OsString>::new())?;
+    let _ = run_session_passthrough(
+        env,
+        "cleanup-stale-mcp",
+        vec![
+            OsString::from("--quiet"),
+            OsString::from("--trigger-source"),
+            OsString::from("launch"),
+        ],
+    )?;
+    let before_marker = latest_marker(env)?;
+    let status = codex_env_command(env, &resolved)?.args(args).status()?;
+    mark_account_used(env, &resolved)?;
+    queue_post_run(
+        env,
+        &resolved,
+        &before_marker,
+        explicit_session_id.unwrap_or_default(),
+    )?;
+    Ok(exit_code(status.code()))
+}
+
+fn resolve_resume_target_id(env: &Env, target: &str) -> Result<String> {
+    let output = Command::new(codex_session_binary(env)?)
+        .arg("resolve-target")
+        .arg(target)
+        .output()?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    } else {
+        Ok(String::new())
+    }
+}
+
+fn resolve_pinned_resume(env: &Env, target: &str) -> Result<Option<(String, String)>> {
+    let output = Command::new(codex_session_binary(env)?)
+        .arg("resolve-pinned")
+        .arg(target)
+        .output()?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let mut parts = text.splitn(2, '\t');
+    let session_id = parts.next().unwrap_or_default().to_string();
+    let account = parts.next().unwrap_or_default().to_string();
+    if session_id.is_empty() || account.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some((session_id, account)))
+    }
+}
+
+fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>> {
+    let resolved = resolve_account(env, account)?;
+    let meta = read_metadata(&env.metadata_file(&resolved));
+    if meta.email.is_empty() {
+        return Ok(None);
+    }
+    let cache_path = env::var("CODEX_USAGE_CACHE_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            cliproxy_home(env)
+                .join("logs")
+                .join("codex-usage.latest.json")
+        });
+    let Ok(contents) = fs::read_to_string(cache_path) else {
+        return Ok(None);
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&contents) else {
+        return Ok(None);
+    };
+    let email = meta.email.to_ascii_lowercase();
+    let Some(row) = value
+        .get("accounts")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter().find(|row| {
+                row.get("email")
+                    .and_then(Value::as_str)
+                    .map(|value| value.eq_ignore_ascii_case(&email))
+                    .unwrap_or(false)
+            })
+        })
+    else {
+        return Ok(None);
+    };
+    let quota = row.get("quota").cloned().unwrap_or(Value::Null);
+    let alerts = row
+        .get("alerts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let state = if quota.get("error").is_some_and(|value| !value.is_null()) {
+        "ERR"
+    } else if alerts
+        .iter()
+        .any(|item| item.as_str() == Some("weekly-exhausted"))
+        || quota
+            .get("allowed")
+            .and_then(Value::as_bool)
+            .is_some_and(|value| !value)
+        || quota
+            .get("limit_reached")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    {
+        "STOP"
+    } else if !alerts.is_empty() {
+        "WARN"
+    } else {
+        "OK"
+    };
+    Ok(Some(state.to_string()))
+}
+
+fn normalize_resume_args(env: &Env, args: &[OsString]) -> Result<(Option<String>, Vec<OsString>)> {
+    if args.is_empty() {
+        return Ok((None, Vec::new()));
+    }
+    let target = args[0].to_string_lossy().to_string();
+    if target.starts_with('-') {
+        return Ok((None, args.to_vec()));
+    }
+    let resolved = resolve_resume_target_id(env, &target)?;
+    if resolved.is_empty() {
+        return Ok((None, args.to_vec()));
+    }
+    let mut normalized = vec![OsString::from(resolved.clone())];
+    normalized.extend_from_slice(&args[1..]);
+    Ok((Some(resolved), normalized))
+}
+
+fn run_resume(env: &Env, account: &str, args: Vec<OsString>) -> Result<ExitCode> {
+    if args.is_empty() {
+        return run_codex_command(env, account, None, true, &[OsString::from("resume")]);
+    }
+    let (explicit_session_id, normalized_args) = normalize_resume_args(env, &args)?;
+    let mut command_args = vec![OsString::from("resume")];
+    command_args.extend(normalized_args);
+    run_codex_command(
+        env,
+        account,
+        explicit_session_id.as_deref(),
+        true,
+        &command_args,
+    )
+}
+
+fn run_smart_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
+    if let Some(first) = args.first() {
+        let target = first.to_string_lossy().to_string();
+        if !target.starts_with('-') {
+            if let Some((session_id, account)) = resolve_pinned_resume(env, &target)? {
+                let mut rest = vec![OsString::from(session_id)];
+                rest.extend_from_slice(&args[1..]);
+                return run_resume(env, &account, rest);
+            }
+        }
+    }
+    if let Some(active) = active_account(env) {
+        if account_cached_quota_state(env, &active)?.as_deref() == Some("OK") {
+            return run_resume(env, &active, args);
+        }
+    }
+    fallback_to_legacy(
+        env,
+        std::iter::once(OsString::from("repick-resume"))
+            .chain(args)
+            .collect(),
+    )
+}
+
+fn run_sessions(env: &Env, account: Option<&str>) -> Result<ExitCode> {
+    let mut args = vec![OsString::from("sessions")];
+    if let Some(account) = account {
+        let resolved = resolve_account(env, account)?;
+        set_marker(&env.touched_account_file, &resolved)?;
+        args.push(OsString::from(resolved));
+    }
+    fallback_to_legacy(env, args)
 }
 
 fn run_panel(env: &Env) -> Result<ExitCode> {
