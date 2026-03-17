@@ -1,6 +1,7 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -8,8 +9,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use cdx_wrapper::{ShellKind, codex_shell_init, default_base_home};
 use chrono::{DateTime, Local, Utc};
 use clap::{CommandFactory, Parser, Subcommand};
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 
 #[derive(Parser, Debug)]
 #[command(name = "codex-account")]
@@ -44,6 +45,47 @@ enum Commands {
     Touched,
     Last,
     Panel,
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    Audit,
+    Quota {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    Usage {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    McpStatus {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    Cleanup {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    SyncSessionNames {
+        #[arg(long)]
+        refresh_bad: bool,
+    },
+    Favorite {
+        account: String,
+        mode: Option<String>,
+    },
+    Rename {
+        account: String,
+        new_label: String,
+    },
+    Note {
+        account: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        text: Vec<OsString>,
+    },
+    Status {
+        account: String,
+    },
     #[command(external_subcommand)]
     External(Vec<OsString>),
 }
@@ -52,7 +94,18 @@ enum Commands {
 struct Env {
     base_home: PathBuf,
     root: PathBuf,
+    global_codex_dir: PathBuf,
+    global_config_file: PathBuf,
+    global_agents_file: PathBuf,
+    global_history_file: PathBuf,
+    global_session_index_file: PathBuf,
+    global_state_sqlite_file: PathBuf,
     global_sessions_dir: PathBuf,
+    global_log_dir: PathBuf,
+    global_shell_snapshots_dir: PathBuf,
+    global_sqlite_dir: PathBuf,
+    global_cache_dir: PathBuf,
+    global_tmp_dir: PathBuf,
     active_account_file: PathBuf,
     legacy_last_account_file: PathBuf,
     touched_account_file: PathBuf,
@@ -66,6 +119,32 @@ struct Metadata {
     favorite: bool,
     last_used_machine: String,
     last_used_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct AuthSummaryPayload {
+    accounts: Vec<AuthSummaryRow>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct AuthSummaryRow {
+    account: String,
+    status: Option<String>,
+    lineage_risk: String,
+    owner_machine: String,
+    fresh_here: bool,
+    hot: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct McpReportPayload {
+    summary: McpSummary,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct McpSummary {
+    #[serde(default)]
+    accounts: Map<String, Value>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -152,6 +231,42 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Some(Commands::Panel) => run_panel(&env),
+        Some(Commands::Doctor { json }) => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(&doctor_json(&env)?)?);
+            } else {
+                run_doctor_text(&env)?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Commands::Audit) => {
+            run_audit(&env)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Commands::Quota { args }) => run_quota(&env, args),
+        Some(Commands::Usage { args }) => run_usage(&env, args),
+        Some(Commands::McpStatus { args }) => run_session_passthrough(&env, "mcp-status", args),
+        Some(Commands::Cleanup { args }) => run_cleanup(&env, args),
+        Some(Commands::SyncSessionNames { refresh_bad }) => {
+            let mut args = Vec::new();
+            if refresh_bad {
+                args.push(OsString::from("--refresh-bad"));
+            }
+            run_session_passthrough(&env, "sync-names", args)
+        }
+        Some(Commands::Favorite { account, mode }) => {
+            set_favorite(&env, &account, mode.as_deref().unwrap_or("toggle"))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Commands::Rename { account, new_label }) => {
+            set_label(&env, &account, &new_label)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Commands::Note { account, text }) => {
+            set_note(&env, &account, join_args(&text))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Commands::Status { account }) => run_status(&env, &account),
         Some(Commands::External(args)) => fallback_to_legacy(&env, args),
         None => {
             let mut cmd = Cli::command();
@@ -172,7 +287,18 @@ impl Env {
         Ok(Self {
             base_home,
             root: root.clone(),
+            global_codex_dir: global_codex_dir.clone(),
+            global_config_file: global_codex_dir.join("config.toml"),
+            global_agents_file: global_codex_dir.join("AGENTS.md"),
+            global_history_file: global_codex_dir.join("history.jsonl"),
+            global_session_index_file: global_codex_dir.join("session_index.jsonl"),
+            global_state_sqlite_file: global_codex_dir.join("state_5.sqlite"),
             global_sessions_dir: global_codex_dir.join("sessions"),
+            global_log_dir: global_codex_dir.join("log"),
+            global_shell_snapshots_dir: global_codex_dir.join("shell_snapshots"),
+            global_sqlite_dir: global_codex_dir.join("sqlite"),
+            global_cache_dir: global_codex_dir.join("cache"),
+            global_tmp_dir: global_codex_dir.join("tmp"),
             active_account_file: root.join(".active_account"),
             legacy_last_account_file: root.join(".last_account"),
             touched_account_file: root.join(".touched_account"),
@@ -189,6 +315,10 @@ impl Env {
 
     fn metadata_file(&self, account: &str) -> PathBuf {
         self.account_home(account).join(".codex-account.json")
+    }
+
+    fn codex_dir(&self, account: &str) -> PathBuf {
+        self.account_home(account).join(".codex")
     }
 }
 
@@ -314,6 +444,37 @@ fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     fs::write(path, format!("{}\n", serde_json::to_string_pretty(&root)?))?;
+    Ok(())
+}
+
+fn update_metadata_map<F>(path: &Path, apply: F) -> Result<()>
+where
+    F: FnOnce(&mut Map<String, Value>),
+{
+    let mut root = if path.exists() {
+        serde_json::from_str::<Value>(&fs::read_to_string(path).unwrap_or_default())
+            .unwrap_or(Value::Object(Default::default()))
+    } else {
+        Value::Object(Default::default())
+    };
+    let object = root
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("metadata file is not a JSON object: {}", path.display()))?;
+    apply(object);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, format!("{}\n", serde_json::to_string_pretty(&root)?))?;
+    Ok(())
+}
+
+fn set_metadata_value(env: &Env, account: &str, field: &str, value: Value) -> Result<()> {
+    let resolved = resolve_account(env, account)?;
+    let path = env.metadata_file(&resolved);
+    update_metadata_map(&path, |object| {
+        object.insert(field.to_string(), value);
+    })?;
+    set_marker(&env.touched_account_file, &resolved)?;
     Ok(())
 }
 
@@ -483,6 +644,683 @@ fn print_account_list(env: &Env) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn join_args(args: &[OsString]) -> String {
+    args.iter()
+        .map(|arg| arg.to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn read_link_target(path: &Path) -> Option<PathBuf> {
+    fs::read_link(path).ok()
+}
+
+fn codex_session_binary(env: &Env) -> Result<PathBuf> {
+    if let Ok(value) = env::var("CODEX_SESSION_BIN") {
+        let path = PathBuf::from(value);
+        if path.exists() {
+            return Ok(path);
+        }
+    }
+    find_rust_binary(env, "codex-session")
+}
+
+fn codex_auth_binary(env: &Env) -> Result<PathBuf> {
+    if let Ok(value) = env::var("CODEX_AUTH_BIN") {
+        let path = PathBuf::from(value);
+        if path.exists() {
+            return Ok(path);
+        }
+    }
+    find_rust_binary(env, "codex-auth")
+}
+
+fn find_command(name: &str) -> Result<PathBuf> {
+    which::which(name).with_context(|| format!("failed to locate {name}"))
+}
+
+fn cliproxy_home(env: &Env) -> PathBuf {
+    env::var("CLIPROXY_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| env.base_home.join("cli-proxy-plus"))
+}
+
+fn quota_tool(env: &Env) -> PathBuf {
+    env::var("CODEX_QUOTA_TOOL")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| cliproxy_home(env).join("codex-usage"))
+}
+
+fn usage_tool(env: &Env, live: bool) -> PathBuf {
+    if live {
+        env::var("AI_USAGE_LIVE_TOOL")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| cliproxy_home(env).join("ai-usage-live"))
+    } else {
+        env::var("AI_USAGE_TOOL")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| cliproxy_home(env).join("ai-usage"))
+    }
+}
+
+fn codex_env_command(env: &Env, account: &str) -> Result<Command> {
+    let codex = find_command("codex")?;
+    let home_dir = env.account_home(account);
+    let mut command = Command::new(codex);
+    command.env("HOME", &home_dir);
+    command.env("REAL_HOME", &env.base_home);
+    command.env(
+        "ZDOTDIR",
+        env::var("CDX_ZDOTDIR_OVERRIDE").unwrap_or_else(|_| env.base_home.display().to_string()),
+    );
+    command.env(
+        "XDG_CONFIG_HOME",
+        env::var("CDX_XDG_CONFIG_HOME_OVERRIDE")
+            .unwrap_or_else(|_| env.base_home.join(".config").display().to_string()),
+    );
+    command.env(
+        "GH_CONFIG_DIR",
+        env::var("CDX_GH_CONFIG_DIR_OVERRIDE").unwrap_or_else(|_| {
+            env.base_home
+                .join(".config")
+                .join("gh")
+                .display()
+                .to_string()
+        }),
+    );
+    command.env(
+        "HISTFILE",
+        env::var("CDX_HISTFILE_OVERRIDE")
+            .unwrap_or_else(|_| home_dir.join(".zsh_history").display().to_string()),
+    );
+    if let Ok(sock) = env::var("SSH_AUTH_SOCK") {
+        command.env("SSH_AUTH_SOCK", sock);
+    }
+    Ok(command)
+}
+
+fn run_capture_json(command: &mut Command, context: &str) -> Result<Value> {
+    let output = command.output().with_context(|| context.to_string())?;
+    if !output.status.success() {
+        bail!(
+            "{context}: {}",
+            String::from_utf8_lossy(&output.stderr).trim().to_string()
+        );
+    }
+    serde_json::from_slice(&output.stdout)
+        .with_context(|| format!("failed to parse JSON from {context}"))
+}
+
+fn auth_summary_rows(env: &Env) -> Result<Vec<AuthSummaryRow>> {
+    let mut command = Command::new(codex_auth_binary(env)?);
+    command.arg("summary").arg("--all").arg("--json");
+    let value = run_capture_json(&mut command, "codex-auth summary")?;
+    let payload: AuthSummaryPayload = serde_json::from_value(value)?;
+    Ok(payload.accounts)
+}
+
+fn mcp_report(env: &Env) -> Result<Value> {
+    let mut command = Command::new(codex_session_binary(env)?);
+    command.arg("mcp-report").arg("--json").arg("--all-states");
+    run_capture_json(&mut command, "codex-session mcp-report")
+}
+
+fn janitor_status(env: &Env) -> Result<Value> {
+    let mut command = Command::new(codex_session_binary(env)?);
+    command.arg("janitor-status").arg("--json");
+    run_capture_json(&mut command, "codex-session janitor-status")
+}
+
+fn run_doctor_text(env: &Env) -> Result<()> {
+    let payload = doctor_json(env)?;
+    let checks = payload
+        .get("checks")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let accounts = payload
+        .get("accounts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut failures = 0usize;
+    let mut warnings = 0usize;
+
+    for check in &checks {
+        let ok = check.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        let label = check.get("label").and_then(Value::as_str).unwrap_or("-");
+        let path = check.get("path").and_then(Value::as_str).unwrap_or("-");
+        if ok {
+            println!("OK    {label}: {path}");
+        } else {
+            failures += 1;
+            println!("FAIL  {label}: missing {path}");
+        }
+    }
+
+    if let Some(active) = payload.get("active_account").and_then(Value::as_str) {
+        if active.is_empty() {
+            println!("WARN  active-account: none recorded yet");
+        } else if list_accounts(env)?.iter().any(|account| account == active) {
+            println!("OK    active-account: {active}");
+        } else {
+            println!("WARN  active-account: {active} (not a saved account anymore)");
+        }
+    }
+    if let Some(touched) = payload.get("touched_account").and_then(Value::as_str) {
+        if !touched.is_empty() {
+            if list_accounts(env)?.iter().any(|account| account == touched) {
+                println!("OK    touched-account: {touched}");
+            } else {
+                println!("WARN  touched-account: {touched} (not a saved account anymore)");
+            }
+        }
+    }
+
+    for account in &accounts {
+        let account_name = account
+            .get("account")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        println!("INFO  account: {account_name}");
+        let auth_ok = account
+            .get("auth_ok")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let auth_path = account
+            .get("auth_path")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        if auth_ok {
+            println!("OK    auth: {auth_path}");
+        } else {
+            failures += 1;
+            println!("FAIL  auth: missing {auth_path}");
+        }
+        if let Some(checks) = account.get("checks").and_then(Value::as_array) {
+            for check in checks {
+                let ok = check.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                let label = check.get("label").and_then(Value::as_str).unwrap_or("-");
+                let path = check.get("path").and_then(Value::as_str).unwrap_or("-");
+                let target = check.get("target").and_then(Value::as_str).unwrap_or("-");
+                if ok {
+                    println!("OK    {label}: {path} -> {target}");
+                } else {
+                    failures += 1;
+                    println!("FAIL  {label}: {path} -> invalid (expected {target})");
+                }
+            }
+        }
+    }
+
+    let mcp = payload.get("mcp").cloned().unwrap_or(Value::Null);
+    let janitor = payload.get("mcp_janitor").cloned().unwrap_or(Value::Null);
+    let stale = mcp
+        .get("summary")
+        .and_then(|summary| summary.get("by_state"))
+        .and_then(|states| states.get("stale"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let candidate = mcp
+        .get("summary")
+        .and_then(|summary| summary.get("by_state"))
+        .and_then(|states| states.get("candidate_stale"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let unmanaged = mcp
+        .get("summary")
+        .and_then(|summary| summary.get("unmanaged_server_count"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if stale > 0 || candidate > 0 || unmanaged > 0 {
+        warnings += 1;
+        println!("WARN  mcp: stale {stale} · candidate {candidate} · unmanaged {unmanaged}");
+    } else {
+        println!("OK    mcp: stale {stale} · candidate {candidate} · unmanaged {unmanaged}");
+    }
+
+    let supported = janitor
+        .get("supported")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let installed = janitor
+        .get("installed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let loaded = janitor
+        .get("loaded")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let plist_path = janitor
+        .get("plist_path")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if supported {
+        let janitor_state = if loaded {
+            "loaded"
+        } else if installed {
+            "installed"
+        } else {
+            "missing"
+        };
+        if loaded {
+            println!("OK    mcp-janitor: {janitor_state} {plist_path}");
+        } else {
+            warnings += 1;
+            println!("WARN  mcp-janitor: {janitor_state} {plist_path}");
+        }
+    } else {
+        println!("INFO  mcp-janitor: unsupported on this platform");
+    }
+    if let Some(log_path) = janitor.get("log_path").and_then(Value::as_str) {
+        if !log_path.is_empty() {
+            println!("INFO  mcp-janitor-log: {log_path}");
+        }
+    }
+    if let Some(last_periodic) = mcp.get("last_periodic_run").and_then(Value::as_str) {
+        if !last_periodic.is_empty() {
+            println!("INFO  mcp-last-periodic-run: {last_periodic}");
+        }
+    }
+    if let Some(unmanaged_servers) = mcp.get("unmanaged_servers").and_then(Value::as_array) {
+        for server in unmanaged_servers {
+            let name = server.get("name").and_then(Value::as_str).unwrap_or("-");
+            let command = server.get("command").and_then(Value::as_str).unwrap_or("-");
+            println!("WARN  unmanaged-local-mcp: {name} ({command})");
+        }
+    }
+
+    if failures == 0 && warnings == 0 {
+        println!("OK    doctor: all checks passed");
+    } else if failures == 0 {
+        println!("WARN  doctor: 0 failures, {warnings} warning(s)");
+    } else {
+        println!("FAIL  doctor: {failures} check(s) failed");
+        bail!("doctor failed");
+    }
+    Ok(())
+}
+
+fn doctor_json(env: &Env) -> Result<Value> {
+    let checks = vec![
+        json!({"label":"accounts-root","ok":env.root.exists(),"path":env.root}),
+        json!({"label":"global-codex-dir","ok":env.global_codex_dir.exists(),"path":env.global_codex_dir}),
+        json!({"label":"global-config","ok":env.global_config_file.exists(),"path":env.global_config_file}),
+        json!({"label":"global-agents","ok":env.global_agents_file.exists(),"path":env.global_agents_file}),
+        json!({"label":"global-history","ok":env.global_history_file.exists(),"path":env.global_history_file}),
+        json!({"label":"global-session-index","ok":env.global_session_index_file.exists(),"path":env.global_session_index_file}),
+        json!({"label":"global-state-sqlite","ok":env.global_state_sqlite_file.exists(),"path":env.global_state_sqlite_file}),
+    ];
+
+    let mut accounts = Vec::new();
+    for account in list_accounts(env)? {
+        let codex_dir = env.codex_dir(&account);
+        let auth_path = env.auth_file(&account);
+        let checks = vec![
+            link_check(
+                "config",
+                &codex_dir.join("config.toml"),
+                &env.global_config_file,
+            ),
+            link_check(
+                "agents",
+                &codex_dir.join("AGENTS.md"),
+                &env.global_agents_file,
+            ),
+            link_check(
+                "history",
+                &codex_dir.join("history.jsonl"),
+                &env.global_history_file,
+            ),
+            link_check(
+                "session-index",
+                &codex_dir.join("session_index.jsonl"),
+                &env.global_session_index_file,
+            ),
+            link_check(
+                "sessions",
+                &codex_dir.join("sessions"),
+                &env.global_sessions_dir,
+            ),
+            link_check("log", &codex_dir.join("log"), &env.global_log_dir),
+            link_check(
+                "shell-snapshots",
+                &codex_dir.join("shell_snapshots"),
+                &env.global_shell_snapshots_dir,
+            ),
+            link_check(
+                "sqlite-dir",
+                &codex_dir.join("sqlite"),
+                &env.global_sqlite_dir,
+            ),
+            link_check(
+                "state-sqlite",
+                &codex_dir.join("state_5.sqlite"),
+                &env.global_state_sqlite_file,
+            ),
+            link_check("cache", &codex_dir.join("cache"), &env.global_cache_dir),
+            link_check("tmp", &codex_dir.join("tmp"), &env.global_tmp_dir),
+        ];
+        accounts.push(json!({
+            "account": account,
+            "auth_ok": auth_path.exists(),
+            "auth_path": auth_path,
+            "checks": checks,
+        }));
+    }
+
+    Ok(json!({
+        "ok": checks.iter().all(|item| item.get("ok").and_then(Value::as_bool).unwrap_or(false))
+            && accounts.iter().all(|account|
+                account.get("auth_ok").and_then(Value::as_bool).unwrap_or(false)
+                && account.get("checks").and_then(Value::as_array).map(|checks|
+                    checks.iter().all(|check| check.get("ok").and_then(Value::as_bool).unwrap_or(false))
+                ).unwrap_or(true)
+            ),
+        "active_account": active_account(env).unwrap_or_default(),
+        "touched_account": touched_account(env).unwrap_or_default(),
+        "checks": checks,
+        "accounts": accounts,
+        "mcp": mcp_report(env)?,
+        "mcp_janitor": janitor_status(env)?,
+    }))
+}
+
+fn link_check(label: &str, path: &Path, target: &Path) -> Value {
+    let ok = read_link_target(path)
+        .map(|actual| actual == target)
+        .unwrap_or(false);
+    json!({
+        "label": label,
+        "ok": ok,
+        "path": path,
+        "target": target,
+    })
+}
+
+fn run_audit(env: &Env) -> Result<()> {
+    let auth_rows = auth_summary_rows(env)?;
+    let auth_map = auth_rows
+        .into_iter()
+        .map(|row| (row.account.clone(), row))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let report_value = mcp_report(env)?;
+    let report: McpReportPayload = serde_json::from_value(report_value).unwrap_or_default();
+    let (count, last) = session_summary(env)?;
+    println!(
+        "label\temail\tnote\thas_auth\tlogged_in\tcodex_starts\tauth_health\tlineage_risk\towner_machine\tfresh_here\thot\tmcp_stale\tmcp_candidate\tmcp_rss_mb\tsessions\tlast_session"
+    );
+    for account in list_accounts(env)? {
+        let meta = read_metadata(&env.metadata_file(&account));
+        let auth = auth_map.get(&account).cloned().unwrap_or_default();
+        let has_auth = if env.auth_file(&account).exists() {
+            "yes"
+        } else {
+            "no"
+        };
+        let codex_starts = command_ok(codex_env_command(env, &account)?.arg("--version"))?;
+        let logged_in =
+            command_logged_in(codex_env_command(env, &account)?.arg("login").arg("status"))?;
+        let account_metrics = report
+            .summary
+            .accounts
+            .get(&account)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let stale = account_metrics
+            .get("stale")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let candidate = account_metrics
+            .get("candidate_stale")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rss_mb = account_metrics
+            .get("rss_kb")
+            .and_then(Value::as_f64)
+            .map(|value| value / 1024.0)
+            .unwrap_or(0.0);
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{rss_mb:.1}\t{}\t{}",
+            if meta.label.is_empty() {
+                &account
+            } else {
+                &meta.label
+            },
+            meta.email,
+            meta.note,
+            has_auth,
+            yes_no(logged_in),
+            yes_no(codex_starts),
+            auth.status.unwrap_or_else(|| "-".to_string()),
+            if auth.lineage_risk.is_empty() {
+                "-".to_string()
+            } else {
+                auth.lineage_risk
+            },
+            if auth.owner_machine.is_empty() {
+                "-".to_string()
+            } else {
+                auth.owner_machine
+            },
+            yes_no(auth.fresh_here),
+            yes_no(auth.hot),
+            stale,
+            candidate,
+            count,
+            last
+        );
+    }
+    Ok(())
+}
+
+fn command_ok(command: &mut Command) -> Result<bool> {
+    Ok(command.output()?.status.success())
+}
+
+fn command_logged_in(command: &mut Command) -> Result<bool> {
+    let output = command.output()?;
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(text.to_ascii_lowercase().contains("logged in"))
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+fn run_quota(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
+    let quota_bin = quota_tool(env);
+    if !quota_bin.exists() {
+        bail!(
+            "codex quota tool not found or not executable: {}",
+            quota_bin.display()
+        );
+    }
+    let mut mode = "selected".to_string();
+    let mut email_filters: Vec<String> = Vec::new();
+    let mut passthrough: Vec<OsString> = Vec::new();
+    let mut iter = args.into_iter().peekable();
+    while let Some(arg) = iter.next() {
+        let text = arg.to_string_lossy().to_string();
+        match text.as_str() {
+            "--all" => mode = "all".to_string(),
+            "--active" => mode = "active".to_string(),
+            "--touched" => mode = "touched".to_string(),
+            "--json"
+            | "--watch"
+            | "--active-only"
+            | "--local-only"
+            | "--interval"
+            | "--warn-primary-below"
+            | "--warn-secondary-below"
+            | "--base-url"
+            | "--management-key"
+            | "--auth-dir"
+            | "--" => {
+                passthrough.push(OsString::from(text));
+                passthrough.extend(iter);
+                break;
+            }
+            value if value.starts_with('-') => {
+                passthrough.push(OsString::from(value));
+                passthrough.extend(iter);
+                break;
+            }
+            account => {
+                let resolved = resolve_account(env, account)?;
+                let meta = read_metadata(&env.metadata_file(&resolved));
+                if meta.email.is_empty() {
+                    bail!("saved account has no email metadata: {resolved}");
+                }
+                email_filters.push(meta.email);
+            }
+        }
+    }
+
+    if email_filters.is_empty() {
+        match mode.as_str() {
+            "all" => {}
+            "active" => {
+                let resolved =
+                    active_account(env).ok_or_else(|| anyhow!("no active account recorded yet"))?;
+                let meta = read_metadata(&env.metadata_file(&resolved));
+                if meta.email.is_empty() {
+                    bail!("active account has no email metadata: {resolved}");
+                }
+                email_filters.push(meta.email);
+            }
+            "touched" => {
+                let resolved = touched_account(env)
+                    .ok_or_else(|| anyhow!("no touched account recorded yet"))?;
+                let meta = read_metadata(&env.metadata_file(&resolved));
+                if meta.email.is_empty() {
+                    bail!("touched account has no email metadata: {resolved}");
+                }
+                email_filters.push(meta.email);
+            }
+            _ => {
+                if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+                    return fallback_to_legacy(
+                        env,
+                        std::iter::once(OsString::from("quota"))
+                            .chain(passthrough)
+                            .collect(),
+                    );
+                }
+                let status = Command::new(&quota_bin)
+                    .arg("--active-only")
+                    .args(&passthrough)
+                    .status()?;
+                return Ok(exit_code(status.code()));
+            }
+        }
+    }
+
+    let mut command = Command::new(&quota_bin);
+    if mode != "all" {
+        for email in email_filters {
+            command.arg("--account").arg(email);
+        }
+    }
+    let status = command.args(&passthrough).status()?;
+    Ok(exit_code(status.code()))
+}
+
+fn run_usage(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
+    let live = args.first().map(|arg| arg == "--live").unwrap_or(false);
+    let usage_bin = usage_tool(env, live);
+    if !usage_bin.exists() {
+        bail!(
+            "ai usage tool not found or not executable: {}",
+            usage_bin.display()
+        );
+    }
+    let status = if live {
+        let remaining = if args.len() > 1 { &args[1..] } else { &[] };
+        if remaining.is_empty() {
+            Command::new(&usage_bin).arg("5").status()?
+        } else {
+            Command::new(&usage_bin).args(remaining).status()?
+        }
+    } else {
+        Command::new(&usage_bin).args(&args).status()?
+    };
+    Ok(exit_code(status.code()))
+}
+
+fn run_session_passthrough(env: &Env, subcommand: &str, args: Vec<OsString>) -> Result<ExitCode> {
+    let status = Command::new(codex_session_binary(env)?)
+        .arg(subcommand)
+        .args(args)
+        .status()?;
+    Ok(exit_code(status.code()))
+}
+
+fn run_cleanup(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
+    if env.root.exists() {
+        for entry in fs::read_dir(&env.root)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir()
+                && entry.file_name().to_string_lossy().starts_with(".pending.")
+            {
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+    }
+    run_session_passthrough(env, "cleanup-stale-mcp", args)
+}
+
+fn set_favorite(env: &Env, account: &str, mode: &str) -> Result<()> {
+    let resolved = resolve_account(env, account)?;
+    let current = read_metadata(&env.metadata_file(&resolved)).favorite;
+    let next = match mode {
+        "on" | "yes" | "true" | "1" => true,
+        "off" | "no" | "false" | "0" => false,
+        "toggle" => !current,
+        _ => bail!("usage: codex-account favorite <account> [on|off|toggle]"),
+    };
+    set_metadata_value(
+        env,
+        &resolved,
+        "favorite",
+        Value::String(if next { "yes" } else { "" }.to_string()),
+    )?;
+    if next {
+        println!("Favorited {}", display_name(env, &resolved)?);
+    } else {
+        println!("Unfavorited {}", display_name(env, &resolved)?);
+    }
+    Ok(())
+}
+
+fn set_label(env: &Env, account: &str, label: &str) -> Result<()> {
+    let resolved = resolve_account(env, account)?;
+    set_metadata_value(env, &resolved, "label", Value::String(label.to_string()))?;
+    println!("Renamed {resolved} -> {label}");
+    Ok(())
+}
+
+fn set_note(env: &Env, account: &str, note: String) -> Result<()> {
+    let resolved = resolve_account(env, account)?;
+    set_metadata_value(env, &resolved, "note", Value::String(note))?;
+    println!("Updated note for {}", display_name(env, &resolved)?);
+    Ok(())
+}
+
+fn run_status(env: &Env, account: &str) -> Result<ExitCode> {
+    let resolved = resolve_account(env, account)?;
+    let status = codex_env_command(env, &resolved)?
+        .arg("login")
+        .arg("status")
+        .status()?;
+    Ok(exit_code(status.code()))
 }
 
 fn run_panel(env: &Env) -> Result<ExitCode> {

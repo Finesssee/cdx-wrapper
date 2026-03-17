@@ -8,7 +8,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use cdx_wrapper::{ShellKind, default_base_home, droid_shell_init};
 use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 #[derive(Parser, Debug)]
 #[command(name = "droid-account")]
@@ -40,6 +40,28 @@ enum Commands {
     },
     Touched,
     Panel,
+    Doctor,
+    Audit,
+    Usage {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    Favorite {
+        account: String,
+        mode: Option<String>,
+    },
+    Rename {
+        account: String,
+        new_label: String,
+    },
+    Note {
+        account: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        text: Vec<OsString>,
+    },
+    Status {
+        account: String,
+    },
     #[command(external_subcommand)]
     External(Vec<OsString>),
 }
@@ -57,6 +79,7 @@ struct Metadata {
     email: String,
     note: String,
     shared_sessions: bool,
+    favorite: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -125,6 +148,41 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Some(Commands::Panel) => fallback_to_legacy(vec![OsString::from("panel")]),
+        Some(Commands::Doctor) => {
+            run_doctor(&env)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Commands::Audit) => {
+            run_audit(&env)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Commands::Usage { args }) => run_usage(args),
+        Some(Commands::Favorite { account, mode }) => {
+            set_favorite(&env, &account, mode.as_deref().unwrap_or("toggle"))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Commands::Rename { account, new_label }) => {
+            set_metadata_value(&env, &account, "label", Value::String(new_label.clone()))?;
+            println!(
+                "Renamed {} -> {}",
+                resolve_account(&env, &account)?,
+                new_label
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Commands::Note { account, text }) => {
+            let resolved = resolve_account(&env, &account)?;
+            set_metadata_value(&env, &resolved, "note", Value::String(join_args(&text)))?;
+            println!(
+                "Updated note for {}",
+                display_name(&env, &resolved).unwrap_or(resolved)
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Commands::Status { account }) => {
+            run_status(&env, &account)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Some(Commands::External(args)) => fallback_to_legacy(args),
         None => {
             let mut cmd = Cli::command();
@@ -226,7 +284,48 @@ fn read_metadata(path: &Path) -> Metadata {
                 _ => None,
             })
             .unwrap_or(true),
+        favorite: value
+            .get("favorite")
+            .and_then(Value::as_str)
+            .map(|value| {
+                matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false),
     }
+}
+
+fn update_metadata_map<F>(path: &Path, apply: F) -> Result<()>
+where
+    F: FnOnce(&mut Map<String, Value>),
+{
+    let mut root = if path.exists() {
+        serde_json::from_str::<Value>(&fs::read_to_string(path).unwrap_or_default())
+            .unwrap_or(Value::Object(Default::default()))
+    } else {
+        Value::Object(Default::default())
+    };
+    let object = root
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("metadata file is not a JSON object: {}", path.display()))?;
+    apply(object);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, format!("{}\n", serde_json::to_string_pretty(&root)?))?;
+    Ok(())
+}
+
+fn set_metadata_value(env: &Env, account: &str, field: &str, value: Value) -> Result<()> {
+    let resolved = resolve_account(env, account)?;
+    let path = env.metadata_file(&resolved);
+    update_metadata_map(&path, |object| {
+        object.insert(field.to_string(), value);
+    })?;
+    set_marker(&env.touched_account_file, &resolved)?;
+    Ok(())
 }
 
 fn list_accounts(env: &Env) -> Result<Vec<String>> {
@@ -289,6 +388,209 @@ fn list_records(env: &Env) -> Result<Vec<AccountRecord>> {
             .then(left.account.cmp(&right.account))
     });
     Ok(rows)
+}
+
+fn join_args(args: &[OsString]) -> String {
+    args.iter()
+        .map(|arg| arg.to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn display_name(env: &Env, account: &str) -> Result<String> {
+    let meta = read_metadata(&env.metadata_file(account));
+    Ok(if meta.label.is_empty() {
+        account.to_string()
+    } else {
+        meta.label
+    })
+}
+
+fn read_link_target(path: &Path) -> Option<PathBuf> {
+    fs::read_link(path).ok()
+}
+
+fn run_doctor(env: &Env) -> Result<()> {
+    let mut failures = 0usize;
+    let base_home = default_base_home();
+    let global_factory_dir = base_home.join(".factory");
+    if global_factory_dir.exists() {
+        println!("OK    global-factory: {}", global_factory_dir.display());
+    } else {
+        failures += 1;
+        println!(
+            "FAIL  global-factory missing: {}",
+            global_factory_dir.display()
+        );
+    }
+    for account in list_accounts(env)? {
+        let home_dir = env.account_home(&account);
+        let factory_dir = home_dir.join(".factory");
+        let meta = read_metadata(&env.metadata_file(&account));
+        let auth_path = env.auth_file(&account);
+        if auth_path.exists() {
+            println!("OK    {} auth: {}", account, auth_path.display());
+        } else {
+            failures += 1;
+            println!("FAIL  {} auth missing", account);
+            continue;
+        }
+        if meta.shared_sessions {
+            let sessions_ok = read_link_target(&factory_dir.join("sessions"))
+                .map(|target| target == global_factory_dir.join("sessions"))
+                .unwrap_or(false);
+            let history_ok = read_link_target(&factory_dir.join("history.json"))
+                .map(|target| target == global_factory_dir.join("history.json"))
+                .unwrap_or(false);
+            if sessions_ok {
+                println!("OK    {} sessions: shared", account);
+            } else {
+                failures += 1;
+                println!("FAIL  {} sessions not shared", account);
+            }
+            if history_ok {
+                println!("OK    {} history: shared", account);
+            } else {
+                failures += 1;
+                println!("FAIL  {} history not shared", account);
+            }
+        }
+    }
+    if failures == 0 {
+        println!("OK    doctor: all checks passed");
+        Ok(())
+    } else {
+        println!("FAIL  doctor: {failures} check(s) failed");
+        bail!("doctor failed")
+    }
+}
+
+fn run_audit(env: &Env) -> Result<()> {
+    let usage_rows = load_droid_usage(
+        default_base_home()
+            .join("cli-proxy-plus")
+            .join("logs")
+            .join("droid-usage.latest.json"),
+    );
+    println!("label\temail\tshared\tfavorite\thas_auth\ttracked_sessions\tquota_status");
+    for account in list_accounts(env)? {
+        let meta = read_metadata(&env.metadata_file(&account));
+        let root_key = env
+            .account_home(&account)
+            .join(".factory")
+            .canonicalize()
+            .unwrap_or_else(|_| env.account_home(&account).join(".factory"));
+        let usage = usage_rows
+            .get(root_key.to_string_lossy().as_ref())
+            .cloned()
+            .unwrap_or(Value::Null);
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            if meta.label.is_empty() {
+                &account
+            } else {
+                &meta.label
+            },
+            meta.email,
+            if meta.shared_sessions { "yes" } else { "no" },
+            if meta.favorite { "yes" } else { "no" },
+            if env.auth_file(&account).exists() {
+                "yes"
+            } else {
+                "no"
+            },
+            usage
+                .get("tracked_sessions")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+            usage
+                .get("quota_status")
+                .and_then(Value::as_str)
+                .unwrap_or("-"),
+        );
+    }
+    Ok(())
+}
+
+fn load_droid_usage(path: PathBuf) -> std::collections::BTreeMap<String, Value> {
+    let Ok(contents) = fs::read_to_string(path) else {
+        return Default::default();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&contents) else {
+        return Default::default();
+    };
+    let mut rows = std::collections::BTreeMap::new();
+    if let Some(items) = value.get("roots").and_then(Value::as_array) {
+        for row in items {
+            if let Some(root) = row.get("root").and_then(Value::as_str) {
+                rows.insert(root.to_string(), row.clone());
+            }
+        }
+    }
+    rows
+}
+
+fn run_usage(args: Vec<OsString>) -> Result<ExitCode> {
+    let base_home = default_base_home();
+    let usage_bin = env::var("AI_USAGE_TOOL")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| base_home.join("cli-proxy-plus").join("droid-usage"));
+    if !usage_bin.exists() {
+        bail!("droid usage tool not found: {}", usage_bin.display());
+    }
+    let status = Command::new(usage_bin).args(args).status()?;
+    Ok(exit_code(status.code()))
+}
+
+fn set_favorite(env: &Env, account: &str, mode: &str) -> Result<()> {
+    let resolved = resolve_account(env, account)?;
+    let current = read_metadata(&env.metadata_file(&resolved)).favorite;
+    let next = match mode {
+        "on" | "yes" | "true" | "1" => true,
+        "off" | "no" | "false" | "0" => false,
+        "toggle" => !current,
+        _ => bail!("usage: droid-account favorite <account> [on|off|toggle]"),
+    };
+    set_metadata_value(
+        env,
+        &resolved,
+        "favorite",
+        Value::String(if next { "yes" } else { "" }.to_string()),
+    )?;
+    Ok(())
+}
+
+fn run_status(env: &Env, account: &str) -> Result<()> {
+    let resolved = resolve_account(env, account)?;
+    let home_dir = env.account_home(&resolved);
+    let meta = read_metadata(&env.metadata_file(&resolved));
+    println!(
+        "label: {}",
+        if meta.label.is_empty() {
+            resolved.clone()
+        } else {
+            meta.label
+        }
+    );
+    println!("email: {}", meta.email);
+    println!(
+        "shared_sessions: {}",
+        if meta.shared_sessions {
+            "true"
+        } else {
+            "false"
+        }
+    );
+    println!(
+        "has_auth: {}",
+        if env.auth_file(&resolved).exists() {
+            "yes"
+        } else {
+            "no"
+        }
+    );
+    println!("home: {}", home_dir.display());
+    Ok(())
 }
 
 fn fallback_to_legacy(args: Vec<OsString>) -> Result<ExitCode> {

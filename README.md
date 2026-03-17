@@ -24,7 +24,9 @@ Rust rewrite status:
   - `cargo run --bin codex-account -- shell-init zsh|bash|powershell`
   - `cargo run --bin droid-account -- shell-init zsh|bash|powershell`
 - the current installer now builds and links the Rust `codex-account`, `codex-auth`, `codex-session`, `cdx-panel`, and `droid-account` binaries when Cargo is available
-- the Rust `codex-account` and `droid-account` binaries own shell-init plus the core front-door account flows, but still fall back to the legacy scripts for unported subcommands
+- the Rust `codex-account` binary now also owns non-interactive control-plane commands like `doctor`, `audit`, `quota`, `usage`, `mcp-status`, `cleanup`, `sync-session-names`, `favorite`, `rename`, `note`, and `status`
+- the Rust `droid-account` binary now also owns non-interactive control-plane commands like `doctor`, `audit`, `usage`, `favorite`, `rename`, `note`, and `status`
+- the Rust `codex-account` and `droid-account` binaries still fall back to the legacy scripts for the remaining unported subcommands
 - the checked-in Bash/Python runtime still exists for fallback today; the repo is not at full Rust cutover yet
 
 The design goal is:
