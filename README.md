@@ -12,6 +12,15 @@ This repo currently provides:
 - `shell/cdx.zsh`
 - `shell/ddx.zsh`
 
+Rust rewrite status:
+
+- the pure-Rust migration has started under `Cargo.toml` and `src/`
+- `codex-auth` now has a real Rust port in `src/bin/codex-auth.rs`
+- Rust-generated shell init now exists for:
+  - `cargo run --bin codex-account -- shell-init zsh|bash|powershell`
+  - `cargo run --bin droid-account -- shell-init zsh|bash|powershell`
+- the checked-in Bash/Python runtime is still the active installed path today; the repo is not at full Rust cutover yet
+
 The design goal is:
 
 - keep only `auth.json` per account
