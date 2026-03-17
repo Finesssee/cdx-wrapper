@@ -13,6 +13,7 @@ AUTH_RUST_BIN="${REPO_DIR}/target/release/codex-auth"
 SESSION_LINK="${BIN_DIR}/codex-session"
 SESSION_RUST_BIN="${REPO_DIR}/target/release/codex-session"
 DROID_WRAPPER_LINK="${BIN_DIR}/droid-account"
+DROID_WRAPPER_RUST_BIN="${REPO_DIR}/target/release/droid-account"
 PANEL_LINK="${BIN_DIR}/cdx-panel"
 PANEL_RUST_BIN="${REPO_DIR}/target/release/cdx-panel"
 MCP_JANITOR_LABEL="cdx-wrapper.mcp-janitor"
@@ -80,7 +81,11 @@ if [[ -x "$SESSION_RUST_BIN" ]]; then
 else
   ln -sfn "${REPO_DIR}/bin/codex-session" "$SESSION_LINK"
 fi
-ln -sfn "${REPO_DIR}/bin/droid-account" "$DROID_WRAPPER_LINK"
+if [[ -x "$DROID_WRAPPER_RUST_BIN" ]]; then
+  ln -sfn "$DROID_WRAPPER_RUST_BIN" "$DROID_WRAPPER_LINK"
+else
+  ln -sfn "${REPO_DIR}/bin/droid-account" "$DROID_WRAPPER_LINK"
+fi
 if [[ -x "$PANEL_RUST_BIN" ]]; then
   ln -sfn "$PANEL_RUST_BIN" "$PANEL_LINK"
 else
@@ -127,7 +132,11 @@ if [[ -x "$SESSION_RUST_BIN" ]]; then
 else
   printf 'Linked wrapper: %s -> %s\n' "$SESSION_LINK" "${REPO_DIR}/bin/codex-session"
 fi
-printf 'Linked wrapper: %s -> %s\n' "$DROID_WRAPPER_LINK" "${REPO_DIR}/bin/droid-account"
+if [[ -x "$DROID_WRAPPER_RUST_BIN" ]]; then
+  printf 'Linked wrapper: %s -> %s\n' "$DROID_WRAPPER_LINK" "$DROID_WRAPPER_RUST_BIN"
+else
+  printf 'Linked wrapper: %s -> %s\n' "$DROID_WRAPPER_LINK" "${REPO_DIR}/bin/droid-account"
+fi
 if [[ -x "$PANEL_RUST_BIN" ]]; then
   printf 'Linked wrapper: %s -> %s\n' "$PANEL_LINK" "$PANEL_RUST_BIN"
 else

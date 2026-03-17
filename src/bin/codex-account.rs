@@ -553,7 +553,10 @@ fn install(env: &Env) -> Result<()> {
         .join("target")
         .join("release")
         .join(binary_name("cdx-panel"));
-    let droid_account_legacy = repo_root.join("bin").join("droid-account");
+    let droid_account_bin = repo_root
+        .join("target")
+        .join("release")
+        .join(binary_name("droid-account"));
 
     link_or_copy(
         &codex_account_bin,
@@ -566,7 +569,7 @@ fn install(env: &Env) -> Result<()> {
     )?;
     link_or_copy(&cdx_panel_bin, &bin_dir.join(binary_name("cdx-panel")))?;
     link_or_copy(
-        &droid_account_legacy,
+        &droid_account_bin,
         &bin_dir.join(binary_name("droid-account")),
     )?;
 
@@ -613,7 +616,7 @@ fn install(env: &Env) -> Result<()> {
     println!(
         "Linked wrapper: {} -> {}",
         bin_dir.join(binary_name("droid-account")).display(),
-        droid_account_legacy.display()
+        droid_account_bin.display()
     );
     println!("Updated shell rc: {}", rc_file.display());
     Ok(())

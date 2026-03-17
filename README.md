@@ -19,11 +19,12 @@ Rust rewrite status:
 - `codex-session` now has a real Rust port in `src/bin/codex-session.rs`
 - `cdx-panel` now has a real Rust port in `src/bin/cdx-panel.rs`
 - `codex-account` is now growing into a real Rust front door in `src/bin/codex-account.rs`
+- `droid-account` is now growing into a real Rust front door in `src/bin/droid-account.rs`
 - Rust-generated shell init now exists for:
   - `cargo run --bin codex-account -- shell-init zsh|bash|powershell`
   - `cargo run --bin droid-account -- shell-init zsh|bash|powershell`
-- the current installer now builds and links the Rust `codex-account`, `codex-auth`, `codex-session`, and `cdx-panel` binaries when Cargo is available
-- the Rust `codex-account` binary owns shell-init, install/uninstall, panel launch, and the core account markers/listing flow, but still falls back to the legacy script for unported subcommands
+- the current installer now builds and links the Rust `codex-account`, `codex-auth`, `codex-session`, `cdx-panel`, and `droid-account` binaries when Cargo is available
+- the Rust `codex-account` and `droid-account` binaries own shell-init plus the core front-door account flows, but still fall back to the legacy scripts for unported subcommands
 - the checked-in Bash/Python runtime still exists for fallback today; the repo is not at full Rust cutover yet
 
 The design goal is:
