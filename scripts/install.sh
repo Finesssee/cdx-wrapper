@@ -7,7 +7,9 @@ REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 HOST_HOME="${REAL_HOME:-$HOME}"
 BIN_DIR="${CDX_WRAPPER_BIN_DIR:-${HOST_HOME}/.local/bin}"
 WRAPPER_LINK="${BIN_DIR}/codex-account"
+WRAPPER_RUST_BIN="${REPO_DIR}/target/release/codex-account"
 AUTH_LINK="${BIN_DIR}/codex-auth"
+AUTH_RUST_BIN="${REPO_DIR}/target/release/codex-auth"
 SESSION_LINK="${BIN_DIR}/codex-session"
 SESSION_RUST_BIN="${REPO_DIR}/target/release/codex-session"
 DROID_WRAPPER_LINK="${BIN_DIR}/droid-account"
@@ -60,11 +62,19 @@ fi
 mkdir -p "$BIN_DIR"
 
 if command -v cargo >/dev/null 2>&1 && [[ -f "${REPO_DIR}/Cargo.toml" ]]; then
-  cargo build --manifest-path "${REPO_DIR}/Cargo.toml" --release --bin codex-session --bin cdx-panel
+  cargo build --manifest-path "${REPO_DIR}/Cargo.toml" --release --bin codex-account --bin codex-auth --bin codex-session --bin cdx-panel --bin droid-account
 fi
 
-ln -sfn "${REPO_DIR}/bin/codex-account" "$WRAPPER_LINK"
-ln -sfn "${REPO_DIR}/bin/codex-auth" "$AUTH_LINK"
+if [[ -x "$WRAPPER_RUST_BIN" ]]; then
+  ln -sfn "$WRAPPER_RUST_BIN" "$WRAPPER_LINK"
+else
+  ln -sfn "${REPO_DIR}/bin/codex-account" "$WRAPPER_LINK"
+fi
+if [[ -x "$AUTH_RUST_BIN" ]]; then
+  ln -sfn "$AUTH_RUST_BIN" "$AUTH_LINK"
+else
+  ln -sfn "${REPO_DIR}/bin/codex-auth" "$AUTH_LINK"
+fi
 if [[ -x "$SESSION_RUST_BIN" ]]; then
   ln -sfn "$SESSION_RUST_BIN" "$SESSION_LINK"
 else
@@ -102,8 +112,16 @@ path.write_text(content)
 PY
 
 printf 'Installed cdx-wrapper from %s\n' "$REPO_DIR"
-printf 'Linked wrapper: %s -> %s\n' "$WRAPPER_LINK" "${REPO_DIR}/bin/codex-account"
-printf 'Linked wrapper: %s -> %s\n' "$AUTH_LINK" "${REPO_DIR}/bin/codex-auth"
+if [[ -x "$WRAPPER_RUST_BIN" ]]; then
+  printf 'Linked wrapper: %s -> %s\n' "$WRAPPER_LINK" "$WRAPPER_RUST_BIN"
+else
+  printf 'Linked wrapper: %s -> %s\n' "$WRAPPER_LINK" "${REPO_DIR}/bin/codex-account"
+fi
+if [[ -x "$AUTH_RUST_BIN" ]]; then
+  printf 'Linked wrapper: %s -> %s\n' "$AUTH_LINK" "$AUTH_RUST_BIN"
+else
+  printf 'Linked wrapper: %s -> %s\n' "$AUTH_LINK" "${REPO_DIR}/bin/codex-auth"
+fi
 if [[ -x "$SESSION_RUST_BIN" ]]; then
   printf 'Linked wrapper: %s -> %s\n' "$SESSION_LINK" "$SESSION_RUST_BIN"
 else
