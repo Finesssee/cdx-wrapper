@@ -12,6 +12,7 @@ SESSION_LINK="${BIN_DIR}/codex-session"
 SESSION_RUST_BIN="${REPO_DIR}/target/release/codex-session"
 DROID_WRAPPER_LINK="${BIN_DIR}/droid-account"
 PANEL_LINK="${BIN_DIR}/cdx-panel"
+PANEL_RUST_BIN="${REPO_DIR}/target/release/cdx-panel"
 MCP_JANITOR_LABEL="cdx-wrapper.mcp-janitor"
 MCP_JANITOR_LOG_FILE="${HOST_HOME}/.codex/log/mcp-janitor.log"
 MCP_JANITOR_INTERVAL_SECONDS="${CDX_MCP_JANITOR_INTERVAL_SECONDS:-900}"
@@ -59,7 +60,7 @@ fi
 mkdir -p "$BIN_DIR"
 
 if command -v cargo >/dev/null 2>&1 && [[ -f "${REPO_DIR}/Cargo.toml" ]]; then
-  cargo build --manifest-path "${REPO_DIR}/Cargo.toml" --release --bin codex-session
+  cargo build --manifest-path "${REPO_DIR}/Cargo.toml" --release --bin codex-session --bin cdx-panel
 fi
 
 ln -sfn "${REPO_DIR}/bin/codex-account" "$WRAPPER_LINK"
@@ -70,7 +71,11 @@ else
   ln -sfn "${REPO_DIR}/bin/codex-session" "$SESSION_LINK"
 fi
 ln -sfn "${REPO_DIR}/bin/droid-account" "$DROID_WRAPPER_LINK"
-ln -sfn "${REPO_DIR}/bin/cdx-panel" "$PANEL_LINK"
+if [[ -x "$PANEL_RUST_BIN" ]]; then
+  ln -sfn "$PANEL_RUST_BIN" "$PANEL_LINK"
+else
+  ln -sfn "${REPO_DIR}/bin/cdx-panel" "$PANEL_LINK"
+fi
 
 touch "$SHELL_RC"
 
@@ -105,7 +110,11 @@ else
   printf 'Linked wrapper: %s -> %s\n' "$SESSION_LINK" "${REPO_DIR}/bin/codex-session"
 fi
 printf 'Linked wrapper: %s -> %s\n' "$DROID_WRAPPER_LINK" "${REPO_DIR}/bin/droid-account"
-printf 'Linked wrapper: %s -> %s\n' "$PANEL_LINK" "${REPO_DIR}/bin/cdx-panel"
+if [[ -x "$PANEL_RUST_BIN" ]]; then
+  printf 'Linked wrapper: %s -> %s\n' "$PANEL_LINK" "$PANEL_RUST_BIN"
+else
+  printf 'Linked wrapper: %s -> %s\n' "$PANEL_LINK" "${REPO_DIR}/bin/cdx-panel"
+fi
 printf 'Updated shell rc: %s\n' "$SHELL_RC"
 
 if [[ "${CDX_WRAPPER_DISABLE_MCP_JANITOR:-0}" == "1" ]]; then

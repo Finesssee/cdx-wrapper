@@ -1781,7 +1781,15 @@ run_smart_resume() {
 }
 
 run_panel() {
-  exec "$SCRIPT_DIR/cdx-panel" "$0"
+  if [[ -x "${CODEX_PANEL_BIN:-}" ]]; then
+    exec "$CODEX_PANEL_BIN" "$0"
+  elif [[ -x "${SCRIPT_DIR}/../target/release/cdx-panel" ]]; then
+    exec "${SCRIPT_DIR}/../target/release/cdx-panel" "$0"
+  elif [[ -x "${SCRIPT_DIR}/../target/debug/cdx-panel" ]]; then
+    exec "${SCRIPT_DIR}/../target/debug/cdx-panel" "$0"
+  else
+    exec "$SCRIPT_DIR/cdx-panel" "$0"
+  fi
 }
 
 session_summary() {
