@@ -43,7 +43,7 @@ Main commands:
 cdx
 cdx fin
 cdx resume
-cdx resume cliproxyapiplus
+cdx resume weekly-review
 cdxquota
 cdxquota fin
 cdxquota --all
@@ -59,7 +59,7 @@ cdxaccount cleanup
 cdxpanel
 cdxr
 cdxr fin
-cdxr cliproxyapiplus
+cdxr weekly-review
 cdxr 019cd363-17bd-74c3-b7da-7cf6df4cbcd3
 cdxresume 019cd363-17bd-74c3-b7da-7cf6df4cbcd3
 cdxsessions
@@ -76,7 +76,6 @@ cdxexport fin
 cdximport ./cdx-fin.tar.gz
 cdxremove fin-backup
 cdxlast
-strproxy
 cdxaccount doctor
 ddx
 ddxlogin
@@ -170,10 +169,9 @@ Notes:
 
 - `scripts/install.sh` links `codex-account`, `codex-auth`, `codex-session`, `droid-account`, and `cdx-panel` into your bin dir so the wrapper commands and panel launcher stay together.
 - The machine-specific pieces are the shell rc file and bin dir, which `scripts/install.sh` now detects or lets you override.
-- Quota integration looks for `CLIPROXY_HOME` first and falls back to `~/cli-proxy-plus`. Override the cache path directly with `CODEX_USAGE_CACHE_FILE` or the quota executable with `CODEX_QUOTA_TOOL` if your proxy lives somewhere else.
-- Live usage board integration follows the same pathing rules and can be overridden with `AI_USAGE_TOOL` and `AI_USAGE_LIVE_TOOL`.
-- `strproxy` is the short helper for `${CLIPROXY_HOME:-~/cli-proxy-plus}/start-proxy-bg.sh`, so it starts the local proxy detached in the background and returns your shell immediately.
-- `ampproxy` and `ampx` run the local `amp` CLI through your local CLIProxyAPIPlus setup by reading the proxy port and proxy API key from `${CLIPROXY_HOME:-~/cli-proxy-plus}/config.yaml`, then exporting `AMP_URL` and `AMP_API_KEY` for that invocation only.
+- Codex quota is explicit now: set `CODEX_QUOTA_TOOL` for `cdxquota` / `codex-account quota`, and set `CODEX_USAGE_CACHE_FILE` if you want cached quota-aware picker and panel state.
+- Codex usage boards are explicit too: set `AI_USAGE_TOOL` for `cdxusage` / `aiusage`, and `AI_USAGE_LIVE_TOOL` for `cdxlive` / `aiu`.
+- Droid usage is explicit too: set `DROID_USAGE_TOOL` for `ddxusage`, `DROID_USAGE_CACHE_FILE` for Droid audit/picker quota snapshots, and `DROID_USAGE_LIVE_TOOL` if you want `ddxlive`. `AI_USAGE_LIVE_TOOL` is still accepted as a fallback for `ddxlive` if you already use it.
 - `cdxuse <account>` is the explicit "make this the global active Codex account" switch. `cdxr` and other wrapped launches already update the active account when they repick, but `cdxuse` gives you a simple machine-wide override without needing to launch or resume anything.
 - `ddxuse <account>` is the matching Droid override. Plain `droid` in a wrapped shell follows the active Droid account in the same way plain `codex` follows the active Codex account.
 - Account sessions now use a shared dev-environment layer from the real home: interactive account shells use a tiny wrapper around the host shell (`zsh` on macOS, `bash` fallback elsewhere) so they still source the real shell config but restore account-local history, `XDG_CONFIG_HOME` and `GH_CONFIG_DIR` point at the real `~/.config`, and real-home `.ssh`, `.npmrc`, and `.acpx` are shared only if they actually exist. `REAL_HOME` is also exported to the real machine home so agents can safely target paths like `$REAL_HOME/Desktop/...` while `HOME` stays account-local. Codex auth and `.codex` state still stay account-local under `~/.codex-accounts/<account>`.
@@ -212,7 +210,7 @@ Notes:
   - `cdx resume [session-id-or-thread-name]` = pick account first, then native Codex resume flow
   - `cdxr [session-id-or-thread-name]` = smart resume (pinned session account, then healthy active account, then picker)
   - `codex resume ...` = native command surface, but still routed through the wrapper's auth layer in normal shells
-- Resume is less annoying now: `cdxr` opens the account picker first, then drops you into Codex's own resume picker for that chosen account. `cdxr <account>` does the same thing, but pinned to that account. `cdxr <session-id-or-thread-name>` now takes the fast path: pinned session account first, then healthy active account, then picker. Named session targets are resolved against the shared session index first, so commands like `cdxr cliproxyapiplus` can jump straight to the real session id instead of making Codex do a slower fuzzy search after account selection. `cdxresume` is an alias for the same flow, `cdxsessions` shows the shared session list directly with thread names next to exact ids plus the pinned account label when one exists, and inside the panel `R` prompts for a session id and resumes the selected account into it.
+- Resume is less annoying now: `cdxr` opens the account picker first, then drops you into Codex's own resume picker for that chosen account. `cdxr <account>` does the same thing, but pinned to that account. `cdxr <session-id-or-thread-name>` now takes the fast path: pinned session account first, then healthy active account, then picker. Named session targets are resolved against the shared session index first, so commands like `cdxr weekly-review` can jump straight to the real session id instead of making Codex do a slower fuzzy search after account selection. `cdxresume` is an alias for the same flow, `cdxsessions` shows the shared session list directly with thread names next to exact ids plus the pinned account label when one exists, and inside the panel `R` prompts for a session id and resumes the selected account into it.
 - When `cdxr` falls back to the account picker and you choose a different account, that selection is promoted to the global active account immediately before the resume handoff, so fresh terminals should follow it too.
 - The account picker is quota-aware too: when `cdxr` or `codex-account pick/repick-resume` asks you to choose an account, it now shows cached `OK/WARN/STOP` plus `5h / 7d` remaining so you do not blindly pick a dead account. Choosing a `STOP` account asks for confirmation first.
 - `cdx` quota surfaces are now stale-cache aware. If the Codex quota cache is old or missing, the picker and panel attempt one live refresh before trusting it. If refresh still fails, they degrade to unverified quota instead of enforcing stale `STOP` state as if it were current truth.

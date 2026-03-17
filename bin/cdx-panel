@@ -11,11 +11,7 @@ from typing import Dict, List, Tuple
 
 
 WRAPPER_BIN = sys.argv[1] if len(sys.argv) > 1 else "codex-account"
-CLIPROXY_HOME = os.environ.get("CLIPROXY_HOME", os.path.join(os.path.expanduser("~"), "cli-proxy-plus"))
-QUOTA_CACHE_FILE = os.environ.get(
-    "CODEX_USAGE_CACHE_FILE",
-    os.path.join(CLIPROXY_HOME, "logs", "codex-usage.latest.json"),
-)
+QUOTA_CACHE_FILE = os.environ.get("CODEX_USAGE_CACHE_FILE")
 QUOTA_CACHE_MAX_AGE_SECONDS = int(os.environ.get("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "75"))
 SORT_MODES = ("urgency", "label", "5h", "7d")
 
@@ -58,6 +54,8 @@ def load_quota_snapshot() -> Dict[str, object]:
 
 
 def load_quota_snapshot_from_cache() -> Tuple[Dict[str, object] | None, float | None]:
+    if not QUOTA_CACHE_FILE:
+        return None, None
     try:
         with open(QUOTA_CACHE_FILE, "r", encoding="utf-8") as handle:
             snapshot = json.load(handle)

@@ -20,7 +20,6 @@ GLOBAL_SNAPSHOTS_DIR="$GLOBAL_FACTORY_DIR/snapshots"
 ACTIVE_ACCOUNT_FILE="$ROOT/.active_account"
 TOUCHED_ACCOUNT_FILE="$ROOT/.touched_account"
 SESSION_PINS_FILE="$ROOT/.session-account-pins.json"
-LEGACY_DROID_USAGE_CACHE_FILE="${CLIPROXY_HOME:-$BASE_HOME/cli-proxy-plus}/logs/droid-usage.latest.json"
 
 usage() {
   cat <<'EOF'
@@ -827,7 +826,7 @@ run_resume() {
 }
 
 pick_account() {
-  local cache_file="${DROID_USAGE_CACHE_FILE:-$LEGACY_DROID_USAGE_CACHE_FILE}"
+  local cache_file="${DROID_USAGE_CACHE_FILE:-/dev/null}"
   local -a rows accounts
   local picker_sep=$'\x1f'
   while IFS= read -r row; do
@@ -1051,7 +1050,7 @@ doctor() {
 
 audit_accounts() {
   printf 'label\temail\tshared\tfavorite\thas_auth\ttracked_sessions\tquota_status\n'
-  python3 - "$ROOT" "${DROID_USAGE_CACHE_FILE:-$LEGACY_DROID_USAGE_CACHE_FILE}" <<'PY'
+  python3 - "$ROOT" "${DROID_USAGE_CACHE_FILE:-/dev/null}" <<'PY'
 import json
 import pathlib
 import sys
@@ -1279,7 +1278,8 @@ login_account() {
 }
 
 run_usage() {
-  local usage_bin="${CLIPROXY_HOME:-$BASE_HOME/cli-proxy-plus}/droid-usage"
+  local usage_bin="${DROID_USAGE_TOOL:-}"
+  [[ -n "$usage_bin" ]] || die "droid usage tool not configured; set DROID_USAGE_TOOL"
   [[ -x "$usage_bin" ]] || die "droid usage tool not found: $usage_bin"
   exec "$usage_bin" "$@"
 }

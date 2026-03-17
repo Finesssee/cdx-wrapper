@@ -52,7 +52,12 @@ ddxusage() {
 }
 
 ddxlive() {
-  "${AI_USAGE_LIVE_TOOL:-${CLIPROXY_HOME:-$HOME/cli-proxy-plus}/ai-usage-live}" "$@"
+  local tool="${DROID_USAGE_LIVE_TOOL:-${AI_USAGE_LIVE_TOOL:-}}"
+  if [[ -z "$tool" ]]; then
+    echo "droid live usage tool not configured. Set DROID_USAGE_LIVE_TOOL or AI_USAGE_LIVE_TOOL." >&2
+    return 1
+  fi
+  "$tool" "$@"
 }
 
 ddxr() {

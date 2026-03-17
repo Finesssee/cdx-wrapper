@@ -97,7 +97,7 @@ Examples:
   codex-account audit
   codex-account panel
   codex-account pick
-  codex-account smart-resume cliproxyapiplus
+  codex-account smart-resume weekly-review
   codex-account repick-resume 4f5d8e56-2a0f-4e5d-9c66-123456789abc
   codex-account resume richard
   codex-account resume richard --last
@@ -976,20 +976,19 @@ PY
 }
 
 quota_tool() {
-  local cliproxy_home="${CLIPROXY_HOME:-${BASE_HOME}/cli-proxy-plus}"
-  printf '%s\n' "${CODEX_QUOTA_TOOL:-${cliproxy_home}/codex-usage}"
+  printf '%s\n' "${CODEX_QUOTA_TOOL:-}"
 }
 
 require_quota_tool() {
   local tool_path
   tool_path="$(quota_tool)"
+  [[ -n "$tool_path" ]] || die "codex quota tool not configured; set CODEX_QUOTA_TOOL"
   [[ -x "$tool_path" ]] || die "codex quota tool not found or not executable: $tool_path"
   printf '%s\n' "$tool_path"
 }
 
 quota_cache_file() {
-  local cliproxy_home="${CLIPROXY_HOME:-${BASE_HOME}/cli-proxy-plus}"
-  printf '%s\n' "${CODEX_USAGE_CACHE_FILE:-${cliproxy_home}/logs/codex-usage.latest.json}"
+  printf '%s\n' "${CODEX_USAGE_CACHE_FILE:-}"
 }
 
 quota_cache_max_age_seconds() {
@@ -1030,20 +1029,21 @@ quota_cache_is_fresh() {
 ensure_quota_cache_fresh() {
   local cache_file quota_bin
   cache_file="$(quota_cache_file)"
-  quota_bin="$(require_quota_tool)"
+  [[ -n "$cache_file" ]] || return 1
   if quota_cache_is_fresh "$cache_file"; then
     return 0
   fi
+  quota_bin="$(quota_tool)"
+  [[ -n "$quota_bin" && -x "$quota_bin" ]] || return 1
   "$quota_bin" --all --json >/dev/null 2>&1 || true
   quota_cache_is_fresh "$cache_file"
 }
 
 usage_tool() {
-  local cliproxy_home="${CLIPROXY_HOME:-${BASE_HOME}/cli-proxy-plus}"
   if [[ "${1:-}" == "--live" ]]; then
-    printf '%s\n' "${AI_USAGE_LIVE_TOOL:-${cliproxy_home}/ai-usage-live}"
+    printf '%s\n' "${AI_USAGE_LIVE_TOOL:-}"
   else
-    printf '%s\n' "${AI_USAGE_TOOL:-${cliproxy_home}/ai-usage}"
+    printf '%s\n' "${AI_USAGE_TOOL:-}"
   fi
 }
 
@@ -1071,6 +1071,12 @@ require_usage_tool() {
   local mode="${1:-}"
   local tool_path
   tool_path="$(usage_tool "$mode")"
+  if [[ -z "$tool_path" ]]; then
+    if [[ "$mode" == "--live" ]]; then
+      die "live usage tool not configured; set AI_USAGE_LIVE_TOOL"
+    fi
+    die "usage tool not configured; set AI_USAGE_TOOL"
+  fi
   [[ -x "$tool_path" ]] || die "ai usage tool not found or not executable: $tool_path"
   printf '%s\n' "$tool_path"
 }
@@ -1735,6 +1741,7 @@ account_cached_quota_state() {
   home_dir="$(account_home "$resolved")"
   ensure_metadata "$resolved"
   cache_file="$(quota_cache_file)"
+  [[ -n "$cache_file" ]] || return 1
   python3 - "$home_dir" "$cache_file" <<'PY'
 import json
 import pathlib

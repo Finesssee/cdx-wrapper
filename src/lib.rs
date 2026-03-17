@@ -120,10 +120,6 @@ aiu() {
   codex-account usage --live "$@"
 }
 
-strproxy() {
-  "${CLIPROXY_HOME:-$HOME/cli-proxy-plus}/start-proxy-bg.sh" "$@"
-}
-
 cdxlogin() {
   codex-account login "$@"
 }
@@ -304,7 +300,12 @@ ddxusage() {
 }
 
 ddxlive() {
-  "${AI_USAGE_LIVE_TOOL:-${CLIPROXY_HOME:-$HOME/cli-proxy-plus}/ai-usage-live}" "$@"
+  local tool="${DROID_USAGE_LIVE_TOOL:-${AI_USAGE_LIVE_TOOL:-}}"
+  if [[ -z "$tool" ]]; then
+    echo "droid live usage tool not configured. Set DROID_USAGE_LIVE_TOOL or AI_USAGE_LIVE_TOOL." >&2
+    return 1
+  fi
+  "$tool" "$@"
 }
 
 ddxr() {
@@ -476,7 +477,12 @@ function ddxaudit { droid-account audit }
 function ddxshell { param([string]$Account) droid-account shell $Account }
 function ddxsessions { param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Args) droid-account sessions @Args }
 function ddxusage { param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Args) droid-account usage @Args }
-function ddxlive { param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Args) & "${env:AI_USAGE_LIVE_TOOL}" @Args }
+function ddxlive {
+  param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Args)
+  $tool = if ($env:DROID_USAGE_LIVE_TOOL) { $env:DROID_USAGE_LIVE_TOOL } elseif ($env:AI_USAGE_LIVE_TOOL) { $env:AI_USAGE_LIVE_TOOL } else { $null }
+  if (-not $tool) { throw "droid live usage tool not configured. Set DROID_USAGE_LIVE_TOOL or AI_USAGE_LIVE_TOOL." }
+  & $tool @Args
+}
 
 function ddxr {
   param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Args)

@@ -122,7 +122,7 @@ struct PopupState {
 
 struct App {
     wrapper_bin: String,
-    quota_cache_file: PathBuf,
+    quota_cache_file: Option<PathBuf>,
     quota_cache_max_age_seconds: u64,
     accounts: Vec<Account>,
     filtered_indices: Vec<usize>,
@@ -189,16 +189,9 @@ fn real_main() -> Result<i32> {
 
 impl App {
     fn new(wrapper_bin: String) -> Result<Self> {
-        let base_home = std::env::var("REAL_HOME")
-            .or_else(|_| std::env::var("HOME"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("."));
-        let cliproxy_home = std::env::var("CLIPROXY_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| base_home.join("cli-proxy-plus"));
         let quota_cache_file = std::env::var("CODEX_USAGE_CACHE_FILE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| cliproxy_home.join("logs").join("codex-usage.latest.json"));
+            .ok()
+            .map(PathBuf::from);
         let quota_cache_max_age_seconds = std::env::var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
@@ -301,12 +294,15 @@ impl App {
     }
 
     fn load_quota_snapshot_from_cache(&self) -> (Option<QuotaSnapshot>, Option<SystemTime>) {
-        let text = match fs::read_to_string(&self.quota_cache_file) {
+        let Some(cache_path) = &self.quota_cache_file else {
+            return (None, None);
+        };
+        let text = match fs::read_to_string(cache_path) {
             Ok(text) => text,
             Err(_) => return (None, None),
         };
         let snapshot = serde_json::from_str::<QuotaSnapshot>(&text).ok();
-        let loaded_at = fs::metadata(&self.quota_cache_file)
+        let loaded_at = fs::metadata(cache_path)
             .and_then(|meta| meta.modified())
             .ok();
         (snapshot, loaded_at)

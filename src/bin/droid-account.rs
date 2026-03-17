@@ -466,12 +466,9 @@ fn run_doctor(env: &Env) -> Result<()> {
 }
 
 fn run_audit(env: &Env) -> Result<()> {
-    let usage_rows = load_droid_usage(
-        default_base_home()
-            .join("cli-proxy-plus")
-            .join("logs")
-            .join("droid-usage.latest.json"),
-    );
+    let usage_rows = droid_usage_cache_file()
+        .map(load_droid_usage)
+        .unwrap_or_default();
     println!("label\temail\tshared\tfavorite\thas_auth\ttracked_sessions\tquota_status");
     for account in list_accounts(env)? {
         let meta = read_metadata(&env.metadata_file(&account));
@@ -530,11 +527,14 @@ fn load_droid_usage(path: PathBuf) -> std::collections::BTreeMap<String, Value> 
     rows
 }
 
+fn droid_usage_cache_file() -> Option<PathBuf> {
+    env::var("DROID_USAGE_CACHE_FILE").ok().map(PathBuf::from)
+}
+
 fn run_usage(args: Vec<OsString>) -> Result<ExitCode> {
-    let base_home = default_base_home();
-    let usage_bin = env::var("AI_USAGE_TOOL")
+    let usage_bin = env::var("DROID_USAGE_TOOL")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| base_home.join("cli-proxy-plus").join("droid-usage"));
+        .map_err(|_| anyhow!("droid usage tool not configured; set DROID_USAGE_TOOL"))?;
     if !usage_bin.exists() {
         bail!("droid usage tool not found: {}", usage_bin.display());
     }

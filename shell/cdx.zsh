@@ -74,49 +74,6 @@ aiu() {
   codex-account usage --live "$@"
 }
 
-strproxy() {
-  "${CLIPROXY_HOME:-$HOME/cli-proxy-plus}/start-proxy-bg.sh" "$@"
-}
-
-ampproxy() {
-  local base_home cliproxy_home config port proxy_key
-  base_home="${REAL_HOME:-$HOME}"
-  cliproxy_home="${CLIPROXY_HOME:-$base_home/cli-proxy-plus}"
-  config="${cliproxy_home}/config.yaml"
-
-  if [[ ! -f "$config" ]]; then
-    echo "missing proxy config: $config" >&2
-    return 1
-  fi
-
-  port="$(python3 - "$config" <<'PY'
-import re, sys
-text = open(sys.argv[1], 'r', encoding='utf-8').read()
-m = re.search(r"(?m)^port:\s*([0-9]+)\s*$", text)
-print(m.group(1) if m else "8317")
-PY
-)"
-
-  proxy_key="$(python3 - "$config" <<'PY'
-import re, sys
-text = open(sys.argv[1], 'r', encoding='utf-8').read()
-m = re.search(r"(?m)^\s*-\s*'([^']+)'\s*$", text)
-if not m:
-    raise SystemExit(1)
-print(m.group(1))
-PY
-)" || {
-    echo "could not read proxy api key from $config" >&2
-    return 1
-  }
-
-  AMP_URL="http://127.0.0.1:${port}" AMP_API_KEY="$proxy_key" command amp "$@"
-}
-
-ampx() {
-  ampproxy "$@"
-}
-
 cdxlogin() {
   codex-account login "$@"
 }

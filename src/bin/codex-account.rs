@@ -826,27 +826,15 @@ fn find_command(name: &str) -> Result<PathBuf> {
     which::which(name).with_context(|| format!("failed to locate {name}"))
 }
 
-fn cliproxy_home(env: &Env) -> PathBuf {
-    env::var("CLIPROXY_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| env.base_home.join("cli-proxy-plus"))
+fn quota_tool() -> Option<PathBuf> {
+    env::var("CODEX_QUOTA_TOOL").ok().map(PathBuf::from)
 }
 
-fn quota_tool(env: &Env) -> PathBuf {
-    env::var("CODEX_QUOTA_TOOL")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| cliproxy_home(env).join("codex-usage"))
-}
-
-fn usage_tool(env: &Env, live: bool) -> PathBuf {
+fn usage_tool(live: bool) -> Option<PathBuf> {
     if live {
-        env::var("AI_USAGE_LIVE_TOOL")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| cliproxy_home(env).join("ai-usage-live"))
+        env::var("AI_USAGE_LIVE_TOOL").ok().map(PathBuf::from)
     } else {
-        env::var("AI_USAGE_TOOL")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| cliproxy_home(env).join("ai-usage"))
+        env::var("AI_USAGE_TOOL").ok().map(PathBuf::from)
     }
 }
 
@@ -1289,7 +1277,8 @@ fn yes_no(value: bool) -> &'static str {
 }
 
 fn run_quota(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
-    let quota_bin = quota_tool(env);
+    let quota_bin = quota_tool()
+        .ok_or_else(|| anyhow!("codex quota tool not configured; set CODEX_QUOTA_TOOL"))?;
     if !quota_bin.exists() {
         bail!(
             "codex quota tool not found or not executable: {}",
@@ -1386,9 +1375,15 @@ fn run_quota(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
     Ok(exit_code(status.code()))
 }
 
-fn run_usage(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
+fn run_usage(_env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
     let live = args.first().map(|arg| arg == "--live").unwrap_or(false);
-    let usage_bin = usage_tool(env, live);
+    let usage_bin = usage_tool(live).ok_or_else(|| {
+        if live {
+            anyhow!("live usage tool not configured; set AI_USAGE_LIVE_TOOL")
+        } else {
+            anyhow!("usage tool not configured; set AI_USAGE_TOOL")
+        }
+    })?;
     if !usage_bin.exists() {
         bail!(
             "ai usage tool not found or not executable: {}",
@@ -1573,13 +1568,9 @@ fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>
     if meta.email.is_empty() {
         return Ok(None);
     }
-    let cache_path = env::var("CODEX_USAGE_CACHE_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            cliproxy_home(env)
-                .join("logs")
-                .join("codex-usage.latest.json")
-        });
+    let Ok(cache_path) = env::var("CODEX_USAGE_CACHE_FILE").map(PathBuf::from) else {
+        return Ok(None);
+    };
     let Ok(contents) = fs::read_to_string(cache_path) else {
         return Ok(None);
     };
