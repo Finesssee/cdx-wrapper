@@ -781,15 +781,29 @@ ensure_shared_config() {
 ensure_shared_runtime_home() {
   local home_dir="$1"
   local account_config_dir account_ssh_dir account_npmrc account_acpx_dir
+  local account_cache_dir account_local_share_dir account_local_state_dir account_local_dir
+  local account_npm_dir account_go_dir
   account_config_dir="$home_dir/.config"
   account_ssh_dir="$home_dir/.ssh"
   account_npmrc="$home_dir/.npmrc"
   account_acpx_dir="$home_dir/.acpx"
+  account_cache_dir="$home_dir/.cache"
+  account_local_dir="$home_dir/.local"
+  account_local_share_dir="$home_dir/.local/share"
+  account_local_state_dir="$home_dir/.local/state"
+  account_npm_dir="$home_dir/.npm"
+  account_go_dir="$home_dir/go"
   ensure_optional_shared_dir_link "$account_config_dir" "$BASE_HOME/.config" "account-local"
   ensure_optional_shared_dir_link "$account_ssh_dir" "$BASE_HOME/.ssh" "account-local"
   ensure_optional_shared_file_link "$account_npmrc" "$BASE_HOME/.npmrc" "account-local"
   ensure_optional_shared_dir_link "$account_acpx_dir" "$BASE_HOME/.acpx" "account-local"
-  mkdir -p "$home_dir/.cache"
+  mkdir -p "$BASE_HOME/.cache" "$BASE_HOME/.local/share" "$BASE_HOME/.local/state"
+  mkdir -p "$account_local_dir"
+  ensure_shared_dir_link "$account_cache_dir" "$BASE_HOME/.cache" "account-local"
+  ensure_shared_dir_link "$account_local_share_dir" "$BASE_HOME/.local/share" "account-local"
+  ensure_shared_dir_link "$account_local_state_dir" "$BASE_HOME/.local/state" "account-local"
+  ensure_optional_shared_dir_link "$account_npm_dir" "$BASE_HOME/.npm" "account-local"
+  ensure_optional_shared_dir_link "$account_go_dir" "$BASE_HOME/go" "account-local"
 }
 
 latest_session_marker() {
@@ -891,8 +905,16 @@ exec_with_account_env() {
     "REAL_HOME=$BASE_HOME"
     "ZDOTDIR=$env_zdotdir"
     "XDG_CONFIG_HOME=$env_xdg_config_home"
+    "XDG_CACHE_HOME=$BASE_HOME/.cache"
+    "XDG_DATA_HOME=$BASE_HOME/.local/share"
+    "XDG_STATE_HOME=$BASE_HOME/.local/state"
     "GH_CONFIG_DIR=$env_gh_config_dir"
     "HISTFILE=$env_histfile"
+    "GOPATH=$BASE_HOME/go"
+    "GOCACHE=$BASE_HOME/.cache/go-build"
+    "GOMODCACHE=$BASE_HOME/go/pkg/mod"
+    "NPM_CONFIG_CACHE=$BASE_HOME/.cache/npm"
+    "PLAYWRIGHT_BROWSERS_PATH=$BASE_HOME/.cache/ms-playwright"
   )
   if [[ -n "${SSH_AUTH_SOCK:-}" ]]; then
     env_args+=("SSH_AUTH_SOCK=$SSH_AUTH_SOCK")
@@ -920,8 +942,16 @@ run_with_account_env() {
     "REAL_HOME=$BASE_HOME"
     "ZDOTDIR=$env_zdotdir"
     "XDG_CONFIG_HOME=$env_xdg_config_home"
+    "XDG_CACHE_HOME=$BASE_HOME/.cache"
+    "XDG_DATA_HOME=$BASE_HOME/.local/share"
+    "XDG_STATE_HOME=$BASE_HOME/.local/state"
     "GH_CONFIG_DIR=$env_gh_config_dir"
     "HISTFILE=$env_histfile"
+    "GOPATH=$BASE_HOME/go"
+    "GOCACHE=$BASE_HOME/.cache/go-build"
+    "GOMODCACHE=$BASE_HOME/go/pkg/mod"
+    "NPM_CONFIG_CACHE=$BASE_HOME/.cache/npm"
+    "PLAYWRIGHT_BROWSERS_PATH=$BASE_HOME/.cache/ms-playwright"
   )
   if [[ -n "${SSH_AUTH_SOCK:-}" ]]; then
     env_args+=("SSH_AUTH_SOCK=$SSH_AUTH_SOCK")
