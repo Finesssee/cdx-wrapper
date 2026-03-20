@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, anyhow, bail};
-use cdx_wrapper::{ShellKind, codex_shell_init, default_base_home};
+use cdx_wrapper::{
+    ShellKind, codex_shell_init, default_base_home,
+    runtime_health::{CleanupMode, RuntimeHealthReport},
+};
 use chrono::{DateTime, Local, Utc};
 use clap::{CommandFactory, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
@@ -971,6 +974,31 @@ fn janitor_status(env: &Env) -> Result<Value> {
     run_capture_json(&mut command, "codex-session janitor-status")
 }
 
+fn runtime_health_report(env: &Env, mode: CleanupMode) -> RuntimeHealthReport {
+    cdx_wrapper::runtime_health::inspect_runtime_health(&env.base_home, &env.root, mode)
+        .unwrap_or_default()
+}
+
+fn emit_runtime_cleanup_notice(
+    report: &RuntimeHealthReport,
+    quiet: bool,
+    json_output: bool,
+    to_stderr: bool,
+) {
+    if quiet || json_output || !report.changed() {
+        return;
+    }
+    let message = format!(
+        "WARN  runtime-cleanup: killed {} stale group(s), pruned {} broken helper dir(s)",
+        report.stale_groups_killed, report.broken_helper_dirs_pruned
+    );
+    if to_stderr {
+        eprintln!("{message}");
+    } else {
+        println!("{message}");
+    }
+}
+
 fn run_doctor_text(env: &Env) -> Result<()> {
     let payload = doctor_json(env)?;
     let checks = payload
@@ -1051,6 +1079,61 @@ fn run_doctor_text(env: &Env) -> Result<()> {
                 }
             }
         }
+    }
+
+    let runtime = payload.get("runtime").cloned().unwrap_or(Value::Null);
+    let runtime_supported = runtime
+        .get("supported")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if runtime_supported {
+        let stale_groups = runtime
+            .get("stale_groups_found")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let stale_processes = runtime
+            .get("stale_processes_found")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let broken_dirs = runtime
+            .get("broken_helper_dirs_found")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let remaining_groups = runtime
+            .get("remaining_stale_groups")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if stale_groups > 0 || broken_dirs > 0 {
+            warnings += 1;
+            println!(
+                "WARN  runtime: stale groups {stale_groups} · stale processes {stale_processes} · broken helper dirs {broken_dirs} · remaining {remaining_groups}"
+            );
+        } else {
+            println!(
+                "OK    runtime: stale groups {stale_groups} · stale processes {stale_processes} · broken helper dirs {broken_dirs}"
+            );
+        }
+        if let Some(accounts) = runtime.get("affected_accounts").and_then(Value::as_array) {
+            let labels = accounts
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            if !labels.is_empty() {
+                println!("INFO  runtime-accounts: {}", labels.join(", "));
+            }
+        }
+        if let Some(root_pids) = runtime.get("stale_root_pids").and_then(Value::as_array) {
+            let labels = root_pids
+                .iter()
+                .filter_map(Value::as_i64)
+                .map(|pid| pid.to_string())
+                .collect::<Vec<_>>();
+            if !labels.is_empty() {
+                println!("INFO  runtime-root-pids: {}", labels.join(", "));
+            }
+        }
+    } else {
+        println!("INFO  runtime: unsupported on this platform");
     }
 
     let mcp = payload.get("mcp").cloned().unwrap_or(Value::Null);
@@ -1142,6 +1225,7 @@ fn run_doctor_text(env: &Env) -> Result<()> {
 }
 
 fn doctor_json(env: &Env) -> Result<Value> {
+    let runtime = runtime_health_report(env, CleanupMode::Observe);
     let checks = vec![
         json!({"label":"accounts-root","ok":env.root.exists(),"path":env.root}),
         json!({"label":"global-codex-dir","ok":env.global_codex_dir.exists(),"path":env.global_codex_dir}),
@@ -1221,6 +1305,7 @@ fn doctor_json(env: &Env) -> Result<Value> {
         "touched_account": touched_account(env).unwrap_or_default(),
         "checks": checks,
         "accounts": accounts,
+        "runtime": runtime,
         "mcp": mcp_report(env)?,
         "mcp_janitor": janitor_status(env)?,
     }))
@@ -1239,6 +1324,7 @@ fn link_check(label: &str, path: &Path, target: &Path) -> Value {
 }
 
 fn run_audit(env: &Env) -> Result<()> {
+    let runtime = runtime_health_report(env, CleanupMode::Observe);
     let auth_rows = auth_summary_rows(env)?;
     let auth_map = auth_rows
         .into_iter()
@@ -1248,7 +1334,7 @@ fn run_audit(env: &Env) -> Result<()> {
     let report: McpReportPayload = serde_json::from_value(report_value).unwrap_or_default();
     let (count, last) = session_summary(env)?;
     println!(
-        "label\temail\tnote\thas_auth\tlogged_in\tcodex_starts\tauth_health\tlineage_risk\towner_machine\tfresh_here\thot\tmcp_stale\tmcp_candidate\tmcp_rss_mb\tsessions\tlast_session"
+        "label\temail\tnote\thas_auth\tlogged_in\tcodex_starts\tauth_health\tlineage_risk\towner_machine\tfresh_here\thot\tmcp_stale\tmcp_candidate\tmcp_rss_mb\tsessions\tlast_session\truntime_health"
     );
     for account in list_accounts(env)? {
         let meta = read_metadata(&env.metadata_file(&account));
@@ -1282,7 +1368,7 @@ fn run_audit(env: &Env) -> Result<()> {
             .map(|value| value / 1024.0)
             .unwrap_or(0.0);
         println!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{rss_mb:.1}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{rss_mb:.1}\t{}\t{}\t{}",
             if meta.label.is_empty() {
                 &account
             } else {
@@ -1309,7 +1395,8 @@ fn run_audit(env: &Env) -> Result<()> {
             stale,
             candidate,
             count,
-            last
+            last,
+            runtime.status_for_account(&account)
         );
     }
     Ok(())
@@ -1469,6 +1556,8 @@ fn run_session_passthrough(env: &Env, subcommand: &str, args: Vec<OsString>) -> 
 }
 
 fn run_cleanup(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
+    let quiet = args.iter().any(|arg| arg == "--quiet");
+    let json_output = args.iter().any(|arg| arg == "--json");
     if env.root.exists() {
         for entry in fs::read_dir(&env.root)? {
             let entry = entry?;
@@ -1479,6 +1568,8 @@ fn run_cleanup(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
             }
         }
     }
+    let runtime = runtime_health_report(env, CleanupMode::Mutate);
+    emit_runtime_cleanup_notice(&runtime, quiet, json_output, false);
     run_session_passthrough(env, "cleanup-stale-mcp", args)
 }
 
@@ -1566,6 +1657,8 @@ fn run_codex_command(
         set_marker(&env.active_account_file, &resolved)?;
     }
     set_marker(&env.touched_account_file, &resolved)?;
+    let runtime = runtime_health_report(env, CleanupMode::Mutate);
+    emit_runtime_cleanup_notice(&runtime, false, false, true);
     let _ = run_session_passthrough(env, "canonicalize-rollout-paths", Vec::<OsString>::new())?;
     let _ = run_session_passthrough(
         env,
@@ -1670,10 +1763,7 @@ fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>
             "last_known_plan_type".to_string(),
             Value::String(plan_type.clone()),
         );
-        object.insert(
-            "last_plan_seen_at".to_string(),
-            Value::String(now.clone()),
-        );
+        object.insert("last_plan_seen_at".to_string(), Value::String(now.clone()));
         if plan_type == "free" {
             if object
                 .get("free_plan_since")
@@ -1681,10 +1771,7 @@ fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>
                 .unwrap_or_default()
                 .is_empty()
             {
-                object.insert(
-                    "free_plan_since".to_string(),
-                    Value::String(now.clone()),
-                );
+                object.insert("free_plan_since".to_string(), Value::String(now.clone()));
             }
             object.insert(
                 "route_blocked_reason".to_string(),

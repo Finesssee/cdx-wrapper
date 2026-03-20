@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use std::path::PathBuf;
 
+pub mod runtime_health;
 pub mod session;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
