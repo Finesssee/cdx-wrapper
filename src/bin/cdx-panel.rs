@@ -134,6 +134,7 @@ struct App {
     quota_loaded_at: Option<SystemTime>,
     mode: Mode,
     should_quit: bool,
+    show_free: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -210,6 +211,7 @@ impl App {
             quota_loaded_at: None,
             mode: Mode::Normal,
             should_quit: false,
+            show_free: false,
         })
     }
 
@@ -356,7 +358,7 @@ impl App {
             row.quota_detail = detail;
             row.quota_5h_reset = reset5;
             row.quota_7d_reset = reset7;
-            row.quota_alert = matches!(row.quota_state.as_str(), "WARN" | "STOP" | "ERR");
+            row.quota_alert = matches!(row.quota_state.as_str(), "WARN" | "STOP" | "ERR" | "FREE");
             if !quota_totals.is_null() {
                 row.quota_totals_summary =
                     format!("quota ok:{available} alert:{alerts} stop:{limited}");
@@ -411,6 +413,13 @@ impl App {
         });
     }
 
+    fn free_hidden_count(&self) -> usize {
+        self.accounts
+            .iter()
+            .filter(|row| row.quota_state == "FREE")
+            .count()
+    }
+
     fn rebuild_filters(&mut self) {
         let query = self.filter_query.to_ascii_lowercase();
         self.filtered_indices = self
@@ -418,6 +427,9 @@ impl App {
             .iter()
             .enumerate()
             .filter_map(|(idx, row)| {
+                if !self.show_free && row.quota_state == "FREE" {
+                    return None;
+                }
                 if query.is_empty() {
                     return Some(idx);
                 }
@@ -540,6 +552,16 @@ impl App {
                 self.apply_quota();
                 self.rebuild_filters();
                 self.message = format!("Sort mode: {}", self.sort_mode.label());
+            }
+            KeyCode::Char('F') => {
+                self.show_free = !self.show_free;
+                self.rebuild_filters();
+                let hidden = self.free_hidden_count();
+                self.message = if self.show_free {
+                    format!("Showing {hidden} free-plan account(s).")
+                } else {
+                    format!("Hiding {hidden} free-plan account(s).")
+                };
             }
             KeyCode::Char('g') => {
                 let (snapshot, loaded_at) = self.load_quota_snapshot_from_cache();
@@ -903,7 +925,7 @@ impl App {
         let subtitle = if !self.filter_query.is_empty() {
             format!("/ filter: {}", self.filter_query)
         } else {
-            "Enter launch  r resume  R resume-id  u quota  w usage  * favorite  / filter  ? help  q quit"
+            "Enter launch  r resume  R resume-id  u quota  w usage  * favorite  F free  / filter  ? help  q quit"
                 .to_string()
         };
         frame.render_widget(
@@ -946,6 +968,7 @@ impl App {
             "/ filter   C clear filter",
             "a audit    d doctor     g reload cache   G live quota refresh",
             "S cycle sort: urgency -> label -> 5h -> 7d",
+            "F toggle free-plan accounts (hidden by default)",
             "? toggle help           q quit",
         ];
         let paragraph = Paragraph::new(lines.join("\n"))
@@ -1090,7 +1113,17 @@ impl App {
                 quota_status = format!("{quota_status}  |  {summary}");
             }
         }
-        format!("{quota_status}  |  sort: {}", self.sort_mode.label())
+        let free_count = self.free_hidden_count();
+        let free_suffix = if free_count > 0 && !self.show_free {
+            format!("  |  free hidden: {free_count}")
+        } else {
+            String::new()
+        };
+        format!(
+            "{quota_status}  |  sort: {}{}",
+            self.sort_mode.label(),
+            free_suffix
+        )
     }
 }
 
@@ -1199,7 +1232,13 @@ fn quota_row(
     let reset5 = format_reset(primary.get("reset_at"), false);
     let reset7 = format_reset(secondary.get("reset_at"), true);
 
-    let state = if alerts.iter().any(|item| item == "weekly-exhausted") {
+    let plan_type = quota
+        .get("plan_type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let state = if plan_type == "free" {
+        "FREE"
+    } else if alerts.iter().any(|item| item == "weekly-exhausted") {
         "STOP"
     } else if quota.get("allowed").and_then(Value::as_bool) == Some(false)
         || quota.get("limit_reached").and_then(Value::as_bool) == Some(true)
@@ -1210,7 +1249,9 @@ fn quota_row(
     } else {
         "OK"
     };
-    let detail = if state == "STOP" {
+    let detail = if state == "FREE" {
+        "free plan".to_string()
+    } else if state == "STOP" {
         if alerts.is_empty() {
             "blocked".to_string()
         } else {
@@ -1219,11 +1260,7 @@ fn quota_row(
     } else if state == "WARN" {
         alerts.join(",")
     } else {
-        quota
-            .get("plan_type")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
+        plan_type.to_string()
     };
     (
         state.to_string(),
@@ -1261,11 +1298,12 @@ fn format_reset(value: Option<&Value>, weekly: bool) -> String {
 fn quota_state_rank(state: &str) -> i64 {
     match state {
         "STOP" => 0,
-        "ERR" => 1,
-        "WARN" => 2,
-        "OK" => 3,
-        "-" => 4,
-        _ => 5,
+        "FREE" => 1,
+        "ERR" => 2,
+        "WARN" => 3,
+        "OK" => 4,
+        "-" => 5,
+        _ => 6,
     }
 }
 
@@ -1283,6 +1321,7 @@ fn quota_style(account: &Account) -> Style {
         "OK" => Style::default().fg(Color::Green),
         "WARN" => Style::default().fg(Color::Yellow),
         "STOP" | "ERR" => Style::default().fg(Color::Red),
+        "FREE" => Style::default().fg(Color::DarkGray),
         _ => Style::default(),
     };
     if account.quota_alert {

@@ -182,6 +182,10 @@ struct Metadata {
     favorite: bool,
     last_used_machine: String,
     last_used_at: String,
+    last_known_plan_type: String,
+    last_plan_seen_at: String,
+    free_plan_since: String,
+    route_blocked_reason: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -222,6 +226,12 @@ struct AccountRecord {
     sessions: usize,
     last_session: String,
     sessions_are_shared: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    last_known_plan_type: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    free_plan_since: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    route_blocked_reason: String,
 }
 
 const SOURCE_BLOCK_START: &str = "# >>> cdx-wrapper >>>";
@@ -557,6 +567,26 @@ fn read_metadata(path: &Path) -> Metadata {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
+        last_known_plan_type: value
+            .get("last_known_plan_type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        last_plan_seen_at: value
+            .get("last_plan_seen_at")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        free_plan_since: value
+            .get("free_plan_since")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        route_blocked_reason: value
+            .get("route_blocked_reason")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
     }
 }
 
@@ -585,6 +615,30 @@ fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
         "last_used_at".to_string(),
         Value::String(metadata.last_used_at.clone()),
     );
+    if !metadata.last_known_plan_type.is_empty() {
+        object.insert(
+            "last_known_plan_type".to_string(),
+            Value::String(metadata.last_known_plan_type.clone()),
+        );
+    }
+    if !metadata.last_plan_seen_at.is_empty() {
+        object.insert(
+            "last_plan_seen_at".to_string(),
+            Value::String(metadata.last_plan_seen_at.clone()),
+        );
+    }
+    if !metadata.free_plan_since.is_empty() {
+        object.insert(
+            "free_plan_since".to_string(),
+            Value::String(metadata.free_plan_since.clone()),
+        );
+    }
+    if !metadata.route_blocked_reason.is_empty() {
+        object.insert(
+            "route_blocked_reason".to_string(),
+            Value::String(metadata.route_blocked_reason.clone()),
+        );
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -745,6 +799,9 @@ fn account_records(env: &Env) -> Result<Vec<AccountRecord>> {
             sessions,
             last_session: last_session.clone(),
             sessions_are_shared: true,
+            last_known_plan_type: meta.last_known_plan_type,
+            free_plan_since: meta.free_plan_since,
+            route_blocked_reason: meta.route_blocked_reason,
         });
     }
     rows.sort_by(|left, right| {
@@ -1598,7 +1655,50 @@ fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let state = if quota.get("error").is_some_and(|value| !value.is_null()) {
+
+    let plan_type = quota
+        .get("plan_type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    // Persist plan tracking in metadata
+    let now = chrono::Utc::now().to_rfc3339();
+    let meta_path = env.metadata_file(&resolved);
+    let _ = update_metadata_map(&meta_path, |object| {
+        object.insert(
+            "last_known_plan_type".to_string(),
+            Value::String(plan_type.clone()),
+        );
+        object.insert(
+            "last_plan_seen_at".to_string(),
+            Value::String(now.clone()),
+        );
+        if plan_type == "free" {
+            if object
+                .get("free_plan_since")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .is_empty()
+            {
+                object.insert(
+                    "free_plan_since".to_string(),
+                    Value::String(now.clone()),
+                );
+            }
+            object.insert(
+                "route_blocked_reason".to_string(),
+                Value::String("free_plan".to_string()),
+            );
+        } else {
+            object.remove("free_plan_since");
+            object.remove("route_blocked_reason");
+        }
+    });
+
+    let state = if plan_type == "free" {
+        "FREE"
+    } else if quota.get("error").is_some_and(|value| !value.is_null()) {
         "ERR"
     } else if alerts
         .iter()

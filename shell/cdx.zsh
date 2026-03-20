@@ -4,6 +4,18 @@ alias cdxauthbin='codex-auth'
 
 __CDX_WRAPPER_SHELL_DIR="${CDX_WRAPPER_SHELL_DIR:-$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)}"
 
+# Auto-detect cli-proxy-plus quota/usage tools if not already set
+if [[ -z "${CODEX_QUOTA_TOOL:-}" ]]; then
+  __CDX_CLIPROXY_DIR="${CLIPROXY_HOME:-$(cd -- "${__CDX_WRAPPER_SHELL_DIR}/../.." 2>/dev/null && pwd)/cli-proxy-plus}"
+  if [[ -x "${__CDX_CLIPROXY_DIR}/codex-usage" ]]; then
+    export CODEX_QUOTA_TOOL="${__CDX_CLIPROXY_DIR}/codex-usage"
+    export CODEX_USAGE_CACHE_FILE="${CODEX_USAGE_CACHE_FILE:-${__CDX_CLIPROXY_DIR}/logs/codex-usage.latest.json}"
+    [[ -n "${AI_USAGE_TOOL:-}" ]] || export AI_USAGE_TOOL="${__CDX_CLIPROXY_DIR}/ai-usage"
+    [[ -n "${AI_USAGE_LIVE_TOOL:-}" ]] || export AI_USAGE_LIVE_TOOL="${__CDX_CLIPROXY_DIR}/ai-usage-live"
+  fi
+  unset __CDX_CLIPROXY_DIR
+fi
+
 if [[ -z "${__DDX_WRAPPER_LOADED:-}" ]]; then
   __DDX_WRAPPER_LOADED=1
   if [[ -f "${__CDX_WRAPPER_SHELL_DIR}/ddx.zsh" ]]; then
