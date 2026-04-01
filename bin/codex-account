@@ -1263,6 +1263,46 @@ detect_label_from_auth() {
   slugify "$raw_label"
 }
 
+find_existing_account_by_email() {
+  local email="$1"
+  [[ -n "$email" ]] || return 1
+  python3 - "$ROOT" "$email" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+email = sys.argv[2].strip()
+
+def load_meta(path: pathlib.Path) -> dict:
+    try:
+        return json.loads(path.read_text() or "{}")
+    except Exception:
+        return {}
+
+matches = []
+for path in sorted(root.iterdir()) if root.exists() else []:
+    if not path.is_dir() or path.name.startswith(".pending."):
+        continue
+    if not (path / ".codex" / "auth.json").exists():
+        continue
+    meta = load_meta(path / ".codex-account.json")
+    meta_email = str(meta.get("email") or "").strip()
+    if meta_email != email:
+        continue
+    label = str(meta.get("label") or "").strip()
+    # Prefer the human-friendly labeled account over raw email-slug duplicates.
+    friendly_label_penalty = 0 if label and label != path.name else 1
+    matches.append((friendly_label_penalty, path.name, path.name))
+
+if not matches:
+    raise SystemExit(1)
+
+matches.sort()
+print(matches[0][2])
+PY
+}
+
 unique_label() {
   local base="$1"
   local candidate="$base"
@@ -1605,19 +1645,38 @@ auto_login() {
   auth_json="$(auth_file "$tmp_home")"
   [[ -f "$auth_json" ]] || die "login finished but auth file was not created"
 
-  local label final_label final_home
+  local label email existing_account final_label final_home final_auth_json
   label="$(detect_label_from_auth "$auth_json")"
-  final_label="$(unique_label "$label")"
-  final_home="$(account_home "$final_label")"
+  email="$(auth_field "$auth_json" email)"
+  if [[ -n "$email" ]]; then
+    existing_account="$(find_existing_account_by_email "$email" || true)"
+  else
+    existing_account=""
+  fi
 
-  mv "$tmp_home" "$final_home"
+  if [[ -n "$existing_account" ]]; then
+    final_label="$existing_account"
+    final_home="$(account_home "$final_label")"
+    final_auth_json="$(auth_file "$final_home")"
+    mkdir -p "$(dirname "$final_auth_json")"
+    mv "$auth_json" "$final_auth_json"
+    rm -rf "$tmp_home"
+  else
+    final_label="$(unique_label "$label")"
+    final_home="$(account_home "$final_label")"
+    mv "$tmp_home" "$final_home"
+  fi
   ensure_shared_config "$final_home"
   write_metadata "$final_home" "$final_label"
   update_auth_metadata "$final_home" "fresh_login"
   set_active_account "$final_label"
   set_touched_account "$final_label"
   mark_account_used "$final_label"
-  printf 'Saved account as: %s\n' "$final_label"
+  if [[ -n "$existing_account" ]]; then
+    printf 'Updated account from fresh login: %s\n' "$(display_name "$final_label")"
+  else
+    printf 'Saved account as: %s\n' "$final_label"
+  fi
 }
 
 post_run_queue_has_jobs() {
