@@ -1,12 +1,19 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::IsTerminal;
+use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 use anyhow::{Context, Result, anyhow, bail};
 use cdx_wrapper::{
+    app_server::{
+        AppServerAccountSnapshot, AppServerInstanceLedger, AppServerProbeRecord,
+        AppServerRateLimitSnapshot, AppServerRateWindow, AppServerThreadSummary, instance_path,
+        load_instances, load_probe, now_rfc3339, probe_path, write_instance, write_probe,
+    },
     ShellKind, codex_shell_init, default_base_home,
     runtime_health::{CleanupMode, RuntimeHealthReport},
 };
@@ -125,6 +132,23 @@ enum Commands {
         #[arg(long)]
         device: bool,
         account: Option<String>,
+    },
+    #[command(hide = true)]
+    AppServerProbe {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        force: bool,
+        #[arg(long, default_value_t = 90)]
+        max_age_secs: u64,
+        accounts: Vec<String>,
+    },
+    #[command(hide = true)]
+    AppServerDiscover {
+        #[arg(long)]
+        json: bool,
     },
     Shell {
         account: String,
@@ -385,8 +409,23 @@ fn run() -> Result<ExitCode> {
             if let Some(account) = account {
                 args.push(OsString::from(account));
             }
-            fallback_to_legacy(&env, args)
+            let status = fallback_to_legacy(&env, args)?;
+            if status == ExitCode::SUCCESS {
+                let probe_target = active_account(&env).or_else(|| touched_account(&env));
+                if let Some(probe_target) = probe_target {
+                    let _ = refresh_app_server_probe(&env, &probe_target);
+                }
+            }
+            Ok(status)
         }
+        Some(Commands::AppServerProbe {
+            all,
+            json,
+            force,
+            max_age_secs,
+            accounts,
+        }) => run_app_server_probe_command(&env, all, json, force, max_age_secs, accounts),
+        Some(Commands::AppServerDiscover { json }) => run_app_server_discover_command(&env, json),
         Some(Commands::Shell { account }) => {
             fallback_to_legacy(&env, vec![OsString::from("shell"), OsString::from(account)])
         }
@@ -432,6 +471,11 @@ fn run() -> Result<ExitCode> {
         Some(Commands::External(args)) => {
             if let Some(first) = args.first() {
                 let first = first.to_string_lossy().to_string();
+                if first == "app-server" {
+                    let account = active_account(&env)
+                        .ok_or_else(|| anyhow!("no active account recorded yet"))?;
+                    return run_codex_command(&env, &account, None, true, &args);
+                }
                 if !first.starts_with('-') && resolve_account(&env, &first).is_ok() {
                     return run_codex_command(&env, &first, None, true, &args[1..]);
                 }
@@ -1837,6 +1881,12 @@ fn run_codex_command(
     args: &[OsString],
 ) -> Result<ExitCode> {
     let resolved = resolve_account(env, account)?;
+    if args
+        .first()
+        .is_some_and(|arg| arg.to_string_lossy().as_ref() == "app-server")
+    {
+        return run_app_server_command(env, &resolved, remember_active, args);
+    }
     if remember_active {
         set_marker(&env.active_account_file, &resolved)?;
     }
@@ -1863,6 +1913,864 @@ fn run_codex_command(
         explicit_session_id.unwrap_or_default(),
     )?;
     Ok(exit_code(status.code()))
+}
+
+fn prepare_account_launch(env: &Env, account: &str, remember_active: bool) -> Result<()> {
+    if remember_active {
+        set_marker(&env.active_account_file, account)?;
+    }
+    set_marker(&env.touched_account_file, account)?;
+    let runtime = runtime_health_report(env, CleanupMode::Mutate);
+    emit_runtime_cleanup_notice(&runtime, false, false, true);
+    let _ = run_session_passthrough(env, "canonicalize-rollout-paths", Vec::<OsString>::new())?;
+    let _ = run_session_passthrough(
+        env,
+        "cleanup-stale-mcp",
+        vec![
+            OsString::from("--quiet"),
+            OsString::from("--trigger-source"),
+            OsString::from("launch"),
+        ],
+    )?;
+    Ok(())
+}
+
+fn finish_account_launch(env: &Env, account: &str) -> Result<()> {
+    mark_account_used(env, account)
+}
+
+fn run_app_server_command(
+    env: &Env,
+    account: &str,
+    remember_active: bool,
+    args: &[OsString],
+) -> Result<ExitCode> {
+    prepare_account_launch(env, account, remember_active)?;
+    let probe = refresh_app_server_probe(env, account).ok();
+    let transport = app_server_transport(args);
+    let listen_url = app_server_listen_url(args);
+    let instance_id = format!(
+        "{}-{}",
+        account,
+        chrono::Utc::now().format("%Y%m%dT%H%M%SZ")
+    );
+    let ledger = Arc::new(Mutex::new(initial_instance_ledger(
+        env,
+        account,
+        &instance_id,
+        &transport,
+        listen_url.clone(),
+        probe.as_ref(),
+    )?));
+    persist_instance_ledger(env, &ledger)?;
+
+    let code = if transport == "stdio" {
+        run_stdio_app_server(env, account, args, &ledger)?
+    } else {
+        run_passthrough_app_server(env, account, args, &ledger)?
+    };
+
+    {
+        let mut guard = ledger.lock().expect("app-server ledger lock poisoned");
+        guard.updated_at = now_rfc3339();
+        guard.exited_at = Some(now_rfc3339());
+    }
+    persist_instance_ledger(env, &ledger)?;
+    finish_account_launch(env, account)?;
+    let _ = refresh_app_server_probe(env, account);
+    Ok(code)
+}
+
+fn run_stdio_app_server(
+    env: &Env,
+    account: &str,
+    args: &[OsString],
+    ledger: &Arc<Mutex<AppServerInstanceLedger>>,
+) -> Result<ExitCode> {
+    let mut child = codex_env_command(env, account)?
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("failed to start codex app-server for {account}"))?;
+
+    {
+        let mut guard = ledger.lock().expect("app-server ledger lock poisoned");
+        guard.pid = Some(child.id());
+        guard.updated_at = now_rfc3339();
+    }
+    persist_instance_ledger(env, ledger)?;
+
+    let mut child_stdin = child.stdin.take().ok_or_else(|| anyhow!("missing child stdin"))?;
+    let child_stdout = child.stdout.take().ok_or_else(|| anyhow!("missing child stdout"))?;
+    let child_stderr = child.stderr.take().ok_or_else(|| anyhow!("missing child stderr"))?;
+    let ledger_for_stdout = Arc::clone(ledger);
+    let base_home = env.base_home.clone();
+
+    let stdout_thread = thread::spawn(move || -> Result<()> {
+        let mut reader = BufReader::new(child_stdout);
+        let mut line = String::new();
+        let stdout = std::io::stdout();
+        let mut handle = stdout.lock();
+        loop {
+            line.clear();
+            let read = reader.read_line(&mut line)?;
+            if read == 0 {
+                break;
+            }
+            if let Ok(message) = serde_json::from_str::<Value>(line.trim_end()) {
+                update_ledger_from_server_message(&ledger_for_stdout, &message);
+                let path = instance_path(
+                    &base_home,
+                    &ledger_for_stdout
+                        .lock()
+                        .expect("app-server ledger lock poisoned")
+                        .instance_id,
+                );
+                let snapshot = ledger_for_stdout
+                    .lock()
+                    .expect("app-server ledger lock poisoned")
+                    .clone();
+                let _ = write_instance(&path, &snapshot);
+            }
+            handle.write_all(line.as_bytes())?;
+            handle.flush()?;
+        }
+        Ok(())
+    });
+
+    let stderr_thread = thread::spawn(move || -> Result<()> {
+        let mut reader = BufReader::new(child_stderr);
+        let mut line = String::new();
+        let stderr = std::io::stderr();
+        let mut handle = stderr.lock();
+        loop {
+            line.clear();
+            let read = reader.read_line(&mut line)?;
+            if read == 0 {
+                break;
+            }
+            handle.write_all(line.as_bytes())?;
+            handle.flush()?;
+        }
+        Ok(())
+    });
+
+    let stdin_result = std::io::copy(&mut std::io::stdin().lock(), &mut child_stdin);
+    drop(child_stdin);
+    let status = child.wait()?;
+    let _ = stdin_result;
+    let _ = stdout_thread.join();
+    let _ = stderr_thread.join();
+    Ok(exit_code(status.code()))
+}
+
+fn run_passthrough_app_server(
+    env: &Env,
+    account: &str,
+    args: &[OsString],
+    ledger: &Arc<Mutex<AppServerInstanceLedger>>,
+) -> Result<ExitCode> {
+    {
+        let mut guard = ledger.lock().expect("app-server ledger lock poisoned");
+        guard.coverage = "launch-only".to_string();
+    }
+    persist_instance_ledger(env, ledger)?;
+    let status = codex_env_command(env, account)?.args(args).status()?;
+    Ok(exit_code(status.code()))
+}
+
+fn run_app_server_probe_command(
+    env: &Env,
+    all: bool,
+    json_output: bool,
+    force: bool,
+    max_age_secs: u64,
+    accounts: Vec<String>,
+) -> Result<ExitCode> {
+    let targets = app_server_probe_targets(env, all, &accounts)?;
+    let mut probes = Vec::new();
+    for target in targets {
+        match load_or_refresh_app_server_probe(env, &target, force, max_age_secs) {
+            Ok(probe) => probes.push(probe),
+            Err(err) => probes.push(error_probe_record(env, &target, err.to_string())?),
+        }
+    }
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&probes)?);
+    } else {
+        for probe in &probes {
+            let plan = probe
+                .rate_limits
+                .as_ref()
+                .and_then(|limits| limits.plan_type.clone())
+                .or_else(|| probe.account.as_ref().and_then(|account| account.plan_type.clone()))
+                .unwrap_or_else(|| "unknown".to_string());
+            let state = if probe.error.is_some() { "ERR" } else { "OK" };
+            println!(
+                "{}\t{}\t{}\t{}",
+                probe.source_account,
+                probe.label,
+                plan,
+                state
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_app_server_discover_command(env: &Env, json_output: bool) -> Result<ExitCode> {
+    let instances = discover_app_server_instances(env)?;
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&instances)?);
+    } else {
+        for instance in instances {
+            println!(
+                "{}\t{}\t{}\t{}",
+                instance.pid.unwrap_or_default(),
+                instance.transport,
+                instance.coverage,
+                instance.listen_url.unwrap_or_else(|| "stdio://".to_string())
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn app_server_probe_targets(env: &Env, all: bool, accounts: &[String]) -> Result<Vec<String>> {
+    if all {
+        return list_accounts(env);
+    }
+    if !accounts.is_empty() {
+        return accounts
+            .iter()
+            .map(|account| resolve_account(env, account))
+            .collect();
+    }
+    if let Some(active) = active_account(env) {
+        return Ok(vec![active]);
+    }
+    list_accounts(env)
+}
+
+fn load_or_refresh_app_server_probe(
+    env: &Env,
+    account: &str,
+    force: bool,
+    max_age_secs: u64,
+) -> Result<AppServerProbeRecord> {
+    let path = probe_path(&env.base_home, account);
+    if !force
+        && let Some(cached) = load_probe(&path)?
+        && probe_is_fresh(&cached, max_age_secs)
+    {
+        return Ok(cached);
+    }
+    refresh_app_server_probe(env, account)
+}
+
+fn refresh_app_server_probe(env: &Env, account: &str) -> Result<AppServerProbeRecord> {
+    let resolved = resolve_account(env, account)?;
+    let probe = match run_live_app_server_probe(env, &resolved) {
+        Ok(probe) => probe,
+        Err(err) => error_probe_record(env, &resolved, err.to_string())?,
+    };
+    write_probe(&probe_path(&env.base_home, &resolved), &probe)?;
+    Ok(probe)
+}
+
+fn probe_is_fresh(probe: &AppServerProbeRecord, max_age_secs: u64) -> bool {
+    let Some(fetched_at) = parse_rfc3339_utc(&probe.fetched_at) else {
+        return false;
+    };
+    let age = Utc::now()
+        .signed_duration_since(fetched_at)
+        .num_seconds()
+        .max(0) as u64;
+    age <= max_age_secs
+}
+
+fn run_live_app_server_probe(env: &Env, account: &str) -> Result<AppServerProbeRecord> {
+    let meta = read_metadata(&env.metadata_file(account));
+    let mut rpc = AppServerRpcSession::spawn(codex_env_command(env, account)?)?;
+    rpc.initialize("cdx-wrapper", "0.1.0")?;
+
+    let account_value = rpc.request("account/read", json!({ "refreshToken": false }))?;
+    let rate_limits_value = rpc.request("account/rateLimits/read", json!({}))?;
+    let thread_list_value = rpc.request(
+        "thread/list",
+        json!({
+            "limit": 50,
+            "archived": false,
+            "sourceKinds": ["appServer"]
+        }),
+    )?;
+
+    let mut probe = base_probe_record(account, &meta);
+    probe.account = parse_account_snapshot(account_value.get("account"));
+    probe.rate_limits = parse_rate_limits_snapshot(rate_limits_value.get("rateLimits"));
+    probe.rate_limits_by_limit_id = parse_rate_limits_map(rate_limits_value.get("rateLimitsByLimitId"));
+    probe.threads = parse_thread_list(thread_list_value.get("data"));
+    if probe.rate_limits.is_none()
+        && let Some(first) = probe.rate_limits_by_limit_id.values().next().cloned()
+    {
+        probe.rate_limits = Some(first);
+    }
+    update_metadata_from_probe(env, account, &meta, &probe)?;
+    Ok(probe)
+}
+
+fn update_metadata_from_probe(
+    env: &Env,
+    account: &str,
+    existing: &Metadata,
+    probe: &AppServerProbeRecord,
+) -> Result<()> {
+    let mut next = existing.clone();
+    if let Some(account_snapshot) = &probe.account {
+        if let Some(email) = &account_snapshot.email {
+            next.email = email.clone();
+        }
+        if let Some(plan_type) = &account_snapshot.plan_type {
+            next.last_known_plan_type = plan_type.clone();
+            next.last_known_plan_tier = normalize_lane_key(plan_type);
+            next.lane_key = normalize_lane_key(plan_type);
+            next.lane_source = "app_server".to_string();
+            next.lane_last_confirmed_at = probe.fetched_at.clone();
+            next.last_plan_seen_at = probe.fetched_at.clone();
+        }
+    } else if let Some(rate_limits) = &probe.rate_limits
+        && let Some(plan_type) = &rate_limits.plan_type
+    {
+        next.last_known_plan_type = plan_type.clone();
+        next.last_known_plan_tier = normalize_lane_key(plan_type);
+        next.lane_key = normalize_lane_key(plan_type);
+        next.lane_source = "app_server".to_string();
+        next.lane_last_confirmed_at = probe.fetched_at.clone();
+        next.last_plan_seen_at = probe.fetched_at.clone();
+    }
+    if next.identity_key.is_empty() {
+        next.identity_key = metadata_identity_key(&next);
+    }
+    write_metadata(&env.metadata_file(account), &next)
+}
+
+fn error_probe_record(env: &Env, account: &str, error: String) -> Result<AppServerProbeRecord> {
+    let resolved = resolve_account(env, account)?;
+    let meta = read_metadata(&env.metadata_file(&resolved));
+    let mut probe = base_probe_record(&resolved, &meta);
+    probe.error = Some(error);
+    Ok(probe)
+}
+
+fn base_probe_record(account: &str, meta: &Metadata) -> AppServerProbeRecord {
+    AppServerProbeRecord {
+        version: 1,
+        source: "app_server_probe".to_string(),
+        fetched_at: now_rfc3339(),
+        source_account: account.to_string(),
+        identity_key: metadata_identity_key(meta),
+        lane_key: metadata_lane_key(meta),
+        record_key: metadata_record_key(meta),
+        email: meta.email.to_ascii_lowercase(),
+        label: if meta.label.is_empty() {
+            account.to_string()
+        } else {
+            meta.label.clone()
+        },
+        account_id: meta.account_id.clone(),
+        account: None,
+        rate_limits: None,
+        rate_limits_by_limit_id: std::collections::BTreeMap::new(),
+        threads: Vec::new(),
+        error: None,
+    }
+}
+
+fn initial_instance_ledger(
+    env: &Env,
+    account: &str,
+    instance_id: &str,
+    transport: &str,
+    listen_url: Option<String>,
+    probe: Option<&AppServerProbeRecord>,
+) -> Result<AppServerInstanceLedger> {
+    let meta = read_metadata(&env.metadata_file(account));
+    Ok(AppServerInstanceLedger {
+        version: 1,
+        source: "app_server".to_string(),
+        instance_id: instance_id.to_string(),
+        managed: true,
+        pid: None,
+        transport: transport.to_string(),
+        coverage: if transport == "stdio" {
+            "telemetry".to_string()
+        } else {
+            "launch-only".to_string()
+        },
+        listen_url,
+        source_account: account.to_string(),
+        identity_key: metadata_identity_key(&meta),
+        lane_key: metadata_lane_key(&meta),
+        record_key: metadata_record_key(&meta),
+        email: meta.email.to_ascii_lowercase(),
+        label: if meta.label.is_empty() {
+            account.to_string()
+        } else {
+            meta.label
+        },
+        started_at: now_rfc3339(),
+        updated_at: now_rfc3339(),
+        exited_at: None,
+        account: probe.and_then(|probe| probe.account.clone()),
+        rate_limits: probe.and_then(|probe| probe.rate_limits.clone()),
+        rate_limits_by_limit_id: probe
+            .map(|probe| probe.rate_limits_by_limit_id.clone())
+            .unwrap_or_default(),
+        thread_count: probe.map(|probe| probe.threads.len() as u64).unwrap_or_default(),
+        turn_count: 0,
+        total_tokens: 0,
+        threads: probe.map(|probe| probe.threads.clone()).unwrap_or_default(),
+    })
+}
+
+fn persist_instance_ledger(
+    env: &Env,
+    ledger: &Arc<Mutex<AppServerInstanceLedger>>,
+) -> Result<()> {
+    let snapshot = ledger.lock().expect("app-server ledger lock poisoned").clone();
+    write_instance(&instance_path(&env.base_home, &snapshot.instance_id), &snapshot)
+}
+
+fn app_server_transport(args: &[OsString]) -> String {
+    let listen = app_server_listen_url(args).unwrap_or_else(|| "stdio://".to_string());
+    if listen.starts_with("ws://") {
+        "ws".to_string()
+    } else {
+        "stdio".to_string()
+    }
+}
+
+fn app_server_listen_url(args: &[OsString]) -> Option<String> {
+    let mut iter = args.iter().peekable();
+    while let Some(arg) = iter.next() {
+        let text = arg.to_string_lossy();
+        if let Some(value) = text.strip_prefix("--listen=") {
+            return Some(value.to_string());
+        }
+        if text == "--listen" {
+            return iter.next().map(|value| value.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+fn discover_app_server_instances(env: &Env) -> Result<Vec<AppServerInstanceLedger>> {
+    let mut ledgers = load_instances(&env.base_home)?;
+    let mut known_pids = std::collections::BTreeSet::new();
+    for ledger in &ledgers {
+        if let Some(pid) = ledger.pid {
+            known_pids.insert(pid);
+        }
+    }
+
+    let processes = Command::new("ps")
+        .args(["-eo", "pid=,args="])
+        .output()
+        .context("failed to run ps for app-server discovery")?;
+    let stdout = String::from_utf8_lossy(&processes.stdout);
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !trimmed.contains("app-server") || !trimmed.contains("codex") {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let Some(pid_text) = parts.next() else {
+            continue;
+        };
+        let Some(cmdline) = parts.next() else {
+            continue;
+        };
+        let Ok(pid) = pid_text.trim().parse::<u32>() else {
+            continue;
+        };
+        if known_pids.contains(&pid) {
+            continue;
+        }
+        ledgers.push(AppServerInstanceLedger {
+            version: 1,
+            source: "app_server".to_string(),
+            instance_id: format!("raw-{pid}"),
+            managed: false,
+            pid: Some(pid),
+            transport: if cmdline.contains("ws://") {
+                "ws".to_string()
+            } else {
+                "stdio".to_string()
+            },
+            coverage: "discovered-only".to_string(),
+            listen_url: parse_listen_from_cmdline(cmdline),
+            source_account: String::new(),
+            identity_key: String::new(),
+            lane_key: "unknown".to_string(),
+            record_key: String::new(),
+            email: String::new(),
+            label: "raw app-server".to_string(),
+            started_at: String::new(),
+            updated_at: now_rfc3339(),
+            exited_at: None,
+            account: None,
+            rate_limits: None,
+            rate_limits_by_limit_id: std::collections::BTreeMap::new(),
+            thread_count: 0,
+            turn_count: 0,
+            total_tokens: 0,
+            threads: Vec::new(),
+        });
+    }
+    Ok(ledgers)
+}
+
+fn parse_listen_from_cmdline(cmdline: &str) -> Option<String> {
+    let parts = cmdline.split_whitespace().collect::<Vec<_>>();
+    for (index, part) in parts.iter().enumerate() {
+        if let Some(value) = part.strip_prefix("--listen=") {
+            return Some(value.to_string());
+        }
+        if *part == "--listen" {
+            return parts.get(index + 1).map(|value| (*value).to_string());
+        }
+    }
+    None
+}
+
+fn parse_account_snapshot(value: Option<&Value>) -> Option<AppServerAccountSnapshot> {
+    let value = value?;
+    let object = value.as_object()?;
+    Some(AppServerAccountSnapshot {
+        auth_mode: object
+            .get("type")
+            .and_then(Value::as_str)
+            .map(|value| value.to_string()),
+        email: object
+            .get("email")
+            .and_then(Value::as_str)
+            .map(|value| value.to_ascii_lowercase()),
+        plan_type: object
+            .get("planType")
+            .and_then(Value::as_str)
+            .map(|value| value.to_string()),
+    })
+}
+
+fn parse_rate_limits_snapshot(value: Option<&Value>) -> Option<AppServerRateLimitSnapshot> {
+    let value = value?;
+    let object = value.as_object()?;
+    Some(AppServerRateLimitSnapshot {
+        limit_id: object
+            .get("limitId")
+            .and_then(Value::as_str)
+            .map(|value| value.to_string()),
+        limit_name: object
+            .get("limitName")
+            .and_then(Value::as_str)
+            .map(|value| value.to_string()),
+        plan_type: object
+            .get("planType")
+            .and_then(Value::as_str)
+            .map(|value| value.to_string()),
+        primary: parse_rate_window(object.get("primary")),
+        secondary: parse_rate_window(object.get("secondary")),
+    })
+}
+
+fn parse_rate_limits_map(value: Option<&Value>) -> std::collections::BTreeMap<String, AppServerRateLimitSnapshot> {
+    let mut snapshots = std::collections::BTreeMap::new();
+    let Some(object) = value.and_then(Value::as_object) else {
+        return snapshots;
+    };
+    for (key, value) in object {
+        if let Some(snapshot) = parse_rate_limits_snapshot(Some(value)) {
+            snapshots.insert(key.clone(), snapshot);
+        }
+    }
+    snapshots
+}
+
+fn parse_rate_window(value: Option<&Value>) -> Option<AppServerRateWindow> {
+    let value = value?;
+    let object = value.as_object()?;
+    let used_percent = object.get("usedPercent").and_then(value_as_i64);
+    Some(AppServerRateWindow {
+        used_percent,
+        remaining_percent: used_percent.map(|value| 100 - value),
+        window_duration_mins: object
+            .get("windowDurationMins")
+            .and_then(value_as_i64),
+        resets_at: object
+            .get("resetsAt")
+            .and_then(value_as_i64)
+            .and_then(epoch_seconds_to_rfc3339),
+    })
+}
+
+fn parse_thread_list(value: Option<&Value>) -> Vec<AppServerThreadSummary> {
+    let mut threads = Vec::new();
+    let Some(items) = value.and_then(Value::as_array) else {
+        return threads;
+    };
+    for item in items {
+        if let Some(thread) = parse_thread_summary(item) {
+            threads.push(thread);
+        }
+    }
+    threads
+}
+
+fn parse_thread_summary(value: &Value) -> Option<AppServerThreadSummary> {
+    let object = value.as_object()?;
+    Some(AppServerThreadSummary {
+        thread_id: object.get("id")?.as_str()?.to_string(),
+        preview: object
+            .get("preview")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        cwd: object
+            .get("cwd")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        model_provider: object
+            .get("modelProvider")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        source: object
+            .get("source")
+            .map(value_to_compact_string)
+            .unwrap_or_else(|| "unknown".to_string()),
+        status: object
+            .get("status")
+            .map(value_to_compact_string)
+            .unwrap_or_else(|| "unknown".to_string()),
+        created_at: object.get("createdAt").and_then(value_as_i64),
+        updated_at: object.get("updatedAt").and_then(value_as_i64),
+        latest_turn_id: None,
+        total_tokens: 0,
+    })
+}
+
+fn update_ledger_from_server_message(
+    ledger: &Arc<Mutex<AppServerInstanceLedger>>,
+    message: &Value,
+) {
+    let Some(method) = message.get("method").and_then(Value::as_str) else {
+        return;
+    };
+    let params = message.get("params").cloned().unwrap_or(Value::Null);
+    let mut guard = ledger.lock().expect("app-server ledger lock poisoned");
+    match method {
+        "account/updated" => {
+            let auth_mode = params
+                .get("authMode")
+                .and_then(Value::as_str)
+                .map(|value| value.to_string());
+            let plan_type = params
+                .get("planType")
+                .and_then(Value::as_str)
+                .map(|value| value.to_string());
+            let mut account = guard.account.clone().unwrap_or_default();
+            account.auth_mode = auth_mode;
+            if plan_type.is_some() {
+                account.plan_type = plan_type.clone();
+            }
+            guard.account = Some(account);
+        }
+        "account/rateLimits/updated" => {
+            guard.rate_limits = parse_rate_limits_snapshot(params.get("rateLimits"));
+        }
+        "thread/started" => {
+            if let Some(thread) = params.get("thread").and_then(parse_thread_summary) {
+                if !guard.threads.iter().any(|item| item.thread_id == thread.thread_id) {
+                    guard.threads.push(thread);
+                    guard.thread_count = guard.threads.len() as u64;
+                }
+            }
+        }
+        "turn/started" | "turn/completed" => {
+            guard.turn_count += 1;
+            let thread_id = params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let turn_id = params
+                .get("turn")
+                .and_then(|turn| turn.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if let Some(thread) = guard
+                .threads
+                .iter_mut()
+                .find(|thread| thread.thread_id == thread_id)
+            {
+                thread.latest_turn_id = Some(turn_id);
+            }
+        }
+        "thread/tokenUsage/updated" => {
+            let thread_id = params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let total_tokens = params
+                .get("tokenUsage")
+                .and_then(|usage| usage.get("total"))
+                .and_then(value_as_u64)
+                .unwrap_or_default();
+            if let Some(index) = guard
+                .threads
+                .iter()
+                .position(|thread| thread.thread_id == thread_id)
+            {
+                let previous_total = guard.threads[index].total_tokens;
+                guard.total_tokens = guard
+                    .total_tokens
+                    .saturating_sub(previous_total)
+                    .saturating_add(total_tokens);
+                guard.threads[index].total_tokens = total_tokens;
+            }
+        }
+        _ => {}
+    }
+    guard.updated_at = now_rfc3339();
+}
+
+fn value_as_i64(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_f64().map(|value| value as i64))
+}
+
+fn value_as_u64(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_i64().map(|value| value.max(0) as u64))
+}
+
+fn value_to_compact_string(value: &Value) -> String {
+    if let Some(text) = value.as_str() {
+        return text.to_string();
+    }
+    serde_json::to_string(value).unwrap_or_else(|_| "unknown".to_string())
+}
+
+fn epoch_seconds_to_rfc3339(value: i64) -> Option<String> {
+    chrono::DateTime::<Utc>::from_timestamp(value, 0).map(|time| time.to_rfc3339())
+}
+
+fn parse_rfc3339_utc(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|value| value.with_timezone(&Utc))
+}
+
+struct AppServerRpcSession {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+}
+
+impl AppServerRpcSession {
+    fn spawn(mut command: Command) -> Result<Self> {
+        let mut child = command
+            .args(["-s", "read-only", "-a", "untrusted", "app-server"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("failed to start codex app-server probe")?;
+        let stdin = child.stdin.take().ok_or_else(|| anyhow!("missing probe stdin"))?;
+        let stdout = child.stdout.take().ok_or_else(|| anyhow!("missing probe stdout"))?;
+        Ok(Self {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            next_id: 1,
+        })
+    }
+
+    fn initialize(&mut self, client_name: &str, client_version: &str) -> Result<()> {
+        let _ = self.request(
+            "initialize",
+            json!({
+                "clientInfo": {
+                    "name": client_name,
+                    "version": client_version,
+                },
+                "capabilities": Value::Null,
+            }),
+        )?;
+        self.notify("initialized", json!({}))
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send_payload(json!({
+            "id": id,
+            "method": method,
+            "params": params,
+        }))?;
+        loop {
+            let message = self.read_message()?;
+            if message.get("method").is_some() && message.get("id").is_none() {
+                continue;
+            }
+            if message.get("id").and_then(value_as_u64) != Some(id) {
+                continue;
+            }
+            if let Some(error) = message.get("error") {
+                bail!("app-server {method} failed: {}", value_to_compact_string(error));
+            }
+            return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+        }
+    }
+
+    fn notify(&mut self, method: &str, params: Value) -> Result<()> {
+        self.send_payload(json!({
+            "method": method,
+            "params": params,
+        }))
+    }
+
+    fn send_payload(&mut self, payload: Value) -> Result<()> {
+        self.stdin.write_all(serde_json::to_string(&payload)?.as_bytes())?;
+        self.stdin.write_all(b"\n")?;
+        self.stdin.flush()?;
+        Ok(())
+    }
+
+    fn read_message(&mut self) -> Result<Value> {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read = self.stdout.read_line(&mut line)?;
+            if read == 0 {
+                bail!("codex app-server probe closed stdout");
+            }
+            if line.trim().is_empty() {
+                continue;
+            }
+            return serde_json::from_str(line.trim_end())
+                .context("failed to parse app-server JSON-RPC message");
+        }
+    }
+}
+
+impl Drop for AppServerRpcSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 fn resolve_resume_target_id(env: &Env, target: &str) -> Result<String> {

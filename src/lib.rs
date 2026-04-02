@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use std::path::PathBuf;
 
+pub mod app_server;
 pub mod runtime_health;
 pub mod session;
 
@@ -217,7 +218,7 @@ codex() {
   selected_account="$(codex-account active 2>/dev/null || true)"
 
   case "$cmd" in
-    help|-h|--help|-V|--version|completion|mcp|mcp-server|app-server|features)
+    help|-h|--help|-V|--version|completion|mcp|mcp-server|features)
       command codex "$@"
       return
       ;;
@@ -230,7 +231,7 @@ codex() {
         codex-account smart-resume "$@"
         return
         ;;
-      ""|exec|review|login|logout|fork|cloud)
+      ""|exec|review|login|logout|fork|cloud|app-server)
         codex-account "$selected_account" "$@"
         return
         ;;
@@ -435,7 +436,6 @@ function codex {
     "completion" { Microsoft.PowerShell.Core\codex @Args; return }
     "mcp" { Microsoft.PowerShell.Core\codex @Args; return }
     "mcp-server" { Microsoft.PowerShell.Core\codex @Args; return }
-    "app-server" { Microsoft.PowerShell.Core\codex @Args; return }
     "features" { Microsoft.PowerShell.Core\codex @Args; return }
   }
 
@@ -444,7 +444,7 @@ function codex {
       if ($Args.Count -gt 1) { codex-account smart-resume @($Args[1..($Args.Count - 1)]) } else { codex-account smart-resume }
       return
     }
-    if ($cmd -eq "" -or $cmd -eq "exec" -or $cmd -eq "review" -or $cmd -eq "login" -or $cmd -eq "logout" -or $cmd -eq "fork" -or $cmd -eq "cloud" -or $cmd.StartsWith("-")) {
+    if ($cmd -eq "" -or $cmd -eq "exec" -or $cmd -eq "review" -or $cmd -eq "login" -or $cmd -eq "logout" -or $cmd -eq "fork" -or $cmd -eq "cloud" -or $cmd -eq "app-server" -or $cmd.StartsWith("-")) {
       codex-account $selected @Args
       return
     }

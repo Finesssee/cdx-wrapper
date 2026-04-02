@@ -182,7 +182,7 @@ codex() {
   selected_account="$(codex-account active 2>/dev/null || true)"
 
   case "$cmd" in
-    help|-h|--help|-V|--version|completion|mcp|mcp-server|app-server|features)
+    help|-h|--help|-V|--version|completion|mcp|mcp-server|features)
       command codex "$@"
       return
       ;;
@@ -195,7 +195,7 @@ codex() {
         codex-account smart-resume "$@"
         return
         ;;
-      ""|exec|review|login|logout|fork|cloud)
+      ""|exec|review|login|logout|fork|cloud|app-server)
         codex-account "$selected_account" "$@"
         return
         ;;
