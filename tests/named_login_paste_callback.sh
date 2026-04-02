@@ -153,6 +153,7 @@ EOF
 chmod +x "$FAKE_BIN/codex"
 
 export FAKE_CODEX_LOGIN_PORT="$PORT"
+export CDX_PASTE_CALLBACK_PROMPT_DELAY_SECONDS="0"
 
 account="my-alt"
 home_dir="$ROOT/$account"
@@ -189,6 +190,16 @@ touched="$(tr -d '\n' < "$TOUCHED_ACCOUNT_FILE")"
 
 [[ "$touched" == "$account" ]] || {
   printf 'expected touched account %s, got %s\n' "$account" "$touched" >&2
+  exit 1
+}
+
+printf '%s\n' "$output" | grep -q "Updated login for: my-alt" || {
+  printf 'expected updated-login message, got output:\n%s\n' "$output" >&2
+  exit 1
+}
+
+printf '%s\n' "$output" | grep -q "Identity: named-user@example.com · plan pro" || {
+  printf 'expected identity summary, got output:\n%s\n' "$output" >&2
   exit 1
 }
 

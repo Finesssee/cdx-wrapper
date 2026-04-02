@@ -159,6 +159,7 @@ chmod +x "$FAKE_BIN/codex"
 export FAKE_CODEX_LOGIN_PORT="$PORT"
 export CDX_PASTE_CALLBACK_READ_TIMEOUT_SECONDS="0.1"
 export CDX_PASTE_CALLBACK_RETRY_SLEEP_SECONDS="0.05"
+export CDX_PASTE_CALLBACK_PROMPT_DELAY_SECONDS="0"
 
 start_ts="$(date +%s)"
 output="$(
@@ -182,6 +183,11 @@ auth_json="$ROOT/$account/.codex/auth.json"
 
 printf '%s\n' "$output" | grep -q "Saved account as: $account" || {
   printf 'expected saved-account message, got output:\n%s\n' "$output" >&2
+  exit 1
+}
+
+printf '%s\n' "$output" | grep -q "Identity: hang-after-auth@example.com · plan plus" || {
+  printf 'expected identity summary, got output:\n%s\n' "$output" >&2
   exit 1
 }
 

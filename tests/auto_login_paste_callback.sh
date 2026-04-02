@@ -153,6 +153,7 @@ EOF
 chmod +x "$FAKE_BIN/codex"
 
 export FAKE_CODEX_LOGIN_PORT="$PORT"
+export CDX_PASTE_CALLBACK_PROMPT_DELAY_SECONDS="0"
 
 output="$(
   printf 'http://localhost:%s/auth/callback?code=fake&state=ssh\n' "$PORT" \
@@ -193,6 +194,16 @@ find "$ROOT" -mindepth 1 -maxdepth 1 -type d -name '.pending.*' | grep -q . && {
 
 printf '%s\n' "$output" | grep -q "Saved account as: $account" || {
   printf 'expected saved-account message, got output:\n%s\n' "$output" >&2
+  exit 1
+}
+
+printf '%s\n' "$output" | grep -q "Waiting for Codex to finish login and write auth..." || {
+  printf 'expected wait-stage message, got output:\n%s\n' "$output" >&2
+  exit 1
+}
+
+printf '%s\n' "$output" | grep -q "Identity: ssh-user@example.com · plan plus" || {
+  printf 'expected identity summary, got output:\n%s\n' "$output" >&2
   exit 1
 }
 

@@ -123,6 +123,8 @@ enum Commands {
         #[arg(long)]
         browser: bool,
         #[arg(long)]
+        ssh: bool,
+        #[arg(long)]
         device: bool,
         account: Option<String>,
     },
@@ -360,12 +362,16 @@ fn run() -> Result<ExitCode> {
         Some(Commands::Sessions { account }) => run_sessions(&env, account.as_deref()),
         Some(Commands::Login {
             browser,
+            ssh,
             device,
             account,
         }) => {
             let mut args = vec![OsString::from("login")];
             if browser {
                 args.push(OsString::from("--browser"));
+            }
+            if ssh {
+                args.push(OsString::from("--ssh"));
             }
             if device {
                 args.push(OsString::from("--device"));
