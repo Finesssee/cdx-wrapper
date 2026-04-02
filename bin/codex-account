@@ -128,7 +128,9 @@ If no account name is given to `login`, the account is auto-labeled from
 the ChatGPT login identity, usually the email address.
 
 `login` uses browser auth by default. Pass `--device` if localhost
-callback handling is giving you trouble.
+callback handling is giving you trouble. Over SSH, you can also paste the
+final localhost callback URL back into the terminal and the wrapper will
+deliver it to the local login server for you.
 EOF
 }
 
@@ -1622,23 +1624,9 @@ auto_login() {
   local tmp_home
   tmp_home="$(mktemp -d "$ROOT/.pending.XXXXXX")"
 
-  local -a login_env_args=("HOME=$tmp_home")
-  local -a unset_env_args=()
-  local key
-  for key in "${SCRUBBED_PROVIDER_ENV_VARS[@]}"; do
-    unset_env_args+=("-u" "$key")
-  done
-
-  if [[ -n "$login_flag" ]]; then
-    if ! env "${unset_env_args[@]}" "${login_env_args[@]}" codex login "$login_flag"; then
-      rm -rf "$tmp_home"
-      exit 1
-    fi
-  else
-    if ! env "${unset_env_args[@]}" "${login_env_args[@]}" codex login; then
-      rm -rf "$tmp_home"
-      exit 1
-    fi
+  if ! run_login_in_temp_home "$tmp_home" "$login_flag"; then
+    rm -rf "$tmp_home"
+    exit 1
   fi
 
   local auth_json
@@ -1677,6 +1665,176 @@ auto_login() {
   else
     printf 'Saved account as: %s\n' "$final_label"
   fi
+}
+
+should_offer_pasted_callback() {
+  local login_flag="${1:-}"
+  [[ "$login_flag" != "--device-auth" ]]
+}
+
+normalize_pasted_callback_url() {
+  local raw_url="${1:-}"
+  python3 - "$raw_url" <<'PY'
+import sys
+from urllib.parse import urlsplit, urlunsplit
+
+raw_url = sys.argv[1].strip()
+if not raw_url:
+    raise SystemExit(1)
+
+parsed = urlsplit(raw_url)
+if parsed.scheme not in {"http", "https"}:
+    raise SystemExit(1)
+if parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+    raise SystemExit(1)
+if not parsed.path.startswith("/auth/callback"):
+    raise SystemExit(1)
+
+port = parsed.port
+if port is None:
+    port = 443 if parsed.scheme == "https" else 80
+
+netloc = parsed.hostname
+if ":" in netloc and not netloc.startswith("["):
+    netloc = f"[{netloc}]"
+if (parsed.scheme == "http" and port != 80) or (parsed.scheme == "https" and port != 443):
+    netloc = f"{netloc}:{port}"
+
+print(urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, "")))
+PY
+}
+
+submit_pasted_callback_url() {
+  local callback_url="$1"
+  local normalized
+  if ! normalized="$(normalize_pasted_callback_url "$callback_url")"; then
+    return 2
+  fi
+
+  python3 - "$normalized" <<'PY'
+import http.client
+import socket
+import sys
+from urllib.parse import urlsplit
+
+url = urlsplit(sys.argv[1])
+host = url.hostname
+port = url.port or (443 if url.scheme == "https" else 80)
+path = url.path or "/"
+if url.query:
+    path = f"{path}?{url.query}"
+
+connection_cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+
+try:
+    conn = connection_cls(host, port, timeout=1.0)
+    conn.request("GET", path, headers={"User-Agent": "cdx-wrapper"})
+    resp = conn.getresponse()
+    resp.read()
+except (ConnectionRefusedError, TimeoutError, socket.timeout, OSError):
+    raise SystemExit(1)
+
+if 200 <= resp.status < 400:
+    raise SystemExit(0)
+raise SystemExit(1)
+PY
+}
+
+wait_for_login_completion() {
+  local login_pid="$1"
+  local auth_json="$2"
+  local login_flag="${3:-}"
+  local prompt_shown=""
+  local pending_callback=""
+  local read_timeout="${CDX_PASTE_CALLBACK_READ_TIMEOUT_SECONDS:-1}"
+  local retry_sleep="${CDX_PASTE_CALLBACK_RETRY_SLEEP_SECONDS:-0.2}"
+
+  while kill -0 "$login_pid" 2>/dev/null; do
+    [[ -f "$auth_json" ]] && break
+
+    if should_offer_pasted_callback "$login_flag"; then
+      if [[ -z "$prompt_shown" ]]; then
+        printf 'Paste the final callback URL here to finish SSH login, or wait if this machine can receive localhost callbacks directly.\n' >&2
+        prompt_shown="yes"
+      fi
+
+      if [[ -z "$pending_callback" ]]; then
+        local callback_line=""
+        if IFS= read -r -t "$read_timeout" callback_line; then
+          callback_line="${callback_line%$'\r'}"
+          if [[ -n "$callback_line" ]]; then
+            pending_callback="$callback_line"
+          fi
+        else
+          sleep "$retry_sleep"
+        fi
+      fi
+
+      if [[ -n "$pending_callback" ]]; then
+        if submit_pasted_callback_url "$pending_callback"; then
+          printf 'Delivered callback to the local login server.\n' >&2
+          pending_callback=""
+        else
+          case $? in
+            2)
+              printf 'That was not a valid localhost callback URL. Paste the full http://localhost:.../auth/callback?... URL.\n' >&2
+              pending_callback=""
+              ;;
+            *)
+              sleep "$retry_sleep"
+              ;;
+          esac
+        fi
+      fi
+    else
+      sleep "$retry_sleep"
+    fi
+  done
+
+  wait "$login_pid"
+}
+
+run_login_in_temp_home() {
+  local tmp_home="$1"
+  local login_flag="${2:-}"
+  local -a login_env_args=("HOME=$tmp_home")
+  local -a unset_env_args=()
+  local key
+  for key in "${SCRUBBED_PROVIDER_ENV_VARS[@]}"; do
+    unset_env_args+=("-u" "$key")
+  done
+
+  if [[ -n "$login_flag" ]]; then
+    env "${unset_env_args[@]}" "${login_env_args[@]}" codex login "$login_flag" < /dev/null &
+  else
+    env "${unset_env_args[@]}" "${login_env_args[@]}" codex login < /dev/null &
+  fi
+  local login_pid=$!
+  wait_for_login_completion "$login_pid" "$(auth_file "$tmp_home")" "$login_flag"
+}
+
+login_existing_account() {
+  local account="$1"
+  local login_flag="${2:-}"
+  local resolved
+  resolved="$(resolve_account "$account")"
+  ensure_home "$resolved"
+  ensure_shared_config "$(account_home "$resolved")"
+  ensure_shared_runtime_home "$(account_home "$resolved")"
+  canonicalize_shared_rollout_paths >/dev/null 2>&1 || true
+  cleanup_stale_mcp_processes --quiet --trigger-source launch >/dev/null 2>&1 || true
+  set_active_account "$resolved"
+  set_touched_account "$resolved"
+
+  if [[ -n "$login_flag" ]]; then
+    run_with_account_env "$resolved" codex login "$login_flag" < /dev/null &
+  else
+    run_with_account_env "$resolved" codex login < /dev/null &
+  fi
+  local login_pid=$!
+  wait_for_login_completion "$login_pid" "$(auth_file "$(account_home "$resolved")")" "$login_flag"
+  update_auth_metadata "$(account_home "$resolved")" "fresh_login"
+  mark_account_used "$resolved"
 }
 
 post_run_queue_has_jobs() {
@@ -2827,13 +2985,7 @@ case "$cmd" in
     if [[ $# -eq 0 ]]; then
       auto_login "$login_flag"
     else
-      account="$(resolve_account "$1")"
-      if [[ -n "$login_flag" ]]; then
-        run_codex "$account" "" login "$login_flag"
-      else
-        run_codex "$account" "" login
-      fi
-      update_auth_metadata "$(account_home "$account")" "fresh_login"
+      login_existing_account "$1" "$login_flag"
     fi
     ;;
 

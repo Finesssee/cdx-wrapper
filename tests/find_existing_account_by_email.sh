@@ -6,7 +6,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # Load function definitions without triggering the CLI dispatch at the end.
 # shellcheck source=/dev/null
-source <(sed -n '1,2610p' "$REPO_ROOT/bin/codex-account")
+source <(awk '/^cmd="\$\{1:-\}"/ { exit } { print }' "$REPO_ROOT/bin/codex-account")
 
 ROOT="$(mktemp -d)"
 ACTIVE_ACCOUNT_FILE="$ROOT/.active_account"
