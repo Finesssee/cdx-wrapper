@@ -1389,9 +1389,9 @@ if path.exists():
 
 existing.update({
     "label": existing.get("label") or label,
-    "email": existing.get("email") or email,
-    "name": existing.get("name") or name,
-    "plan": existing.get("plan") or plan,
+    "email": email or existing.get("email") or "",
+    "name": name or existing.get("name") or "",
+    "plan": plan or existing.get("plan") or "",
     "owner_machine": existing.get("owner_machine") or "unknown",
     "last_login_machine": existing.get("last_login_machine") or "",
     "last_login_at": existing.get("last_login_at") or "",
@@ -1446,9 +1446,29 @@ def fp(value: str) -> str:
 meta = load(meta_path)
 auth = load(auth_json)
 tokens = auth.get("tokens") or {}
-email = meta.get("email") or ""
-name = meta.get("name") or ""
-plan = meta.get("plan") or ""
+def decode_auth(auth_payload: dict) -> dict:
+    import base64
+    token = str((auth_payload.get("tokens") or {}).get("id_token") or "")
+    parts = token.split(".")
+    if len(parts) < 2:
+        return {}
+    payload = parts[1]
+    payload += "=" * (-len(payload) % 4)
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+    except Exception:
+        return {}
+    auth_claims = claims.get("https://api.openai.com/auth", {})
+    return {
+        "email": str(claims.get("email") or ""),
+        "name": str(claims.get("name") or ""),
+        "plan": str(auth_claims.get("chatgpt_plan_type") or ""),
+    }
+
+decoded = decode_auth(auth)
+email = decoded.get("email") or str(meta.get("email") or "")
+name = decoded.get("name") or str(meta.get("name") or "")
+plan = decoded.get("plan") or str(meta.get("plan") or "")
 
 refresh_fp = fp(str(tokens.get("refresh_token") or ""))
 access_fp = fp(str(tokens.get("access_token") or ""))
@@ -1462,6 +1482,8 @@ meta.update({
     "email": email,
     "name": name,
     "plan": plan,
+    "last_known_plan_type": plan,
+    "last_plan_seen_at": now if plan else str(meta.get("last_plan_seen_at") or ""),
     "auth_lineage_id": lineage_id,
     "auth_refresh_fingerprint": refresh_fp,
     "auth_access_fingerprint": access_fp,
@@ -1482,6 +1504,27 @@ elif not meta.get("owner_machine"):
 
 meta_path.write_text(json.dumps(meta, indent=2) + "\n")
 PY
+}
+
+refresh_external_usage_tracking() {
+  local account="$1"
+  [[ -n "$account" ]] || return 0
+  local cliproxy_home="${CLIPROXY_HOME:-$BASE_HOME/cli-proxy-plus}"
+  local sync_script="$cliproxy_home/sync-cdx-codex-auths"
+  local codex_usage_script="$cliproxy_home/codex-usage.py"
+  local ai_usage_script="$cliproxy_home/ai-usage.py"
+
+  [[ -e "$cliproxy_home" ]] || return 0
+
+  if [[ -x "$sync_script" ]]; then
+    "$sync_script" --account "$account" >/dev/null 2>&1 || true
+  fi
+  if [[ -f "$codex_usage_script" ]]; then
+    python3 "$codex_usage_script" >/dev/null 2>&1 || true
+  fi
+  if [[ -f "$ai_usage_script" ]]; then
+    python3 "$ai_usage_script" >/dev/null 2>&1 || true
+  fi
 }
 
 mark_account_used() {
@@ -1701,6 +1744,7 @@ auto_login() {
     printf 'Saved account as: %s\n' "$final_label"
   fi
   print_login_identity_summary "$final_home"
+  refresh_external_usage_tracking "$final_label"
 }
 
 should_offer_pasted_callback() {
@@ -1951,6 +1995,7 @@ login_existing_account() {
   mark_account_used "$resolved"
   printf 'Updated login for: %s\n' "$(display_name "$resolved")"
   print_login_identity_summary "$(account_home "$resolved")"
+  refresh_external_usage_tracking "$resolved"
 }
 
 post_run_queue_has_jobs() {
