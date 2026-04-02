@@ -1,11 +1,15 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::IsTerminal;
+use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine as _;
 use cdx_wrapper::{
     ShellKind, codex_shell_init, default_base_home,
     runtime_health::{CleanupMode, RuntimeHealthReport},
@@ -14,6 +18,7 @@ use chrono::{DateTime, Local, Utc};
 use clap::{CommandFactory, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sysinfo::{Pid, ProcessesToUpdate, System};
 
 const SCRUBBED_PROVIDER_ENV_VARS: &[&str] = &[
     "OPENAI_API_KEY",
@@ -123,6 +128,8 @@ enum Commands {
         #[arg(long)]
         browser: bool,
         #[arg(long)]
+        ssh: bool,
+        #[arg(long)]
         device: bool,
         account: Option<String>,
     },
@@ -163,10 +170,17 @@ struct Env {
     global_codex_dir: PathBuf,
     global_config_file: PathBuf,
     global_agents_file: PathBuf,
+    global_models_cache_file: PathBuf,
+    global_version_file: PathBuf,
+    global_personality_migration_file: PathBuf,
     global_history_file: PathBuf,
     global_session_index_file: PathBuf,
     global_state_sqlite_file: PathBuf,
     global_sessions_dir: PathBuf,
+    global_skills_dir: PathBuf,
+    global_memories_dir: PathBuf,
+    global_rules_dir: PathBuf,
+    global_vendor_imports_dir: PathBuf,
     global_log_dir: PathBuf,
     global_shell_snapshots_dir: PathBuf,
     global_sqlite_dir: PathBuf,
@@ -175,6 +189,7 @@ struct Env {
     active_account_file: PathBuf,
     legacy_last_account_file: PathBuf,
     touched_account_file: PathBuf,
+    session_pins_file: PathBuf,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -215,6 +230,28 @@ struct McpReportPayload {
 struct McpSummary {
     #[serde(default)]
     accounts: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct AuthIdentity {
+    email: String,
+    name: String,
+    plan: String,
+    account_id: String,
+}
+
+#[derive(Clone, Debug)]
+struct LoginOptions<'a> {
+    login_flag: Option<&'a str>,
+    login_mode: &'a str,
+}
+
+#[derive(Clone, Debug)]
+struct SessionRow {
+    session_id: String,
+    title: String,
+    cwd: String,
+    modified_at: i64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -343,80 +380,38 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Some(Commands::Status { account }) => run_status(&env, &account),
-        Some(Commands::Pick { args }) => fallback_to_legacy(
-            &env,
-            std::iter::once(OsString::from("pick"))
-                .chain(args)
-                .collect(),
-        ),
-        Some(Commands::RepickResume { args }) => fallback_to_legacy(
-            &env,
-            std::iter::once(OsString::from("repick-resume"))
-                .chain(args)
-                .collect(),
-        ),
+        Some(Commands::Pick { args }) => {
+            let account = pick_account(&env)?;
+            run_codex_command(&env, &account, None, true, &args)
+        }
+        Some(Commands::RepickResume { args }) => run_repick_resume(&env, args),
         Some(Commands::SmartResume { args }) => run_smart_resume(&env, args),
         Some(Commands::Resume { account, args }) => run_resume(&env, &account, args),
         Some(Commands::Sessions { account }) => run_sessions(&env, account.as_deref()),
         Some(Commands::Login {
             browser,
+            ssh,
             device,
             account,
-        }) => {
-            let mut args = vec![OsString::from("login")];
-            if browser {
-                args.push(OsString::from("--browser"));
-            }
-            if device {
-                args.push(OsString::from("--device"));
-            }
-            if let Some(account) = account {
-                args.push(OsString::from(account));
-            }
-            fallback_to_legacy(&env, args)
+        }) => run_login(&env, account.as_deref(), browser, ssh, device),
+        Some(Commands::Shell { account }) => run_shell(&env, &account),
+        Some(Commands::Clone { account, new_label }) => {
+            clone_account(&env, &account, &new_label)?;
+            Ok(ExitCode::SUCCESS)
         }
-        Some(Commands::Shell { account }) => {
-            fallback_to_legacy(&env, vec![OsString::from("shell"), OsString::from(account)])
-        }
-        Some(Commands::Clone { account, new_label }) => fallback_to_legacy(
-            &env,
-            vec![
-                OsString::from("clone"),
-                OsString::from(account),
-                OsString::from(new_label),
-            ],
-        ),
         Some(Commands::Export { scope, archive }) => {
-            let mut args = vec![OsString::from("export"), OsString::from(scope)];
-            if let Some(archive) = archive {
-                args.push(OsString::from(archive));
-            }
-            fallback_to_legacy(&env, args)
+            export_accounts(&env, &scope, archive.as_deref())?;
+            Ok(ExitCode::SUCCESS)
         }
         Some(Commands::Import { force, archive }) => {
-            let mut args = vec![OsString::from("import")];
-            if force {
-                args.push(OsString::from("--force"));
-            }
-            args.push(OsString::from(archive));
-            fallback_to_legacy(&env, args)
+            import_accounts(&env, &archive, force)?;
+            Ok(ExitCode::SUCCESS)
         }
         Some(Commands::Remove { force, account }) => {
-            let mut args = vec![OsString::from("remove")];
-            if force {
-                args.push(OsString::from("--force"));
-            }
-            args.push(OsString::from(account));
-            fallback_to_legacy(&env, args)
+            remove_account(&env, &account, force)?;
+            Ok(ExitCode::SUCCESS)
         }
-        Some(Commands::Logout { force, account }) => {
-            let mut args = vec![OsString::from("logout")];
-            if force {
-                args.push(OsString::from("--force"));
-            }
-            args.push(OsString::from(account));
-            fallback_to_legacy(&env, args)
-        }
+        Some(Commands::Logout { force, account }) => run_logout(&env, &account, force),
         Some(Commands::External(args)) => {
             if let Some(first) = args.first() {
                 let first = first.to_string_lossy().to_string();
@@ -424,7 +419,7 @@ fn run() -> Result<ExitCode> {
                     return run_codex_command(&env, &first, None, true, &args[1..]);
                 }
             }
-            fallback_to_legacy(&env, args)
+            bail!("unknown command or account")
         }
         None => {
             let mut cmd = Cli::command();
@@ -448,10 +443,17 @@ impl Env {
             global_codex_dir: global_codex_dir.clone(),
             global_config_file: global_codex_dir.join("config.toml"),
             global_agents_file: global_codex_dir.join("AGENTS.md"),
+            global_models_cache_file: global_codex_dir.join("models_cache.json"),
+            global_version_file: global_codex_dir.join("version.json"),
+            global_personality_migration_file: global_codex_dir.join(".personality_migration"),
             global_history_file: global_codex_dir.join("history.jsonl"),
             global_session_index_file: global_codex_dir.join("session_index.jsonl"),
             global_state_sqlite_file: global_codex_dir.join("state_5.sqlite"),
             global_sessions_dir: global_codex_dir.join("sessions"),
+            global_skills_dir: global_codex_dir.join("skills"),
+            global_memories_dir: global_codex_dir.join("memories"),
+            global_rules_dir: global_codex_dir.join("rules"),
+            global_vendor_imports_dir: global_codex_dir.join("vendor_imports"),
             global_log_dir: global_codex_dir.join("log"),
             global_shell_snapshots_dir: global_codex_dir.join("shell_snapshots"),
             global_sqlite_dir: global_codex_dir.join("sqlite"),
@@ -460,6 +462,7 @@ impl Env {
             active_account_file: root.join(".active_account"),
             legacy_last_account_file: root.join(".last_account"),
             touched_account_file: root.join(".touched_account"),
+            session_pins_file: root.join(".session-account-pins.json"),
         })
     }
 
@@ -737,6 +740,578 @@ fn display_name(env: &Env, account: &str) -> Result<String> {
     })
 }
 
+fn auth_file_contents(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok()
+}
+
+fn auth_identity(path: &Path) -> AuthIdentity {
+    let Ok(contents) = fs::read_to_string(path) else {
+        return AuthIdentity::default();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&contents) else {
+        return AuthIdentity::default();
+    };
+    let token = value
+        .get("tokens")
+        .and_then(Value::as_object)
+        .and_then(|tokens| tokens.get("id_token"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let claims = token
+        .split('.')
+        .nth(1)
+        .and_then(|payload| {
+            let mut payload = payload.to_string();
+            while payload.len() % 4 != 0 {
+                payload.push('=');
+            }
+            base64::engine::general_purpose::URL_SAFE
+                .decode(payload)
+                .ok()
+        })
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .unwrap_or(Value::Null);
+    let auth_claims = claims
+        .get("https://api.openai.com/auth")
+        .and_then(Value::as_object);
+    AuthIdentity {
+        email: claims
+            .get("email")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        name: claims
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        plan: auth_claims
+            .and_then(|claims| claims.get("chatgpt_plan_type"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        account_id: value
+            .get("tokens")
+            .and_then(Value::as_object)
+            .and_then(|tokens| tokens.get("account_id"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    }
+}
+
+fn slugify(value: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in value.chars().flat_map(|ch| ch.to_lowercase()) {
+        let piece = match ch {
+            'a'..='z' | '0'..='9' => {
+                last_dash = false;
+                out.push(ch);
+                continue;
+            }
+            '@' => "-at-",
+            '.' => "-dot-",
+            '+' => "-plus-",
+            '_' | '-' | ' ' => "-",
+            _ => "",
+        };
+        if piece.is_empty() {
+            continue;
+        }
+        for pch in piece.chars() {
+            if pch == '-' {
+                if last_dash || out.is_empty() {
+                    continue;
+                }
+                last_dash = true;
+            } else {
+                last_dash = false;
+            }
+            out.push(pch);
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+fn unique_label(env: &Env, label: &str) -> Result<String> {
+    let slug = slugify(label);
+    if slug.is_empty() {
+        bail!("could not derive account label");
+    }
+    if resolve_account(env, &slug).is_err() {
+        return Ok(slug);
+    }
+    for idx in 2..1000 {
+        let candidate = format!("{slug}-{idx}");
+        if resolve_account(env, &candidate).is_err() {
+            return Ok(candidate);
+        }
+    }
+    bail!("could not find unique account label");
+}
+
+fn ensure_home(env: &Env, account: &str) -> Result<()> {
+    fs::create_dir_all(env.account_home(account))?;
+    Ok(())
+}
+
+fn find_existing_account_by_email(env: &Env, email: &str) -> Result<Option<String>> {
+    if email.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut matches = Vec::new();
+    for account in list_accounts(env)? {
+        let meta = read_metadata(&env.metadata_file(&account));
+        if meta.email != email {
+            continue;
+        }
+        let friendly_label_penalty = if !meta.label.is_empty() && meta.label != account {
+            0
+        } else {
+            1
+        };
+        matches.push((friendly_label_penalty, account.clone()));
+    }
+    matches.sort();
+    Ok(matches.into_iter().next().map(|(_, account)| account))
+}
+
+fn write_metadata_from_auth(env: &Env, account: &str) -> Result<()> {
+    let path = env.metadata_file(account);
+    let auth = auth_identity(&env.auth_file(account));
+    update_metadata_map(&path, |object| {
+        object
+            .entry("label".to_string())
+            .or_insert(Value::String(account.to_string()));
+        if !auth.email.is_empty() {
+            object.insert("email".to_string(), Value::String(auth.email.clone()));
+        }
+        if !auth.name.is_empty() {
+            object.insert("name".to_string(), Value::String(auth.name.clone()));
+        }
+        if !auth.plan.is_empty() {
+            object.insert("plan".to_string(), Value::String(auth.plan.clone()));
+            object.insert(
+                "last_known_plan_type".to_string(),
+                Value::String(auth.plan.clone()),
+            );
+            object.insert(
+                "last_plan_seen_at".to_string(),
+                Value::String(Utc::now().to_rfc3339()),
+            );
+        }
+        object
+            .entry("owner_machine".to_string())
+            .or_insert(Value::String("unknown".to_string()));
+        object
+            .entry("last_login_machine".to_string())
+            .or_insert(Value::String(String::new()));
+        object
+            .entry("last_login_at".to_string())
+            .or_insert(Value::String(String::new()));
+        object
+            .entry("last_bootstrap_machine".to_string())
+            .or_insert(Value::String(String::new()));
+        object
+            .entry("last_bootstrap_at".to_string())
+            .or_insert(Value::String(String::new()));
+        object
+            .entry("last_used_machine".to_string())
+            .or_insert(Value::String(String::new()));
+        object
+            .entry("last_used_at".to_string())
+            .or_insert(Value::String(String::new()));
+        object
+            .entry("auth_source".to_string())
+            .or_insert(Value::String("unknown".to_string()));
+        object.insert(
+            "metadata_machine".to_string(),
+            Value::String(current_machine()),
+        );
+    })
+}
+
+fn fingerprint(value: &str) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn update_auth_metadata(env: &Env, account: &str, source: &str) -> Result<()> {
+    let path = env.metadata_file(account);
+    let auth_path = env.auth_file(account);
+    let auth = auth_identity(&auth_path);
+    let raw_auth =
+        serde_json::from_str::<Value>(&fs::read_to_string(&auth_path).unwrap_or_default())
+            .unwrap_or(Value::Null);
+    let machine = current_machine();
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let tokens = raw_auth
+        .get("tokens")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let refresh = tokens
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let access = tokens
+        .get("access_token")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let lineage_seed = if !refresh.is_empty() {
+        refresh
+    } else if !auth.account_id.is_empty() {
+        auth.account_id.as_str()
+    } else if !auth.email.is_empty() {
+        auth.email.as_str()
+    } else {
+        account
+    };
+    update_metadata_map(&path, |object| {
+        if !auth.email.is_empty() {
+            object.insert("email".to_string(), Value::String(auth.email.clone()));
+        }
+        if !auth.name.is_empty() {
+            object.insert("name".to_string(), Value::String(auth.name.clone()));
+        }
+        if !auth.plan.is_empty() {
+            object.insert("plan".to_string(), Value::String(auth.plan.clone()));
+            object.insert(
+                "last_known_plan_type".to_string(),
+                Value::String(auth.plan.clone()),
+            );
+            object.insert("last_plan_seen_at".to_string(), Value::String(now.clone()));
+        }
+        object.insert(
+            "auth_lineage_id".to_string(),
+            Value::String(fingerprint(lineage_seed)),
+        );
+        object.insert(
+            "auth_refresh_fingerprint".to_string(),
+            Value::String(fingerprint(refresh)),
+        );
+        object.insert(
+            "auth_access_fingerprint".to_string(),
+            Value::String(fingerprint(access)),
+        );
+        object.insert("auth_source".to_string(), Value::String(source.to_string()));
+        object.insert(
+            "metadata_machine".to_string(),
+            Value::String(machine.clone()),
+        );
+        match source {
+            "fresh_login" => {
+                object.insert("owner_machine".to_string(), Value::String(machine.clone()));
+                object.insert(
+                    "last_login_machine".to_string(),
+                    Value::String(machine.clone()),
+                );
+                object.insert("last_login_at".to_string(), Value::String(now.clone()));
+            }
+            "bootstrap_import" => {
+                if object
+                    .get("owner_machine")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .is_empty()
+                {
+                    object.insert(
+                        "owner_machine".to_string(),
+                        Value::String("unknown".to_string()),
+                    );
+                }
+                object.insert(
+                    "last_bootstrap_machine".to_string(),
+                    Value::String(machine.clone()),
+                );
+                object.insert("last_bootstrap_at".to_string(), Value::String(now.clone()));
+            }
+            _ => {
+                if object
+                    .get("owner_machine")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .is_empty()
+                {
+                    object.insert(
+                        "owner_machine".to_string(),
+                        Value::String("unknown".to_string()),
+                    );
+                }
+            }
+        }
+    })
+}
+
+fn ensure_shared_dir_link(target: &Path, shared: &Path, backup_suffix: &str) -> Result<()> {
+    fs::create_dir_all(shared)?;
+    if target.is_symlink() {
+        if read_link_target(target).as_deref() == Some(shared) {
+            return Ok(());
+        }
+        fs::remove_file(target)?;
+    }
+    if target.exists() {
+        let backup = target.with_file_name(format!(
+            "{}.{}.bak",
+            target
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("dir"),
+            backup_suffix
+        ));
+        if !backup.exists() {
+            fs::rename(target, &backup)?;
+        } else {
+            remove_path_if_exists(target)?;
+        }
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    symlink_path(shared, target)
+}
+
+fn ensure_shared_file_link(target: &Path, shared: &Path, backup_suffix: &str) -> Result<()> {
+    if target.is_symlink() {
+        if read_link_target(target).as_deref() == Some(shared) {
+            return Ok(());
+        }
+        fs::remove_file(target)?;
+    }
+    if target.exists() {
+        let backup = target.with_file_name(format!(
+            "{}.{}.bak",
+            target
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("file"),
+            backup_suffix
+        ));
+        if !backup.exists() {
+            fs::rename(target, &backup)?;
+        } else {
+            remove_path_if_exists(target)?;
+        }
+    }
+    if let Some(parent) = shared.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if !shared.exists() {
+        fs::write(shared, "")?;
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    symlink_path(shared, target)
+}
+
+fn ensure_optional_shared_dir_link(
+    target: &Path,
+    shared: &Path,
+    backup_suffix: &str,
+) -> Result<()> {
+    if !shared.exists() {
+        return Ok(());
+    }
+    ensure_shared_dir_link(target, shared, backup_suffix)
+}
+
+fn ensure_optional_shared_file_link(
+    target: &Path,
+    shared: &Path,
+    backup_suffix: &str,
+) -> Result<()> {
+    if !shared.exists() {
+        return Ok(());
+    }
+    ensure_shared_file_link(target, shared, backup_suffix)
+}
+
+fn ensure_shared_config(env: &Env, account: &str) -> Result<()> {
+    let account_codex_dir = env.codex_dir(account);
+    fs::create_dir_all(&account_codex_dir)?;
+    fs::create_dir_all(&env.global_codex_dir)?;
+    ensure_shared_file_link(
+        &account_codex_dir.join("config.toml"),
+        &env.global_config_file,
+        "account-local",
+    )?;
+    ensure_shared_file_link(
+        &account_codex_dir.join("AGENTS.md"),
+        &env.global_agents_file,
+        "account-local",
+    )?;
+    ensure_shared_file_link(
+        &account_codex_dir.join("models_cache.json"),
+        &env.global_models_cache_file,
+        "account-local",
+    )?;
+    ensure_shared_file_link(
+        &account_codex_dir.join("version.json"),
+        &env.global_version_file,
+        "account-local",
+    )?;
+    ensure_shared_file_link(
+        &account_codex_dir.join(".personality_migration"),
+        &env.global_personality_migration_file,
+        "account-local",
+    )?;
+    ensure_shared_file_link(
+        &account_codex_dir.join("history.jsonl"),
+        &env.global_history_file,
+        "account-local",
+    )?;
+    ensure_shared_file_link(
+        &account_codex_dir.join("session_index.jsonl"),
+        &env.global_session_index_file,
+        "account-local",
+    )?;
+    ensure_shared_file_link(
+        &account_codex_dir.join("state_5.sqlite"),
+        &env.global_state_sqlite_file,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("skills"),
+        &env.global_skills_dir,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("memories"),
+        &env.global_memories_dir,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("rules"),
+        &env.global_rules_dir,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("vendor_imports"),
+        &env.global_vendor_imports_dir,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("cache"),
+        &env.global_cache_dir,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("log"),
+        &env.global_log_dir,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("sessions"),
+        &env.global_sessions_dir,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("shell_snapshots"),
+        &env.global_shell_snapshots_dir,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("sqlite"),
+        &env.global_sqlite_dir,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("tmp"),
+        &env.global_tmp_dir,
+        "account-local",
+    )?;
+    Ok(())
+}
+
+fn ensure_shared_runtime_home(env: &Env, account: &str) -> Result<()> {
+    let home_dir = env.account_home(account);
+    fs::create_dir_all(home_dir.join(".local"))?;
+    fs::create_dir_all(env.base_home.join(".cache"))?;
+    fs::create_dir_all(env.base_home.join(".local/share"))?;
+    fs::create_dir_all(env.base_home.join(".local/state"))?;
+    ensure_optional_shared_dir_link(
+        &home_dir.join(".config"),
+        &env.base_home.join(".config"),
+        "account-local",
+    )?;
+    ensure_optional_shared_dir_link(
+        &home_dir.join(".ssh"),
+        &env.base_home.join(".ssh"),
+        "account-local",
+    )?;
+    ensure_optional_shared_file_link(
+        &home_dir.join(".npmrc"),
+        &env.base_home.join(".npmrc"),
+        "account-local",
+    )?;
+    ensure_optional_shared_dir_link(
+        &home_dir.join(".acpx"),
+        &env.base_home.join(".acpx"),
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &home_dir.join(".cache"),
+        &env.base_home.join(".cache"),
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &home_dir.join(".local/share"),
+        &env.base_home.join(".local/share"),
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &home_dir.join(".local/state"),
+        &env.base_home.join(".local/state"),
+        "account-local",
+    )?;
+    ensure_optional_shared_dir_link(
+        &home_dir.join(".npm"),
+        &env.base_home.join(".npm"),
+        "account-local",
+    )?;
+    ensure_optional_shared_dir_link(
+        &home_dir.join("go"),
+        &env.base_home.join("go"),
+        "account-local",
+    )?;
+    Ok(())
+}
+
+fn refresh_external_usage_tracking(env: &Env, account: &str) {
+    if account.is_empty() {
+        return;
+    }
+    let cliproxy_home = env::var("CLIPROXY_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| env.base_home.join("cli-proxy-plus"));
+    if !cliproxy_home.exists() {
+        return;
+    }
+    let sync_script = cliproxy_home.join("sync-cdx-codex-auths");
+    let codex_usage = cliproxy_home.join("codex-usage.py");
+    let ai_usage = cliproxy_home.join("ai-usage.py");
+    if sync_script.exists() {
+        let _ = Command::new(&sync_script)
+            .arg("--account")
+            .arg(account)
+            .status();
+    }
+    if codex_usage.exists() {
+        let _ = Command::new("python3").arg(&codex_usage).status();
+    }
+    if ai_usage.exists() {
+        let _ = Command::new("python3").arg(&ai_usage).status();
+    }
+}
+
 fn session_summary(env: &Env) -> Result<(usize, String)> {
     if !env.global_sessions_dir.exists() {
         return Ok((0, String::new()));
@@ -745,10 +1320,10 @@ fn session_summary(env: &Env) -> Result<(usize, String)> {
     let mut latest: Option<std::time::SystemTime> = None;
     visit_jsonl_files(&env.global_sessions_dir, &mut |path| {
         count += 1;
-        if let Ok(meta) = path.metadata() {
-            if let Ok(mtime) = meta.modified() {
-                latest = latest.map(|current| current.max(mtime)).or(Some(mtime));
-            }
+        if let Ok(meta) = path.metadata()
+            && let Ok(mtime) = meta.modified()
+        {
+            latest = latest.map(|current| current.max(mtime)).or(Some(mtime));
         }
         Ok(())
     })?;
@@ -947,7 +1522,7 @@ fn run_capture_json(command: &mut Command, context: &str) -> Result<Value> {
     if !output.status.success() {
         bail!(
             "{context}: {}",
-            String::from_utf8_lossy(&output.stderr).trim().to_string()
+            String::from_utf8_lossy(&output.stderr).trim()
         );
     }
     serde_json::from_slice(&output.stdout)
@@ -1035,13 +1610,13 @@ fn run_doctor_text(env: &Env) -> Result<()> {
             println!("WARN  active-account: {active} (not a saved account anymore)");
         }
     }
-    if let Some(touched) = payload.get("touched_account").and_then(Value::as_str) {
-        if !touched.is_empty() {
-            if list_accounts(env)?.iter().any(|account| account == touched) {
-                println!("OK    touched-account: {touched}");
-            } else {
-                println!("WARN  touched-account: {touched} (not a saved account anymore)");
-            }
+    if let Some(touched) = payload.get("touched_account").and_then(Value::as_str)
+        && !touched.is_empty()
+    {
+        if list_accounts(env)?.iter().any(|account| account == touched) {
+            println!("OK    touched-account: {touched}");
+        } else {
+            println!("WARN  touched-account: {touched} (not a saved account anymore)");
         }
     }
 
@@ -1195,15 +1770,15 @@ fn run_doctor_text(env: &Env) -> Result<()> {
     } else {
         println!("INFO  mcp-janitor: unsupported on this platform");
     }
-    if let Some(log_path) = janitor.get("log_path").and_then(Value::as_str) {
-        if !log_path.is_empty() {
-            println!("INFO  mcp-janitor-log: {log_path}");
-        }
+    if let Some(log_path) = janitor.get("log_path").and_then(Value::as_str)
+        && !log_path.is_empty()
+    {
+        println!("INFO  mcp-janitor-log: {log_path}");
     }
-    if let Some(last_periodic) = mcp.get("last_periodic_run").and_then(Value::as_str) {
-        if !last_periodic.is_empty() {
-            println!("INFO  mcp-last-periodic-run: {last_periodic}");
-        }
+    if let Some(last_periodic) = mcp.get("last_periodic_run").and_then(Value::as_str)
+        && !last_periodic.is_empty()
+    {
+        println!("INFO  mcp-last-periodic-run: {last_periodic}");
     }
     if let Some(unmanaged_servers) = mcp.get("unmanaged_servers").and_then(Value::as_array) {
         for server in unmanaged_servers {
@@ -1493,18 +2068,19 @@ fn run_quota(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
             }
             _ => {
                 if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-                    return fallback_to_legacy(
-                        env,
-                        std::iter::once(OsString::from("quota"))
-                            .chain(passthrough)
-                            .collect(),
-                    );
+                    let selected = pick_account(env)?;
+                    let meta = read_metadata(&env.metadata_file(&selected));
+                    if meta.email.is_empty() {
+                        bail!("saved account has no email metadata: {selected}");
+                    }
+                    email_filters.push(meta.email);
+                } else {
+                    let status = Command::new(&quota_bin)
+                        .arg("--active-only")
+                        .args(&passthrough)
+                        .status()?;
+                    return Ok(exit_code(status.code()));
                 }
-                let status = Command::new(&quota_bin)
-                    .arg("--active-only")
-                    .args(&passthrough)
-                    .status()?;
-                return Ok(exit_code(status.code()));
             }
         }
     }
@@ -1653,6 +2229,9 @@ fn run_codex_command(
     args: &[OsString],
 ) -> Result<ExitCode> {
     let resolved = resolve_account(env, account)?;
+    ensure_home(env, &resolved)?;
+    ensure_shared_config(env, &resolved)?;
+    ensure_shared_runtime_home(env, &resolved)?;
     if remember_active {
         set_marker(&env.active_account_file, &resolved)?;
     }
@@ -1844,35 +2423,949 @@ fn run_resume(env: &Env, account: &str, args: Vec<OsString>) -> Result<ExitCode>
 fn run_smart_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
     if let Some(first) = args.first() {
         let target = first.to_string_lossy().to_string();
-        if !target.starts_with('-') {
-            if let Some((session_id, account)) = resolve_pinned_resume(env, &target)? {
-                let mut rest = vec![OsString::from(session_id)];
-                rest.extend_from_slice(&args[1..]);
-                return run_resume(env, &account, rest);
+        if !target.starts_with('-')
+            && let Some((session_id, account)) = resolve_pinned_resume(env, &target)?
+        {
+            let mut rest = vec![OsString::from(session_id)];
+            rest.extend_from_slice(&args[1..]);
+            return run_resume(env, &account, rest);
+        }
+    }
+    if let Some(active) = active_account(env)
+        && account_cached_quota_state(env, &active)?.as_deref() == Some("OK")
+    {
+        return run_resume(env, &active, args);
+    }
+    run_repick_resume(env, args)
+}
+
+fn run_repick_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
+    let account = pick_account(env)?;
+    set_marker(&env.active_account_file, &account)?;
+    set_marker(&env.touched_account_file, &account)?;
+    run_resume(env, &account, args)
+}
+
+type PickerRow = (String, String, String, String, String, String, String);
+
+fn load_picker_rows(env: &Env) -> Result<Vec<PickerRow>> {
+    let cache = env::var("CODEX_USAGE_CACHE_FILE")
+        .ok()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or(Value::Null);
+    let cache_rows = cache
+        .get("accounts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut rows = Vec::new();
+    for account in list_accounts(env)? {
+        let meta = read_metadata(&env.metadata_file(&account));
+        let email = meta.email.clone();
+        let mut state = "-".to_string();
+        let mut five = "-".to_string();
+        let mut seven = "-".to_string();
+        if !email.is_empty()
+            && let Some(row) = cache_rows.iter().find(|row| {
+                row.get("email")
+                    .and_then(Value::as_str)
+                    .map(|value| value.eq_ignore_ascii_case(&email))
+                    .unwrap_or(false)
+            })
+        {
+            let quota = row.get("quota").cloned().unwrap_or(Value::Null);
+            let alerts = row
+                .get("alerts")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(percent) = quota
+                .get("primary_window")
+                .and_then(|window| window.get("remaining_percent"))
+            {
+                five = format!("{}%", percent);
+            }
+            if let Some(percent) = quota
+                .get("secondary_window")
+                .and_then(|window| window.get("remaining_percent"))
+            {
+                seven = format!("{}%", percent);
+            }
+            state = if quota.get("error").is_some_and(|value| !value.is_null()) {
+                "ERR".to_string()
+            } else if alerts
+                .iter()
+                .any(|item| item.as_str() == Some("weekly-exhausted"))
+                || quota
+                    .get("allowed")
+                    .and_then(Value::as_bool)
+                    .is_some_and(|value| !value)
+                || quota
+                    .get("limit_reached")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            {
+                "STOP".to_string()
+            } else if !alerts.is_empty() {
+                "WARN".to_string()
+            } else {
+                "OK".to_string()
+            };
+        }
+        rows.push((
+            account.clone(),
+            if meta.label.is_empty() {
+                account
+            } else {
+                meta.label
+            },
+            email,
+            meta.note,
+            state,
+            five,
+            seven,
+        ));
+    }
+    Ok(rows)
+}
+
+fn pick_account(env: &Env) -> Result<String> {
+    let rows = load_picker_rows(env)?;
+    if rows.is_empty() {
+        bail!("no saved accounts yet");
+    }
+    eprintln!("Choose a Codex account\n");
+    eprintln!(
+        "  {:<3} {:<16} {:<6} {:<5} {:<5} {:<34} note",
+        "#", "label", "state", "5h", "7d", "email"
+    );
+    eprintln!(
+        "  {:<3} {:<16} {:<6} {:<5} {:<5} {:<34} --------------------",
+        "---", "----------------", "------", "-----", "-----", "----------------------------------"
+    );
+    for (idx, row) in rows.iter().enumerate() {
+        eprintln!(
+            "  {:<3} {:<16} {:<6} {:<5} {:<5} {:<34} {}",
+            format!("{})", idx + 1),
+            row.1,
+            row.4,
+            row.5,
+            row.6,
+            if row.2.is_empty() { "-" } else { &row.2 },
+            if row.3.is_empty() { "-" } else { &row.3 }
+        );
+    }
+    eprint!("\nEnter number: ");
+    io::stderr().flush()?;
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+    let choice = input
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|choice| (1..=rows.len()).contains(choice))
+        .ok_or_else(|| anyhow!("choice out of range"))?;
+    let selected = &rows[choice - 1];
+    if selected.4 == "STOP"
+        && !confirm_action(&format!(
+            "That account is STOP (5h {} / 7d {}). Use it anyway?",
+            selected.5, selected.6
+        ))?
+    {
+        bail!("selection cancelled");
+    }
+    Ok(selected.0.clone())
+}
+
+fn confirm_action(prompt: &str) -> Result<bool> {
+    if !io::stdin().is_terminal() {
+        return Ok(false);
+    }
+    eprint!("{prompt} [y/N]: ");
+    io::stderr().flush()?;
+    let mut reply = String::new();
+    io::stdin().read_line(&mut reply)?;
+    let reply = reply.trim().to_ascii_lowercase();
+    Ok(reply == "y" || reply == "yes")
+}
+
+fn clear_marker_if_matches(path: &Path, expected: &str) -> Result<()> {
+    if read_marker(path).as_deref() == Some(expected) {
+        fs::remove_file(path).ok();
+    }
+    Ok(())
+}
+
+fn preferred_interactive_shell() -> Result<String> {
+    if which::which("zsh").is_ok() {
+        return Ok("zsh".to_string());
+    }
+    if which::which("bash").is_ok() {
+        return Ok("bash".to_string());
+    }
+    bail!("could not find zsh or bash");
+}
+
+fn ensure_account_shell_zdotdir(env: &Env, account: &str) -> Result<PathBuf> {
+    let home_dir = env.account_home(account);
+    let zdotdir = home_dir.join(".cdx-zdotdir");
+    let zsh_sessions = home_dir.join(".zsh_sessions");
+    fs::create_dir_all(&zdotdir)?;
+    fs::create_dir_all(&zsh_sessions)?;
+    symlink_path(&zsh_sessions, &zdotdir.join(".zsh_sessions"))?;
+    fs::write(
+        zdotdir.join(".zshenv"),
+        format!(
+            "[[ -f \"{}\" ]] && source \"{}\"\nexport HISTFILE=\"{}\"\n",
+            env.base_home.join(".zshenv").display(),
+            env.base_home.join(".zshenv").display(),
+            home_dir.join(".zsh_history").display()
+        ),
+    )?;
+    fs::write(
+        zdotdir.join(".zprofile"),
+        format!(
+            "[[ -f \"{}\" ]] && source \"{}\"\n",
+            env.base_home.join(".zprofile").display(),
+            env.base_home.join(".zprofile").display()
+        ),
+    )?;
+    fs::write(
+        zdotdir.join(".zshrc"),
+        format!(
+            "[[ -f \"{}\" ]] && source \"{}\"\nexport HISTFILE=\"{}\"\n",
+            env.base_home.join(".zshrc").display(),
+            env.base_home.join(".zshrc").display(),
+            home_dir.join(".zsh_history").display()
+        ),
+    )?;
+    fs::write(
+        zdotdir.join(".zlogin"),
+        format!(
+            "[[ -f \"{}\" ]] && source \"{}\"\n",
+            env.base_home.join(".zlogin").display(),
+            env.base_home.join(".zlogin").display()
+        ),
+    )?;
+    Ok(zdotdir)
+}
+
+fn ensure_account_shell_bashrc(env: &Env, account: &str) -> Result<PathBuf> {
+    let home_dir = env.account_home(account);
+    let rcfile = home_dir.join(".cdx-bashrc");
+    fs::write(
+        &rcfile,
+        format!(
+            "[[ -f \"{}\" ]] && source \"{}\"\nexport HISTFILE=\"{}\"\n",
+            env.base_home.join(".bashrc").display(),
+            env.base_home.join(".bashrc").display(),
+            home_dir.join(".bash_history").display()
+        ),
+    )?;
+    Ok(rcfile)
+}
+
+fn run_shell(env: &Env, account: &str) -> Result<ExitCode> {
+    let resolved = resolve_account(env, account)?;
+    ensure_home(env, &resolved)?;
+    ensure_shared_config(env, &resolved)?;
+    ensure_shared_runtime_home(env, &resolved)?;
+    set_marker(&env.active_account_file, &resolved)?;
+    set_marker(&env.touched_account_file, &resolved)?;
+    let shell = preferred_interactive_shell()?;
+    if shell == "zsh" {
+        let zdotdir = ensure_account_shell_zdotdir(env, &resolved)?;
+        let mut command = Command::new(which::which("zsh")?);
+        command.arg("-i");
+        command.env("HOME", env.account_home(&resolved));
+        command.env("REAL_HOME", &env.base_home);
+        command.env("ZDOTDIR", zdotdir);
+        command.env("XDG_CONFIG_HOME", env.base_home.join(".config"));
+        command.env("GH_CONFIG_DIR", env.base_home.join(".config/gh"));
+        command.env("HISTFILE", env.account_home(&resolved).join(".zsh_history"));
+        if let Ok(sock) = env::var("SSH_AUTH_SOCK") {
+            command.env("SSH_AUTH_SOCK", sock);
+        }
+        let status = command.status()?;
+        return Ok(exit_code(status.code()));
+    }
+    let rcfile = ensure_account_shell_bashrc(env, &resolved)?;
+    let mut command = Command::new(which::which("bash")?);
+    command.arg("--rcfile").arg(rcfile).arg("-i");
+    command.env("HOME", env.account_home(&resolved));
+    command.env("REAL_HOME", &env.base_home);
+    command.env("XDG_CONFIG_HOME", env.base_home.join(".config"));
+    command.env("GH_CONFIG_DIR", env.base_home.join(".config/gh"));
+    command.env(
+        "HISTFILE",
+        env.account_home(&resolved).join(".bash_history"),
+    );
+    if let Ok(sock) = env::var("SSH_AUTH_SOCK") {
+        command.env("SSH_AUTH_SOCK", sock);
+    }
+    let status = command.status()?;
+    Ok(exit_code(status.code()))
+}
+
+fn print_login_identity_summary(env: &Env, account: &str) -> Result<()> {
+    let auth = auth_identity(&env.auth_file(account));
+    if !auth.email.is_empty() && !auth.plan.is_empty() {
+        println!("Identity: {} · plan {}", auth.email, auth.plan);
+    } else if !auth.email.is_empty() {
+        println!("Identity: {}", auth.email);
+    } else if !auth.plan.is_empty() {
+        println!("Plan: {}", auth.plan);
+    }
+    Ok(())
+}
+
+fn callback_prompt_for_mode(login_mode: &str) -> &'static str {
+    match login_mode {
+        "ssh" => {
+            "SSH mode: finish browser auth on your local machine, then paste the full http://localhost:.../auth/callback?... URL here."
+        }
+        _ => {
+            "If you are on SSH, paste the final http://localhost:.../auth/callback?... URL here to finish login, or wait if this machine can receive localhost callbacks directly."
+        }
+    }
+}
+
+fn normalize_pasted_callback_url(raw: &str) -> Result<String> {
+    let raw = raw.trim();
+    let (scheme, rest) = if let Some(value) = raw.strip_prefix("http://") {
+        ("http", value)
+    } else if let Some(value) = raw.strip_prefix("https://") {
+        ("https", value)
+    } else {
+        bail!("invalid callback url");
+    };
+    let slash = rest
+        .find('/')
+        .ok_or_else(|| anyhow!("invalid callback url"))?;
+    let host_port = &rest[..slash];
+    let path = &rest[slash..];
+    if !path.starts_with("/auth/callback") {
+        bail!("invalid callback url");
+    }
+    let host = host_port
+        .trim_matches(|ch| ch == '[' || ch == ']')
+        .split(':')
+        .next()
+        .unwrap_or_default();
+    if !matches!(host, "localhost" | "127.0.0.1" | "::1") {
+        bail!("invalid callback url");
+    }
+    Ok(format!("{scheme}://{host_port}{path}"))
+}
+
+fn submit_pasted_callback_url(callback_url: &str) -> Result<()> {
+    let normalized = normalize_pasted_callback_url(callback_url)?;
+    let response = ureq::get(&normalized).call();
+    match response {
+        Ok(response) if response.status().as_u16() < 400 => Ok(()),
+        Ok(_) => bail!("callback delivery failed"),
+        Err(err) => bail!("callback delivery failed: {err}"),
+    }
+}
+
+fn auth_has_changed(initial: Option<&str>, path: &Path) -> bool {
+    match (initial, auth_file_contents(path)) {
+        (None, Some(_)) => true,
+        (Some(before), Some(after)) => before != after,
+        _ => false,
+    }
+}
+
+fn kill_process_tree(root_pid: u32) {
+    let mut system = System::new_all();
+    system.refresh_processes(ProcessesToUpdate::All, true);
+    fn descendants(system: &System, pid: Pid, acc: &mut Vec<Pid>) {
+        for (child_pid, process) in system.processes() {
+            if process.parent() == Some(pid) {
+                descendants(system, *child_pid, acc);
+                acc.push(*child_pid);
             }
         }
     }
-    if let Some(active) = active_account(env) {
-        if account_cached_quota_state(env, &active)?.as_deref() == Some("OK") {
-            return run_resume(env, &active, args);
-        }
+    let pid = Pid::from_u32(root_pid);
+    let mut kills = Vec::new();
+    descendants(&system, pid, &mut kills);
+    kills.push(pid);
+    for pid in kills {
+        let _ = Command::new("kill")
+            .arg("-TERM")
+            .arg(pid.as_u32().to_string())
+            .status();
     }
-    fallback_to_legacy(
+    thread::sleep(Duration::from_millis(100));
+    let _ = Command::new("kill")
+        .arg("-KILL")
+        .arg(root_pid.to_string())
+        .status();
+}
+
+fn wait_for_login_completion(
+    child: &mut std::process::Child,
+    auth_path: &Path,
+    options: &LoginOptions<'_>,
+    initial_auth: Option<&str>,
+) -> Result<()> {
+    let read_timeout = env::var("CDX_PASTE_CALLBACK_READ_TIMEOUT_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .map(Duration::from_secs_f64)
+        .unwrap_or_else(|| Duration::from_secs(1));
+    let retry_sleep = env::var("CDX_PASTE_CALLBACK_RETRY_SLEEP_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .map(Duration::from_secs_f64)
+        .unwrap_or_else(|| Duration::from_secs_f64(0.2));
+    let prompt_delay = env::var("CDX_PASTE_CALLBACK_PROMPT_DELAY_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .map(Duration::from_secs_f64)
+        .unwrap_or_else(|| Duration::from_secs(1));
+    let should_offer_callback = options.login_flag != Some("--device-auth");
+    let (tx, rx) = mpsc::channel::<String>();
+    if should_offer_callback {
+        thread::spawn(move || {
+            let mut line = String::new();
+            if io::stdin().read_line(&mut line).is_ok() {
+                let line = line.trim_end_matches(['\r', '\n']).to_string();
+                if !line.is_empty() {
+                    let _ = tx.send(line);
+                }
+            }
+        });
+    }
+    let started_at = SystemTime::now();
+    let mut prompt_shown = false;
+    let mut wait_notice_shown = false;
+    loop {
+        if auth_has_changed(initial_auth, auth_path) {
+            if !wait_notice_shown && should_offer_callback {
+                eprintln!("Waiting for Codex to finish login and write auth...");
+            }
+            eprintln!("Login succeeded. Finishing account setup...");
+            kill_process_tree(child.id());
+            let _ = child.wait();
+            return Ok(());
+        }
+
+        if let Some(status) = child.try_wait()? {
+            if status.success() && auth_path.exists() {
+                return Ok(());
+            }
+            if auth_path.exists() {
+                return Ok(());
+            }
+            bail!("login finished but auth file was not created");
+        }
+
+        if should_offer_callback {
+            let elapsed = started_at.elapsed().unwrap_or_default();
+            if !prompt_shown && elapsed >= prompt_delay {
+                eprintln!("{}", callback_prompt_for_mode(options.login_mode));
+                prompt_shown = true;
+            }
+            match rx.try_recv() {
+                Ok(callback_url) => match submit_pasted_callback_url(&callback_url) {
+                    Ok(()) => {
+                        eprintln!("Delivered callback to the local login server.");
+                        if !wait_notice_shown {
+                            eprintln!("Waiting for Codex to finish login and write auth...");
+                            wait_notice_shown = true;
+                        }
+                    }
+                    Err(err) => {
+                        if err.to_string().contains("invalid callback url") {
+                            eprintln!(
+                                "That was not a valid localhost callback URL. Paste the full http://localhost:.../auth/callback?... URL."
+                            );
+                        }
+                    }
+                },
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+
+        let sleep_for = if should_offer_callback {
+            read_timeout.min(retry_sleep)
+        } else {
+            retry_sleep
+        };
+        thread::sleep(sleep_for);
+    }
+}
+
+fn spawn_login_command(
+    env: &Env,
+    account_name: &str,
+    options: &LoginOptions<'_>,
+) -> Result<std::process::Child> {
+    let mut command = codex_env_command(env, account_name)?;
+    command.arg("login");
+    if let Some(flag) = options.login_flag {
+        command.arg(flag);
+    }
+    command.stdin(std::process::Stdio::null());
+    command
+        .spawn()
+        .context("failed to spawn codex login command")
+}
+
+fn auto_login(env: &Env, options: &LoginOptions<'_>) -> Result<ExitCode> {
+    fs::create_dir_all(&env.root)?;
+    let tmp_name = format!(
+        ".pending.{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
+    let tmp_home = env.account_home(&tmp_name);
+    ensure_home(env, &tmp_name)?;
+    ensure_shared_config(env, &tmp_name)?;
+    ensure_shared_runtime_home(env, &tmp_name)?;
+    let auth_path = env.auth_file(&tmp_name);
+    let mut child = spawn_login_command(env, &tmp_name, options)?;
+    wait_for_login_completion(&mut child, &auth_path, options, None)?;
+    if !auth_path.exists() {
+        fs::remove_dir_all(&tmp_home).ok();
+        bail!("login finished but auth file was not created");
+    }
+    let auth = auth_identity(&auth_path);
+    let existing_account = find_existing_account_by_email(env, &auth.email)?;
+    let reused_existing = existing_account.is_some();
+    let final_label;
+    if let Some(existing_account) = existing_account {
+        final_label = existing_account;
+        if let Some(parent) = env.auth_file(&final_label).parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(&auth_path, env.auth_file(&final_label))?;
+        fs::remove_dir_all(&tmp_home).ok();
+    } else {
+        let label = if !auth.email.is_empty() {
+            slugify(&auth.email)
+        } else if !auth.account_id.is_empty() {
+            slugify(&auth.account_id)
+        } else {
+            "account".to_string()
+        };
+        final_label = unique_label(env, &label)?;
+        fs::rename(&tmp_home, env.account_home(&final_label))?;
+    }
+    ensure_shared_config(env, &final_label)?;
+    ensure_shared_runtime_home(env, &final_label)?;
+    write_metadata_from_auth(env, &final_label)?;
+    update_auth_metadata(env, &final_label, "fresh_login")?;
+    set_marker(&env.active_account_file, &final_label)?;
+    set_marker(&env.touched_account_file, &final_label)?;
+    mark_account_used(env, &final_label)?;
+    if reused_existing {
+        println!(
+            "Updated account from fresh login: {}",
+            display_name(env, &final_label)?
+        );
+    } else {
+        println!("Saved account as: {final_label}");
+    }
+    print_login_identity_summary(env, &final_label)?;
+    refresh_external_usage_tracking(env, &final_label);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn login_existing_account(
+    env: &Env,
+    account: &str,
+    options: &LoginOptions<'_>,
+) -> Result<ExitCode> {
+    let resolved = resolve_account(env, account)?;
+    ensure_home(env, &resolved)?;
+    ensure_shared_config(env, &resolved)?;
+    ensure_shared_runtime_home(env, &resolved)?;
+    let _ = run_session_passthrough(env, "canonicalize-rollout-paths", Vec::<OsString>::new());
+    let _ = run_session_passthrough(
         env,
-        std::iter::once(OsString::from("repick-resume"))
-            .chain(args)
-            .collect(),
-    )
+        "cleanup-stale-mcp",
+        vec![
+            OsString::from("--quiet"),
+            OsString::from("--trigger-source"),
+            OsString::from("launch"),
+        ],
+    );
+    set_marker(&env.active_account_file, &resolved)?;
+    set_marker(&env.touched_account_file, &resolved)?;
+    let auth_path = env.auth_file(&resolved);
+    let initial_auth = auth_file_contents(&auth_path);
+    let mut child = spawn_login_command(env, &resolved, options)?;
+    wait_for_login_completion(&mut child, &auth_path, options, initial_auth.as_deref())?;
+    update_auth_metadata(env, &resolved, "fresh_login")?;
+    mark_account_used(env, &resolved)?;
+    println!("Updated login for: {}", display_name(env, &resolved)?);
+    print_login_identity_summary(env, &resolved)?;
+    refresh_external_usage_tracking(env, &resolved);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_login(
+    env: &Env,
+    requested: Option<&str>,
+    _browser: bool,
+    ssh: bool,
+    device: bool,
+) -> Result<ExitCode> {
+    let options = if device {
+        LoginOptions {
+            login_flag: Some("--device-auth"),
+            login_mode: "device",
+        }
+    } else if ssh {
+        LoginOptions {
+            login_flag: None,
+            login_mode: "ssh",
+        }
+    } else {
+        LoginOptions {
+            login_flag: None,
+            login_mode: "browser",
+        }
+    };
+    match requested {
+        Some(account) => login_existing_account(env, account, &options),
+        None => auto_login(env, &options),
+    }
+}
+
+fn read_session_start(path: &Path) -> Result<Option<SessionRow>> {
+    let file = fs::File::open(path)?;
+    let mut reader = BufReader::new(file);
+    let mut first = String::new();
+    if reader.read_line(&mut first)? == 0 {
+        return Ok(None);
+    }
+    let value = serde_json::from_str::<Value>(first.trim()).unwrap_or(Value::Null);
+    let payload = value.get("payload").cloned().unwrap_or(Value::Null);
+    let session_id = payload
+        .get("id")
+        .or_else(|| value.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if session_id.is_empty() {
+        return Ok(None);
+    }
+    let cwd = payload
+        .get("cwd")
+        .or_else(|| value.get("cwd"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let modified_at = path
+        .metadata()?
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    Ok(Some(SessionRow {
+        session_id,
+        title: String::new(),
+        cwd,
+        modified_at,
+    }))
+}
+
+fn read_thread_name_index(path: &Path) -> std::collections::BTreeMap<String, String> {
+    let Ok(contents) = fs::read_to_string(path) else {
+        return Default::default();
+    };
+    let mut index = std::collections::BTreeMap::new();
+    for line in contents.lines() {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let session_id = row
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        if session_id.is_empty() {
+            continue;
+        }
+        index.insert(
+            session_id.to_string(),
+            row.get("thread_name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        );
+    }
+    index
+}
+
+fn read_session_pin_map(path: &Path) -> std::collections::BTreeMap<String, String> {
+    let Ok(contents) = fs::read_to_string(path) else {
+        return Default::default();
+    };
+    let Ok(payload) = serde_json::from_str::<Value>(&contents) else {
+        return Default::default();
+    };
+    payload
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(session_id, entry)| {
+            entry
+                .get("account")
+                .and_then(Value::as_str)
+                .map(|account| (session_id, account.to_string()))
+        })
+        .collect()
 }
 
 fn run_sessions(env: &Env, account: Option<&str>) -> Result<ExitCode> {
-    let mut args = vec![OsString::from("sessions")];
     if let Some(account) = account {
         let resolved = resolve_account(env, account)?;
         set_marker(&env.touched_account_file, &resolved)?;
-        args.push(OsString::from(resolved));
     }
-    fallback_to_legacy(env, args)
+    let _ = run_session_passthrough(env, "sync-names", Vec::<OsString>::new());
+    let mut files = Vec::new();
+    visit_jsonl_files(&env.global_sessions_dir, &mut |path| {
+        files.push(path.to_path_buf());
+        Ok(())
+    })?;
+    files.sort_by(|left, right| {
+        let l = left.metadata().and_then(|m| m.modified()).ok();
+        let r = right.metadata().and_then(|m| m.modified()).ok();
+        r.cmp(&l)
+    });
+    if files.is_empty() {
+        println!("No local sessions saved for this account.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let thread_names = read_thread_name_index(&env.global_session_index_file);
+    let pins = read_session_pin_map(&env.session_pins_file);
+    let mut labels = std::collections::BTreeMap::new();
+    for account in list_accounts(env)? {
+        labels.insert(account.clone(), display_name(env, &account)?);
+    }
+    let latest_session = files
+        .first()
+        .and_then(|path| read_session_start(path).ok().flatten())
+        .map(|row| row.session_id)
+        .unwrap_or_default();
+    for path in files {
+        let Some(mut row) = read_session_start(&path)? else {
+            continue;
+        };
+        row.title = thread_names
+            .get(&row.session_id)
+            .cloned()
+            .unwrap_or_default();
+        let ts = DateTime::<Local>::from(
+            UNIX_EPOCH + std::time::Duration::from_secs(row.modified_at.max(0) as u64),
+        )
+        .format("%Y-%m-%d %H:%M")
+        .to_string();
+        let age_days = (SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64
+            - row.modified_at)
+            / 86_400;
+        let mut badges = Vec::new();
+        if row.session_id == latest_session {
+            badges.push("active");
+        }
+        if age_days >= 30 {
+            badges.push("old");
+        } else if age_days >= 7 {
+            badges.push("stale");
+        }
+        let pinned_account = pins.get(&row.session_id).cloned().unwrap_or_default();
+        let pinned_label = if pinned_account.is_empty() {
+            "-".to_string()
+        } else {
+            labels
+                .get(&pinned_account)
+                .cloned()
+                .unwrap_or(pinned_account)
+        };
+        let badge_text = if badges.is_empty() {
+            "-".to_string()
+        } else {
+            badges.join(",")
+        };
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            ts,
+            row.session_id,
+            if row.title.is_empty() {
+                "-"
+            } else {
+                &row.title
+            },
+            &badge_text,
+            if row.cwd.is_empty() { "-" } else { &row.cwd },
+            pinned_label
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn clone_account(env: &Env, account: &str, new_label: &str) -> Result<()> {
+    let resolved = resolve_account(env, account)?;
+    let target = slugify(new_label);
+    if target.is_empty() {
+        bail!("could not derive account label");
+    }
+    let target_home = env.account_home(&target);
+    if target_home.exists() {
+        bail!("target account already exists: {target}");
+    }
+    if let Some(parent) = env.auth_file(&target).parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(env.auth_file(&resolved), env.auth_file(&target))?;
+    if env.metadata_file(&resolved).exists() {
+        fs::copy(env.metadata_file(&resolved), env.metadata_file(&target))?;
+    }
+    ensure_shared_config(env, &target)?;
+    ensure_shared_runtime_home(env, &target)?;
+    set_metadata_value(env, &target, "label", Value::String(target.clone()))?;
+    update_auth_metadata(env, &target, "bootstrap_import")?;
+    set_marker(&env.touched_account_file, &target)?;
+    println!("Cloned {resolved} -> {target}");
+    Ok(())
+}
+
+fn export_accounts(env: &Env, scope: &str, archive: Option<&str>) -> Result<()> {
+    let mut sources = Vec::new();
+    let archive_path = if scope == "--all" {
+        sources = list_accounts(env)?;
+        if sources.is_empty() {
+            bail!("no saved accounts to export");
+        }
+        archive.unwrap_or("cdx-accounts.tar.gz").to_string()
+    } else {
+        let resolved = resolve_account(env, scope)?;
+        sources.push(resolved.clone());
+        archive
+            .unwrap_or(&format!("cdx-{resolved}.tar.gz"))
+            .to_string()
+    };
+    let mut command = Command::new("tar");
+    command
+        .arg("-czf")
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(&env.root);
+    for account in &sources {
+        command.arg(format!("{account}/.codex/auth.json"));
+        if env.metadata_file(account).exists() {
+            command.arg(format!("{account}/.codex-account.json"));
+        }
+    }
+    let status = command.status().context("failed to run tar for export")?;
+    if !status.success() {
+        bail!("failed to export account archive");
+    }
+    println!("Exported {} account(s) to {}", sources.len(), archive_path);
+    Ok(())
+}
+
+fn archive_entries(archive_path: &str) -> Result<Vec<String>> {
+    let output = Command::new("tar")
+        .arg("-tzf")
+        .arg(archive_path)
+        .output()
+        .context("failed to inspect archive")?;
+    if !output.status.success() {
+        bail!("failed to inspect archive");
+    }
+    let mut entries = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split('/').next().map(|value| value.to_string()))
+        .filter(|entry| !entry.is_empty())
+        .collect::<Vec<_>>();
+    entries.sort();
+    entries.dedup();
+    Ok(entries)
+}
+
+fn import_accounts(env: &Env, archive_path: &str, force: bool) -> Result<()> {
+    if !Path::new(archive_path).exists() {
+        bail!("archive not found: {archive_path}");
+    }
+    fs::create_dir_all(&env.root)?;
+    let entries = archive_entries(archive_path)?;
+    let existing = entries
+        .iter()
+        .filter(|entry| env.account_home(entry).exists())
+        .cloned()
+        .collect::<Vec<_>>();
+    if !existing.is_empty() && !force {
+        bail!(
+            "import would overwrite existing account(s): {} (use --force)",
+            existing.join(" ")
+        );
+    }
+    for entry in existing {
+        fs::remove_dir_all(env.account_home(&entry))?;
+    }
+    let status = Command::new("tar")
+        .arg("-xzf")
+        .arg(archive_path)
+        .arg("-C")
+        .arg(&env.root)
+        .status()
+        .context("failed to import archive")?;
+    if !status.success() {
+        bail!("failed to import archive");
+    }
+    for entry in entries {
+        ensure_shared_config(env, &entry)?;
+        write_metadata_from_auth(env, &entry)?;
+        update_auth_metadata(env, &entry, "bootstrap_import")?;
+    }
+    println!("Imported archive: {archive_path}");
+    Ok(())
+}
+
+fn remove_account(env: &Env, account: &str, force: bool) -> Result<()> {
+    let resolved = resolve_account(env, account)?;
+    if !force
+        && !confirm_action(&format!(
+            "Remove account {} and its saved auth?",
+            display_name(env, &resolved)?
+        ))?
+    {
+        bail!("remove cancelled");
+    }
+    let home = env.account_home(&resolved);
+    if which::which("/usr/bin/trash").is_ok() {
+        let status = Command::new("/usr/bin/trash").arg(&home).status()?;
+        if !status.success() {
+            bail!("failed to trash {}", home.display());
+        }
+    } else {
+        fs::remove_dir_all(&home)?;
+    }
+    clear_marker_if_matches(&env.active_account_file, &resolved)?;
+    clear_marker_if_matches(&env.touched_account_file, &resolved)?;
+    println!("Removed {resolved}");
+    Ok(())
+}
+
+fn run_logout(env: &Env, account: &str, force: bool) -> Result<ExitCode> {
+    let resolved = resolve_account(env, account)?;
+    if !force && !confirm_action(&format!("Log out {}?", display_name(env, &resolved)?))? {
+        bail!("logout cancelled");
+    }
+    run_codex_command(env, &resolved, None, false, &[OsString::from("logout")])
 }
 
 fn run_panel(env: &Env) -> Result<ExitCode> {
@@ -2033,13 +3526,6 @@ fn uninstall(env: &Env) -> Result<()> {
     Ok(())
 }
 
-fn fallback_to_legacy(_env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
-    let legacy = legacy_wrapper_path()?
-        .ok_or_else(|| anyhow!("legacy codex-account script not found for fallback"))?;
-    let status = Command::new(legacy).args(args).status()?;
-    Ok(exit_code(status.code()))
-}
-
 fn current_binary() -> Result<PathBuf> {
     std::env::current_exe().context("failed to resolve current executable")
 }
@@ -2053,40 +3539,23 @@ fn detect_repo_root() -> Result<Option<PathBuf>> {
     }
     let exe = current_binary()?;
     let exe = exe.canonicalize().unwrap_or(exe);
-    if let Some(parent) = exe.parent() {
-        if parent
+    if let Some(parent) = exe.parent()
+        && parent
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name == "release" || name == "debug")
-        {
-            if let Some(target_dir) = parent.parent() {
-                if target_dir.file_name().and_then(|name| name.to_str()) == Some("target") {
-                    if let Some(repo_root) = target_dir.parent() {
-                        if repo_root.join("Cargo.toml").exists() {
-                            return Ok(Some(repo_root.to_path_buf()));
-                        }
-                    }
-                }
-            }
-        }
+        && let Some(target_dir) = parent.parent()
+        && target_dir.file_name().and_then(|name| name.to_str()) == Some("target")
+        && let Some(repo_root) = target_dir.parent()
+        && repo_root.join("Cargo.toml").exists()
+    {
+        return Ok(Some(repo_root.to_path_buf()));
     }
     let cwd = env::current_dir()?;
     if cwd.join("Cargo.toml").exists() {
         return Ok(Some(cwd));
     }
     Ok(None)
-}
-
-fn legacy_wrapper_path() -> Result<Option<PathBuf>> {
-    let Some(repo_root) = detect_repo_root()? else {
-        return Ok(None);
-    };
-    let path = repo_root.join("bin").join("codex-account");
-    if path.exists() {
-        Ok(Some(path))
-    } else {
-        Ok(None)
-    }
 }
 
 fn find_rust_binary(_env: &Env, name: &str) -> Result<PathBuf> {
@@ -2145,10 +3614,10 @@ fn detect_shell_kind() -> Result<ShellKind> {
     if let Ok(value) = env::var("CDX_WRAPPER_SHELL") {
         return ShellKind::parse(&value);
     }
-    if let Ok(shell) = env::var("SHELL") {
-        if let Some(name) = Path::new(&shell).file_name().and_then(|name| name.to_str()) {
-            return ShellKind::parse(name);
-        }
+    if let Ok(shell) = env::var("SHELL")
+        && let Some(name) = Path::new(&shell).file_name().and_then(|name| name.to_str())
+    {
+        return ShellKind::parse(name);
     }
     Ok(ShellKind::Zsh)
 }
@@ -2257,6 +3726,28 @@ fn remove_block(existing: &str) -> String {
 }
 
 #[cfg(unix)]
+fn symlink_path(src: &Path, dst: &Path) -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    remove_path_if_exists(dst)?;
+    symlink(src, dst)
+        .with_context(|| format!("failed to link {} -> {}", dst.display(), src.display()))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn symlink_path(src: &Path, dst: &Path) -> Result<()> {
+    remove_path_if_exists(dst)?;
+    if src.is_dir() {
+        fs::create_dir_all(dst)?;
+    } else {
+        fs::copy(src, dst)
+            .with_context(|| format!("failed to copy {} -> {}", src.display(), dst.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 fn link_or_copy(src: &Path, dst: &Path) -> Result<()> {
     use std::os::unix::fs::symlink;
 
@@ -2275,7 +3766,7 @@ fn link_or_copy(src: &Path, dst: &Path) -> Result<()> {
 }
 
 fn remove_path_if_exists(path: &Path) -> Result<()> {
-    if !path.exists() && !path.symlink_metadata().is_ok() {
+    if !path.exists() && path.symlink_metadata().is_err() {
         return Ok(());
     }
     let meta = fs::symlink_metadata(path)?;

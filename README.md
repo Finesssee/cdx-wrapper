@@ -18,17 +18,16 @@ Rust rewrite status:
 - `codex-auth` now has a real Rust port in `src/bin/codex-auth.rs`
 - `codex-session` now has a real Rust port in `src/bin/codex-session.rs`
 - `cdx-panel` now has a real Rust port in `src/bin/cdx-panel.rs`
-- `codex-account` is now growing into a real Rust front door in `src/bin/codex-account.rs`
+- `codex-account` is now the real Rust front door in `src/bin/codex-account.rs`
 - `droid-account` is now a real Rust launcher in `src/bin/droid-account.rs`
 - Rust-generated shell init now exists for:
   - `cargo run --bin codex-account -- shell-init zsh|bash|powershell`
   - `cargo run --bin droid-account -- shell-init zsh|bash|powershell`
-- the current installer now builds and links the Rust `codex-account`, `codex-auth`, `codex-session`, `cdx-panel`, and `droid-account` binaries when Cargo is available
+- `scripts/install.sh` now builds the Rust release binaries and delegates to `codex-account install`
 - the Rust `codex-account` binary now also owns non-interactive control-plane commands like `doctor`, `audit`, `quota`, `usage`, `mcp-status`, `cleanup`, `sync-session-names`, `favorite`, `rename`, `note`, and `status`
 - the Rust `codex-account` binary now also owns raw account exec plus `resume` and `smart-resume`
 - the Rust `droid-account` binary now owns the Droid launcher surface, including account exec, resume flows, sessions, login, shell, sharing, clone, remove, and logout
-- the Rust `codex-account` binary still falls back to the legacy script for some remaining unported Codex subcommands, but `droid-account` no longer does
-- the checked-in Bash/Python runtime still exists for fallback today; the repo is not at full Rust cutover yet
+- the checked-in Bash/Python scripts still exist as compatibility shims and references, but the normal Codex runtime path is now Rust-owned
 
 The design goal is:
 
@@ -96,7 +95,7 @@ Repo layout:
 - `bin/codex-session`: session pins, session-name sync, rollout cleanup, post-run queue worker
 - `bin/droid-account`: Droid account wrapper
 - `bin/cdx-panel`: keyboard-driven account control panel
-- `scripts/install.sh`: bootstrap installer that now prefers the Rust front-door binaries
+- `scripts/install.sh`: bootstrap installer that now delegates to the Rust installer
 - `scripts/launch-agent-helper.sh`: macOS LaunchAgent helper for periodic background maintenance
 - `shell/cdx.zsh`: Codex shell aliases/functions
 - `shell/ddx.zsh`: Droid shell aliases/functions
@@ -125,7 +124,7 @@ chmod +x ~/cdx-wrapper/scripts/install.sh
 source ~/.zshrc   # or ~/.bashrc depending on your shell
 ```
 
-Rust front-door install path:
+Direct Rust install path:
 
 ```bash
 cargo build --release --bin codex-account --bin codex-auth --bin codex-session --bin cdx-panel --bin droid-account
@@ -167,7 +166,7 @@ cdx
 
 Notes:
 
-- `scripts/install.sh` links `codex-account`, `codex-auth`, `codex-session`, `droid-account`, and `cdx-panel` into your bin dir so the wrapper commands and panel launcher stay together.
+- `scripts/install.sh` now shells out to the Rust `codex-account install` path, so release binaries are the only installed runtime.
 - The machine-specific pieces are the shell rc file and bin dir, which `scripts/install.sh` now detects or lets you override.
 - Codex quota is explicit now: set `CODEX_QUOTA_TOOL` for `cdxquota` / `codex-account quota`, and set `CODEX_USAGE_CACHE_FILE` if you want cached quota-aware picker and panel state.
 - Codex usage boards are explicit too: set `AI_USAGE_TOOL` for `cdxusage` / `aiusage`, and `AI_USAGE_LIVE_TOOL` for `cdxlive` / `aiu`.
