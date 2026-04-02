@@ -1740,17 +1740,40 @@ raise SystemExit(1)
 PY
 }
 
+terminate_process_tree() {
+  local pid="$1"
+  [[ -n "$pid" ]] || return 0
+  if ! kill -0 "$pid" 2>/dev/null; then
+    return 0
+  fi
+
+  local child
+  while IFS= read -r child; do
+    [[ -n "$child" ]] || continue
+    terminate_process_tree "$child"
+  done < <(pgrep -P "$pid" 2>/dev/null || true)
+
+  kill "$pid" 2>/dev/null || true
+  sleep 0.1
+  kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
 wait_for_login_completion() {
   local login_pid="$1"
   local auth_json="$2"
   local login_flag="${3:-}"
   local prompt_shown=""
   local pending_callback=""
+  local auth_detected=""
   local read_timeout="${CDX_PASTE_CALLBACK_READ_TIMEOUT_SECONDS:-1}"
   local retry_sleep="${CDX_PASTE_CALLBACK_RETRY_SLEEP_SECONDS:-0.2}"
 
   while kill -0 "$login_pid" 2>/dev/null; do
-    [[ -f "$auth_json" ]] && break
+    if [[ -f "$auth_json" ]]; then
+      auth_detected="yes"
+      break
+    fi
 
     if should_offer_pasted_callback "$login_flag"; then
       if [[ -z "$prompt_shown" ]]; then
@@ -1790,6 +1813,11 @@ wait_for_login_completion() {
       sleep "$retry_sleep"
     fi
   done
+
+  if [[ -n "$auth_detected" && -f "$auth_json" ]]; then
+    terminate_process_tree "$login_pid"
+    return 0
+  fi
 
   wait "$login_pid"
 }
