@@ -181,6 +181,12 @@ struct Env {
 struct Metadata {
     label: String,
     email: String,
+    account_id: String,
+    identity_key: String,
+    lane_key: String,
+    lane_source: String,
+    lane_last_confirmed_at: String,
+    last_known_plan_tier: String,
     note: String,
     favorite: bool,
     last_used_machine: String,
@@ -235,6 +241,12 @@ struct AccountRecord {
     free_plan_since: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     route_blocked_reason: String,
+}
+
+#[derive(Clone, Debug)]
+struct ResolvedAccountMeta {
+    account: String,
+    metadata: Metadata,
 }
 
 const SOURCE_BLOCK_START: &str = "# >>> cdx-wrapper >>>";
@@ -545,6 +557,36 @@ fn read_metadata(path: &Path) -> Metadata {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
+        account_id: value
+            .get("account_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        identity_key: value
+            .get("identity_key")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        lane_key: value
+            .get("lane_key")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        lane_source: value
+            .get("lane_source")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        lane_last_confirmed_at: value
+            .get("lane_last_confirmed_at")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        last_known_plan_tier: value
+            .get("last_known_plan_tier")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
         note: value
             .get("note")
             .and_then(Value::as_str)
@@ -605,6 +647,20 @@ fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
         .ok_or_else(|| anyhow!("metadata file is not a JSON object: {}", path.display()))?;
     object.insert("label".to_string(), Value::String(metadata.label.clone()));
     object.insert("email".to_string(), Value::String(metadata.email.clone()));
+    upsert_metadata_string(object, "account_id", &metadata.account_id);
+    upsert_metadata_string(object, "identity_key", &metadata.identity_key);
+    upsert_metadata_string(object, "lane_key", &metadata.lane_key);
+    upsert_metadata_string(object, "lane_source", &metadata.lane_source);
+    upsert_metadata_string(
+        object,
+        "lane_last_confirmed_at",
+        &metadata.lane_last_confirmed_at,
+    );
+    upsert_metadata_string(
+        object,
+        "last_known_plan_tier",
+        &metadata.last_known_plan_tier,
+    );
     object.insert("note".to_string(), Value::String(metadata.note.clone()));
     object.insert(
         "favorite".to_string(),
@@ -647,6 +703,69 @@ fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
     }
     fs::write(path, format!("{}\n", serde_json::to_string_pretty(&root)?))?;
     Ok(())
+}
+
+fn upsert_metadata_string(object: &mut Map<String, Value>, key: &str, value: &str) {
+    if value.trim().is_empty() {
+        object.remove(key);
+    } else {
+        object.insert(key.to_string(), Value::String(value.to_string()));
+    }
+}
+
+fn normalize_lane_key(value: &str) -> String {
+    let raw = value.trim().to_ascii_lowercase();
+    if raw.contains("business") {
+        "business".to_string()
+    } else if raw.contains("team") {
+        "team".to_string()
+    } else if raw == "pro"
+        || raw.contains(" pro")
+        || raw.starts_with("pro-")
+        || raw.ends_with("-pro")
+    {
+        "pro".to_string()
+    } else if raw.contains("plus") {
+        "plus".to_string()
+    } else if raw.contains("free") {
+        "free".to_string()
+    } else {
+        "unknown".to_string()
+    }
+}
+
+fn metadata_identity_key(meta: &Metadata) -> String {
+    if !meta.identity_key.trim().is_empty() {
+        meta.identity_key.trim().to_string()
+    } else if !meta.account_id.trim().is_empty() {
+        format!("account:{}", meta.account_id.trim())
+    } else if !meta.email.trim().is_empty() {
+        format!("email:{}", meta.email.trim().to_ascii_lowercase())
+    } else {
+        String::new()
+    }
+}
+
+fn metadata_lane_key(meta: &Metadata) -> String {
+    if !meta.lane_key.trim().is_empty() {
+        normalize_lane_key(&meta.lane_key)
+    } else if !meta.last_known_plan_tier.trim().is_empty() {
+        normalize_lane_key(&meta.last_known_plan_tier)
+    } else if !meta.last_known_plan_type.trim().is_empty() {
+        normalize_lane_key(&meta.last_known_plan_type)
+    } else {
+        "unknown".to_string()
+    }
+}
+
+fn metadata_record_key(meta: &Metadata) -> String {
+    let identity_key = metadata_identity_key(meta);
+    let lane_key = metadata_lane_key(meta);
+    if identity_key.is_empty() {
+        String::new()
+    } else {
+        format!("{identity_key}::{lane_key}")
+    }
 }
 
 fn update_metadata_map<F>(path: &Path, apply: F) -> Result<()>
@@ -713,28 +832,97 @@ fn list_accounts(env: &Env) -> Result<Vec<String>> {
     Ok(accounts)
 }
 
-fn resolve_account(env: &Env, query: &str) -> Result<String> {
+fn resolved_account_metas(env: &Env) -> Result<Vec<ResolvedAccountMeta>> {
+    let mut rows = Vec::new();
     for account in list_accounts(env)? {
-        if account == query {
-            return Ok(account);
+        rows.push(ResolvedAccountMeta {
+            metadata: read_metadata(&env.metadata_file(&account)),
+            account,
+        });
+    }
+    Ok(rows)
+}
+
+fn rendered_display_name(
+    account: &str,
+    meta: &Metadata,
+    all_accounts: &[ResolvedAccountMeta],
+) -> String {
+    let base = if meta.label.trim().is_empty() {
+        account.to_string()
+    } else {
+        meta.label.clone()
+    };
+    let identity_key = metadata_identity_key(meta);
+    if identity_key.is_empty() {
+        return base;
+    }
+    let lane_key = metadata_lane_key(meta);
+    let multi_lane = all_accounts
+        .iter()
+        .filter(|row| metadata_identity_key(&row.metadata) == identity_key)
+        .map(|row| metadata_lane_key(&row.metadata))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        > 1;
+    if multi_lane {
+        format!("{base} [{lane_key}]")
+    } else {
+        base
+    }
+}
+
+fn resolve_account(env: &Env, query: &str) -> Result<String> {
+    let accounts = resolved_account_metas(env)?;
+    if let Some(exact) = accounts.iter().find(|row| row.account == query) {
+        return Ok(exact.account.clone());
+    }
+
+    let mut candidates = Vec::new();
+    for row in &accounts {
+        let rendered = rendered_display_name(&row.account, &row.metadata, &accounts);
+        if rendered == query {
+            return Ok(row.account.clone());
         }
-        let meta = read_metadata(&env.metadata_file(&account));
-        if (!meta.label.is_empty() && meta.label == query)
-            || (!meta.email.is_empty() && meta.email == query)
+        if (!row.metadata.label.is_empty() && row.metadata.label == query)
+            || (!row.metadata.email.is_empty() && row.metadata.email == query)
         {
-            return Ok(account);
+            candidates.push(row.account.clone());
         }
     }
-    bail!("unknown account: {query}")
+
+    match candidates.len() {
+        0 => bail!("unknown account: {query}"),
+        1 => Ok(candidates.remove(0)),
+        _ => {
+            let mut labels = candidates
+                .iter()
+                .map(|account| {
+                    let meta = accounts
+                        .iter()
+                        .find(|row| &row.account == account)
+                        .map(|row| &row.metadata)
+                        .expect("candidate metadata present");
+                    rendered_display_name(account, meta, &accounts)
+                })
+                .collect::<Vec<_>>();
+            labels.sort();
+            bail!(
+                "account '{query}' matches multiple lanes: {}",
+                labels.join(", ")
+            )
+        }
+    }
 }
 
 fn display_name(env: &Env, account: &str) -> Result<String> {
-    let meta = read_metadata(&env.metadata_file(account));
-    Ok(if meta.label.is_empty() {
-        account.to_string()
-    } else {
-        meta.label
-    })
+    let accounts = resolved_account_metas(env)?;
+    let meta = accounts
+        .iter()
+        .find(|row| row.account == account)
+        .map(|row| row.metadata.clone())
+        .unwrap_or_else(|| read_metadata(&env.metadata_file(account)));
+    Ok(rendered_display_name(account, &meta, &accounts))
 }
 
 fn session_summary(env: &Env) -> Result<(usize, String)> {
@@ -789,11 +977,7 @@ fn account_records(env: &Env) -> Result<Vec<AccountRecord>> {
         let meta = read_metadata(&env.metadata_file(&account));
         rows.push(AccountRecord {
             account: account.clone(),
-            label: if meta.label.is_empty() {
-                account.clone()
-            } else {
-                meta.label
-            },
+            label: display_name(env, &account)?,
             email: meta.email,
             note: meta.note,
             favorite: meta.favorite,
@@ -1728,18 +1912,37 @@ fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>
         return Ok(None);
     };
     let email = meta.email.to_ascii_lowercase();
-    let Some(row) = value
-        .get("accounts")
-        .and_then(Value::as_array)
-        .and_then(|rows| {
-            rows.iter().find(|row| {
-                row.get("email")
-                    .and_then(Value::as_str)
-                    .map(|value| value.eq_ignore_ascii_case(&email))
-                    .unwrap_or(false)
-            })
+    let record_key = metadata_record_key(&meta);
+    let identity_key = metadata_identity_key(&meta);
+    let lane_key = metadata_lane_key(&meta);
+    let Some(rows) = value.get("accounts").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    let row = if !record_key.is_empty() {
+        rows.iter().find(|row| {
+            row.get("record_key")
+                .and_then(Value::as_str)
+                .is_some_and(|value| value == record_key)
         })
-    else {
+    } else if !identity_key.is_empty() {
+        rows.iter().find(|row| {
+            row.get("identity_key")
+                .and_then(Value::as_str)
+                .is_some_and(|value| value == identity_key)
+                && row
+                    .get("lane_key")
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| normalize_lane_key(value) == lane_key)
+        })
+    } else {
+        rows.iter().find(|row| {
+            row.get("email")
+                .and_then(Value::as_str)
+                .map(|value| value.eq_ignore_ascii_case(&email))
+                .unwrap_or(false)
+        })
+    };
+    let Some(row) = row else {
         return Ok(None);
     };
     let quota = row.get("quota").cloned().unwrap_or(Value::Null);
@@ -2324,6 +2527,56 @@ fn exit_code(code: Option<i32>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_test_dir(name: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time works")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("cdx-wrapper-{name}-{unique}"));
+        fs::create_dir_all(&path).expect("create temp dir");
+        path
+    }
+
+    fn test_env(name: &str) -> Env {
+        let base = temp_test_dir(name);
+        let root = base.join(".codex-accounts");
+        fs::create_dir_all(&root).expect("create account root");
+        Env {
+            base_home: base.clone(),
+            root: root.clone(),
+            global_codex_dir: base.join(".codex"),
+            global_config_file: base.join(".codex").join("config.toml"),
+            global_agents_file: base.join(".codex").join("AGENTS.md"),
+            global_history_file: base.join(".codex").join("history.jsonl"),
+            global_session_index_file: base.join(".codex").join("session_index.jsonl"),
+            global_state_sqlite_file: base.join(".codex").join("state_5.sqlite"),
+            global_sessions_dir: base.join(".codex").join("sessions"),
+            global_log_dir: base.join(".codex").join("log"),
+            global_shell_snapshots_dir: base.join(".codex").join("shell_snapshots"),
+            global_sqlite_dir: base.join(".codex").join("sqlite"),
+            global_cache_dir: base.join(".codex").join("cache"),
+            global_tmp_dir: base.join(".codex").join("tmp"),
+            active_account_file: root.join(".active_account"),
+            legacy_last_account_file: root.join(".last_account"),
+            touched_account_file: root.join(".touched_account"),
+        }
+    }
+
+    fn write_test_account(env: &Env, account: &str, metadata: &Value) {
+        let home = env.account_home(account);
+        fs::create_dir_all(home.join(".codex")).expect("create codex dir");
+        fs::write(home.join(".codex").join("auth.json"), "{\"tokens\":{}}").expect("write auth");
+        fs::write(
+            home.join(".codex-account.json"),
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(metadata).expect("serialize metadata")
+            ),
+        )
+        .expect("write metadata");
+    }
 
     #[test]
     fn scrub_provider_env_removes_host_openai_overrides() {
@@ -2342,5 +2595,133 @@ mod tests {
         for key in SCRUBBED_PROVIDER_ENV_VARS {
             assert_eq!(envs.get(*key), Some(&None), "expected {key} to be removed");
         }
+    }
+
+    #[test]
+    fn resolve_account_requires_lane_suffix_for_ambiguous_label() {
+        let env = test_env("resolve-account-lanes");
+        write_test_account(
+            &env,
+            "demo-plus",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus"
+            }),
+        );
+        write_test_account(
+            &env,
+            "demo-team",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+
+        let err = resolve_account(&env, "demo").expect_err("ambiguous label should fail");
+        assert!(
+            err.to_string().contains("demo [plus]"),
+            "unexpected error: {err:#}"
+        );
+        assert!(resolve_account(&env, "demo [team]").is_ok());
+    }
+
+    #[test]
+    fn display_name_adds_lane_suffix_only_for_multi_lane_identity() {
+        let env = test_env("display-name-lanes");
+        write_test_account(
+            &env,
+            "demo-plus",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus"
+            }),
+        );
+        write_test_account(
+            &env,
+            "demo-team",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+        write_test_account(
+            &env,
+            "solo-plus",
+            &json!({
+                "label": "solo",
+                "email": "solo@example.com",
+                "identity_key": "account:solo",
+                "lane_key": "plus"
+            }),
+        );
+
+        assert_eq!(
+            display_name(&env, "demo-plus").expect("display"),
+            "demo [plus]"
+        );
+        assert_eq!(
+            display_name(&env, "demo-team").expect("display"),
+            "demo [team]"
+        );
+        assert_eq!(display_name(&env, "solo-plus").expect("display"), "solo");
+    }
+
+    #[test]
+    fn cached_quota_state_prefers_record_key_over_same_email_row() {
+        let env = test_env("quota-record-key");
+        write_test_account(
+            &env,
+            "demo-team",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+
+        let cache_path = env.root.join("snapshot.json");
+        fs::write(
+            &cache_path,
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "email": "demo@example.com",
+                        "identity_key": "account:demo",
+                        "lane_key": "plus",
+                        "record_key": "account:demo::plus",
+                        "quota": {"plan_type": "plus", "allowed": true, "limit_reached": false},
+                        "alerts": []
+                    },
+                    {
+                        "email": "demo@example.com",
+                        "identity_key": "account:demo",
+                        "lane_key": "team",
+                        "record_key": "account:demo::team",
+                        "quota": {"plan_type": "team", "allowed": false, "limit_reached": true},
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize cache"),
+        )
+        .expect("write cache");
+
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+        }
+        let state = account_cached_quota_state(&env, "demo-team").expect("state");
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+        }
+        assert_eq!(state.as_deref(), Some("STOP"));
     }
 }

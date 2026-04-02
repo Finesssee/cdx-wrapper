@@ -1303,6 +1303,118 @@ print(matches[0][2])
 PY
 }
 
+normalize_lane_key() {
+  local raw="${1:-}"
+  python3 - "$raw" <<'PY'
+import sys
+
+raw = sys.argv[1].strip().lower()
+if "business" in raw:
+    print("business")
+elif "team" in raw:
+    print("team")
+elif raw == "pro" or " pro" in raw or raw.startswith("pro-") or raw.endswith("-pro"):
+    print("pro")
+elif "plus" in raw:
+    print("plus")
+elif "free" in raw:
+    print("free")
+else:
+    print("unknown")
+PY
+}
+
+auth_identity_key() {
+  local auth_json="$1"
+  local account_id email
+  account_id="$(auth_field "$auth_json" account_id)"
+  email="$(auth_field "$auth_json" email)"
+  if [[ -n "$account_id" ]]; then
+    printf 'account:%s\n' "$account_id"
+  else
+    printf 'email:%s\n' "${email,,}"
+  fi
+}
+
+auth_lane_key() {
+  local auth_json="$1"
+  normalize_lane_key "$(auth_field "$auth_json" plan)"
+}
+
+find_existing_account_by_identity_and_lane() {
+  local identity_key="$1"
+  local lane_key="$2"
+  [[ -n "$identity_key" && -n "$lane_key" ]] || return 1
+  python3 - "$ROOT" "$identity_key" "$lane_key" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+identity_key = sys.argv[2].strip()
+lane_key = sys.argv[3].strip()
+
+def load_meta(path: pathlib.Path) -> dict:
+    try:
+        return json.loads(path.read_text() or "{}")
+    except Exception:
+        return {}
+
+matches = []
+for path in sorted(root.iterdir()) if root.exists() else []:
+    if not path.is_dir() or path.name.startswith(".pending."):
+        continue
+    if not (path / ".codex" / "auth.json").exists():
+        continue
+    meta = load_meta(path / ".codex-account.json")
+    if str(meta.get("identity_key") or "").strip() != identity_key:
+        continue
+    if str(meta.get("lane_key") or "").strip() != lane_key:
+        continue
+    matches.append(path.name)
+
+if not matches:
+    raise SystemExit(1)
+
+print(sorted(matches)[0])
+PY
+}
+
+identity_has_other_lanes() {
+  local identity_key="$1"
+  local lane_key="$2"
+  python3 - "$ROOT" "$identity_key" "$lane_key" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+identity_key = sys.argv[2].strip()
+lane_key = sys.argv[3].strip()
+
+def load_meta(path: pathlib.Path) -> dict:
+    try:
+        return json.loads(path.read_text() or "{}")
+    except Exception:
+        return {}
+
+lanes = set()
+for path in sorted(root.iterdir()) if root.exists() else []:
+    if not path.is_dir() or path.name.startswith(".pending."):
+        continue
+    if not (path / ".codex" / "auth.json").exists():
+        continue
+    meta = load_meta(path / ".codex-account.json")
+    if str(meta.get("identity_key") or "").strip() != identity_key:
+        continue
+    lane = str(meta.get("lane_key") or "").strip()
+    if lane and lane != lane_key:
+        lanes.add(lane)
+
+print("yes" if lanes else "")
+PY
+}
+
 unique_label() {
   local base="$1"
   local candidate="$base"
@@ -1332,17 +1444,20 @@ write_metadata() {
   local label="$2"
   local auth_json
   auth_json="$(auth_file "$home_dir")"
-  local email name plan machine
+  local email name plan machine account_id identity_key lane_key
   email="$(auth_field "$auth_json" email)"
   name="$(auth_field "$auth_json" name)"
   plan="$(auth_field "$auth_json" plan)"
+  account_id="$(auth_field "$auth_json" account_id)"
+  identity_key="$(auth_identity_key "$auth_json")"
+  lane_key="$(auth_lane_key "$auth_json")"
   machine="$(current_machine)"
-  python3 - "$home_dir" "$label" "$email" "$name" "$plan" "$machine" <<'PY'
+  python3 - "$home_dir" "$label" "$email" "$name" "$plan" "$machine" "$account_id" "$identity_key" "$lane_key" <<'PY'
 import json
 import pathlib
 import sys
 
-home_dir, label, email, name, plan, machine = sys.argv[1:7]
+home_dir, label, email, name, plan, machine, account_id, identity_key, lane_key = sys.argv[1:10]
 path = pathlib.Path(home_dir) / ".codex-account.json"
 existing = {}
 if path.exists():
@@ -1356,6 +1471,13 @@ existing.update({
     "email": existing.get("email") or email,
     "name": existing.get("name") or name,
     "plan": existing.get("plan") or plan,
+    "account_id": existing.get("account_id") or account_id,
+    "identity_key": existing.get("identity_key") or identity_key,
+    "lane_key": existing.get("lane_key") or lane_key,
+    "lane_source": existing.get("lane_source") or "auth_claim",
+    "lane_last_confirmed_at": existing.get("lane_last_confirmed_at") or "",
+    "last_known_plan_tier": existing.get("last_known_plan_tier") or lane_key,
+    "last_known_plan_type": existing.get("last_known_plan_type") or plan,
     "owner_machine": existing.get("owner_machine") or "unknown",
     "last_login_machine": existing.get("last_login_machine") or "",
     "last_login_at": existing.get("last_login_at") or "",
@@ -1410,9 +1532,29 @@ def fp(value: str) -> str:
 meta = load(meta_path)
 auth = load(auth_json)
 tokens = auth.get("tokens") or {}
-email = meta.get("email") or ""
-name = meta.get("name") or ""
-plan = meta.get("plan") or ""
+email = str(meta.get("email") or auth.get("email") or "").strip().lower()
+name = str(meta.get("name") or auth.get("name") or "").strip()
+plan = str(meta.get("plan") or tokens.get("chatgpt_plan_type") or "").strip()
+account_id = str(meta.get("account_id") or tokens.get("account_id") or "").strip()
+
+def normalize_lane(value: str) -> str:
+    raw = (value or "").strip().lower()
+    if "business" in raw:
+        return "business"
+    if "team" in raw:
+        return "team"
+    if raw == "pro" or " pro" in raw or raw.startswith("pro-") or raw.endswith("-pro"):
+        return "pro"
+    if "plus" in raw:
+        return "plus"
+    if "free" in raw:
+        return "free"
+    return "unknown"
+
+identity_key = str(meta.get("identity_key") or "").strip()
+if not identity_key:
+    identity_key = f"account:{account_id}" if account_id else (f"email:{email}" if email else "")
+lane_key = normalize_lane(str(meta.get("lane_key") or meta.get("last_known_plan_tier") or plan))
 
 refresh_fp = fp(str(tokens.get("refresh_token") or ""))
 access_fp = fp(str(tokens.get("access_token") or ""))
@@ -1426,6 +1568,12 @@ meta.update({
     "email": email,
     "name": name,
     "plan": plan,
+    "account_id": account_id,
+    "identity_key": identity_key,
+    "lane_key": lane_key,
+    "lane_source": "auth_claim",
+    "last_known_plan_tier": lane_key,
+    "last_known_plan_type": plan,
     "auth_lineage_id": lineage_id,
     "auth_refresh_fingerprint": refresh_fp,
     "auth_access_fingerprint": access_fp,
@@ -1558,9 +1706,49 @@ display_name() {
   local home_dir
   home_dir="$(account_home "$account")"
   ensure_metadata "$account"
-  local label
-  label="$(metadata_field "$home_dir" label)"
-  printf '%s\n' "${label:-$account}"
+  python3 - "$ROOT" "$account" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+account = sys.argv[2]
+
+def load_meta(path: pathlib.Path) -> dict:
+    try:
+        return json.loads(path.read_text() or "{}")
+    except Exception:
+        return {}
+
+rows = []
+for path in sorted(root.iterdir()) if root.exists() else []:
+    if not path.is_dir() or path.name.startswith(".pending."):
+        continue
+    if not (path / ".codex" / "auth.json").exists():
+        continue
+    meta = load_meta(path / ".codex-account.json")
+    rows.append((path.name, meta))
+
+target = next(((name, meta) for name, meta in rows if name == account), None)
+if target is None:
+    print(account)
+    raise SystemExit
+
+name, meta = target
+label = str(meta.get("label") or name).strip() or name
+identity_key = str(meta.get("identity_key") or "").strip()
+lane_key = str(meta.get("lane_key") or "unknown").strip() or "unknown"
+lanes = {
+    str(other.get("lane_key") or "").strip()
+    for _, other in rows
+    if str(other.get("identity_key") or "").strip() == identity_key
+}
+lanes.discard("")
+if identity_key and len(lanes) > 1:
+    print(f"{label} [{lane_key}]")
+else:
+    print(label)
+PY
 }
 
 list_accounts() {
@@ -1588,30 +1776,98 @@ def load_meta(path: pathlib.Path) -> dict:
     except Exception:
         return {}
 
+rows = []
 for path in sorted(root.iterdir()) if root.exists() else []:
     if not path.is_dir() or path.name.startswith(".pending."):
         continue
     auth = path / ".codex" / "auth.json"
     if not auth.exists():
         continue
-    if path.name == query:
-        print(path.name)
+    meta = load_meta(path / ".codex-account.json")
+    rows.append((path.name, meta))
+
+for name, _meta in rows:
+    if name == query:
+        print(name)
         raise SystemExit(0)
 
-    metadata_path = path / ".codex-account.json"
-    if metadata_path.exists():
-        meta = load_meta(metadata_path)
-        label = str(meta.get("label") or "")
-        email = str(meta.get("email") or "")
-        if label == query or email == query:
-            print(path.name)
-            raise SystemExit(0)
+def rendered_label(name: str, meta: dict) -> str:
+    label = str(meta.get("label") or name).strip() or name
+    identity_key = str(meta.get("identity_key") or "").strip()
+    lane_key = str(meta.get("lane_key") or "unknown").strip() or "unknown"
+    lanes = {
+        str(other.get("lane_key") or "").strip()
+        for _other_name, other in rows
+        if str(other.get("identity_key") or "").strip() == identity_key
+    }
+    lanes.discard("")
+    if identity_key and len(lanes) > 1:
+        return f"{label} [{lane_key}]"
+    return label
 
-raise SystemExit(1)
+for name, meta in rows:
+    if rendered_label(name, meta) == query:
+        print(name)
+        raise SystemExit(0)
+
+candidates = []
+for name, meta in rows:
+    label = str(meta.get("label") or "").strip()
+    email = str(meta.get("email") or "").strip()
+    if label == query or email == query:
+        candidates.append((name, rendered_label(name, meta)))
+
+if not candidates:
+    raise SystemExit(1)
+if len(candidates) == 1:
+    print(candidates[0][0])
+    raise SystemExit(0)
+
+print("AMBIGUOUS\t" + ", ".join(label for _, label in sorted(candidates, key=lambda item: item[1])))
+raise SystemExit(2)
 PY
   local status=$?
   if [[ $status -eq 0 ]]; then
     return 0
+  elif [[ $status -eq 2 ]]; then
+    die "$(python3 - "$ROOT" "$query" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+query = sys.argv[2]
+
+def load_meta(path: pathlib.Path) -> dict:
+    try:
+        return json.loads(path.read_text() or "{}")
+    except Exception:
+        return {}
+
+rows = []
+for path in sorted(root.iterdir()) if root.exists() else []:
+    if not path.is_dir() or path.name.startswith(".pending."):
+        continue
+    if not (path / ".codex" / "auth.json").exists():
+        continue
+    meta = load_meta(path / ".codex-account.json")
+    label = str(meta.get("label") or path.name).strip() or path.name
+    identity_key = str(meta.get("identity_key") or "").strip()
+    lane_key = str(meta.get("lane_key") or "unknown").strip() or "unknown"
+    lanes = {
+        str(other.get("lane_key") or "").strip()
+        for other_path in sorted(root.iterdir()) if root.exists()
+        for other in [load_meta(other_path / ".codex-account.json")] if other_path.is_dir() and not other_path.name.startswith(".pending.") and (other_path / ".codex" / "auth.json").exists()
+        if str(other.get("identity_key") or "").strip() == identity_key
+    }
+    lanes.discard("")
+    rendered = f"{label} [{lane_key}]" if identity_key and len(lanes) > 1 else label
+    if str(meta.get("label") or "").strip() == query or str(meta.get("email") or "").strip() == query:
+        rows.append(rendered)
+
+print(f"account '{query}' matches multiple lanes: " + ", ".join(sorted(rows)))
+PY
+)"
   fi
   die "unknown account: $query"
 }
@@ -1645,14 +1901,12 @@ auto_login() {
   auth_json="$(auth_file "$tmp_home")"
   [[ -f "$auth_json" ]] || die "login finished but auth file was not created"
 
-  local label email existing_account final_label final_home final_auth_json
+  local label email identity_key lane_key existing_account final_label final_home final_auth_json
   label="$(detect_label_from_auth "$auth_json")"
   email="$(auth_field "$auth_json" email)"
-  if [[ -n "$email" ]]; then
-    existing_account="$(find_existing_account_by_email "$email" || true)"
-  else
-    existing_account=""
-  fi
+  identity_key="$(auth_identity_key "$auth_json")"
+  lane_key="$(auth_lane_key "$auth_json")"
+  existing_account="$(find_existing_account_by_identity_and_lane "$identity_key" "$lane_key" || true)"
 
   if [[ -n "$existing_account" ]]; then
     final_label="$existing_account"
@@ -1662,7 +1916,11 @@ auto_login() {
     mv "$auth_json" "$final_auth_json"
     rm -rf "$tmp_home"
   else
-    final_label="$(unique_label "$label")"
+    if [[ "$(identity_has_other_lanes "$identity_key" "$lane_key" || true)" == "yes" ]]; then
+      final_label="$(unique_label "${label}-${lane_key}")"
+    else
+      final_label="$(unique_label "$label")"
+    fi
     final_home="$(account_home "$final_label")"
     mv "$tmp_home" "$final_home"
   fi
@@ -1841,12 +2099,18 @@ cache_path = pathlib.Path(sys.argv[2]).expanduser()
 metadata_path = home_dir / ".codex-account.json"
 
 email = ""
+identity_key = ""
+lane_key = "unknown"
+record_key = ""
 if metadata_path.exists():
     try:
         meta = json.loads(metadata_path.read_text() or "{}")
     except json.JSONDecodeError:
         meta = {}
     email = str(meta.get("email") or "").strip().lower()
+    identity_key = str(meta.get("identity_key") or "").strip()
+    lane_key = str(meta.get("lane_key") or meta.get("last_known_plan_tier") or "unknown").strip() or "unknown"
+    record_key = f"{identity_key}::{lane_key}" if identity_key else ""
 
 if not email or not cache_path.exists():
     raise SystemExit(1)
@@ -1857,11 +2121,25 @@ except json.JSONDecodeError:
     raise SystemExit(1)
 
 quota_row = {}
-for row in payload.get("accounts") or []:
-    row_email = str(row.get("email") or "").strip().lower()
-    if row_email == email:
-        quota_row = row
-        break
+rows = payload.get("accounts") or []
+if record_key:
+    for row in rows:
+        if str(row.get("record_key") or "").strip() == record_key:
+            quota_row = row
+            break
+elif identity_key:
+    for row in rows:
+        if (
+            str(row.get("identity_key") or "").strip() == identity_key
+            and str(row.get("lane_key") or "").strip() == lane_key
+        ):
+            quota_row = row
+            break
+else:
+    for row in rows:
+        if str(row.get("email") or "").strip().lower() == email:
+            quota_row = row
+            break
 
 if not quota_row:
     raise SystemExit(1)
