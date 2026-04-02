@@ -2033,10 +2033,13 @@ fn uninstall(env: &Env) -> Result<()> {
     Ok(())
 }
 
-fn fallback_to_legacy(_env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
+fn fallback_to_legacy(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
     let legacy = legacy_wrapper_path()?
         .ok_or_else(|| anyhow!("legacy codex-account script not found for fallback"))?;
-    let status = Command::new(legacy).args(args).status()?;
+    let status = Command::new(legacy)
+        .env("CODEX_BASE_HOME", &env.base_home)
+        .args(args)
+        .status()?;
     Ok(exit_code(status.code()))
 }
 

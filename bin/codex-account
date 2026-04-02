@@ -3,7 +3,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BASE_HOME="$(cd "$SCRIPT_DIR/../.." && pwd)"
+BASE_HOME="${CODEX_BASE_HOME:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 ROOT="${CODEX_ACCOUNT_ROOT:-$BASE_HOME/.codex-accounts}"
 GLOBAL_CODEX_DIR="$BASE_HOME/.codex"
 GLOBAL_CONFIG_FILE="$GLOBAL_CODEX_DIR/config.toml"
