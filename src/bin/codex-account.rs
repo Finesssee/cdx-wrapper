@@ -6268,7 +6268,30 @@ mod tests {
     }
 
     fn canonicalize_for_assert(path: PathBuf) -> PathBuf {
-        path.canonicalize().unwrap_or(path)
+        if let Ok(canonical) = path.canonicalize() {
+            return canonical;
+        }
+
+        let mut existing_prefix = path.as_path();
+        let mut suffix = Vec::new();
+        while !existing_prefix.exists() {
+            let Some(name) = existing_prefix.file_name() else {
+                return path;
+            };
+            suffix.push(name.to_os_string());
+            let Some(parent) = existing_prefix.parent() else {
+                return path;
+            };
+            existing_prefix = parent;
+        }
+
+        let mut rebuilt = existing_prefix
+            .canonicalize()
+            .unwrap_or_else(|_| existing_prefix.to_path_buf());
+        for segment in suffix.iter().rev() {
+            rebuilt.push(segment);
+        }
+        rebuilt
     }
 
     fn write_test_account(env: &Env, account: &str, metadata: &Value) {
