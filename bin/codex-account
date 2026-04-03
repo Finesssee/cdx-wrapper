@@ -2252,6 +2252,27 @@ print(state)
 PY
 }
 
+active_account_ready_for_smart_resume() {
+  local account="$1"
+  local cache_file cache_fresh="0" state
+  cache_file="$(quota_cache_file)"
+  if [[ -n "$cache_file" ]] && ensure_quota_cache_fresh; then
+    cache_fresh="1"
+  fi
+  state="$(account_cached_quota_state "$account" 2>/dev/null || true)"
+  if [[ "$cache_fresh" != "1" ]]; then
+    return 0
+  fi
+  case "$state" in
+    STOP|ERR|FREE)
+      return 1
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+}
+
 run_smart_resume() {
   local active state pinned resolved_session pinned_account
   if [[ $# -gt 0 && "${1:-}" != -* ]]; then
@@ -2264,8 +2285,7 @@ run_smart_resume() {
   fi
   active="$(get_active_account)"
   if [[ -n "$active" ]]; then
-    state="$(account_cached_quota_state "$active" 2>/dev/null || true)"
-    if [[ "$state" == "OK" ]]; then
+    if active_account_ready_for_smart_resume "$active"; then
       run_resume "$active" "$@"
     fi
   fi

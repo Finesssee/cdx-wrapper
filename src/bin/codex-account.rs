@@ -3629,6 +3629,65 @@ fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>
     Ok(Some(state.to_string()))
 }
 
+fn quota_cache_file() -> Option<PathBuf> {
+    env::var("CODEX_USAGE_CACHE_FILE").ok().map(PathBuf::from)
+}
+
+fn quota_cache_max_age_seconds() -> u64 {
+    env::var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(75)
+}
+
+fn quota_cache_is_fresh(path: &Path) -> bool {
+    let max_age = quota_cache_max_age_seconds();
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    let Ok(modified) = metadata.modified() else {
+        return false;
+    };
+    let Ok(age) = modified.elapsed() else {
+        return false;
+    };
+    age.as_secs() <= max_age
+}
+
+fn ensure_quota_cache_fresh() -> bool {
+    let Some(cache_path) = quota_cache_file() else {
+        return false;
+    };
+    if quota_cache_is_fresh(&cache_path) {
+        return true;
+    }
+    let Some(quota_bin) = quota_tool().filter(|path| path.exists()) else {
+        return false;
+    };
+    let _ = Command::new(quota_bin)
+        .arg("--all")
+        .arg("--json")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    quota_cache_is_fresh(&cache_path)
+}
+
+fn should_use_active_account_for_smart_resume(
+    env: &Env,
+    account: &str,
+) -> Result<bool> {
+    let cache_is_fresh = ensure_quota_cache_fresh();
+    let state = account_cached_quota_state(env, account)?;
+    if !cache_is_fresh {
+        return Ok(true);
+    }
+    Ok(!matches!(
+        state.as_deref(),
+        Some("STOP") | Some("ERR") | Some("FREE")
+    ))
+}
+
 fn normalize_resume_args(env: &Env, args: &[OsString]) -> Result<(Option<String>, Vec<OsString>)> {
     if args.is_empty() {
         return Ok((None, Vec::new()));
@@ -3674,7 +3733,7 @@ fn run_smart_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
         }
     }
     if let Some(active) = active_account(env) {
-        if account_cached_quota_state(env, &active)?.as_deref() == Some("OK") {
+        if should_use_active_account_for_smart_resume(env, &active)? {
             return run_resume(env, &active, args);
         }
     }
@@ -4420,6 +4479,68 @@ mod tests {
         assert!(lanes.contains("plus"));
         assert!(lanes.contains("team"));
         assert_eq!(updated.lane_key, "plus");
+    }
+
+    #[test]
+    fn smart_resume_active_account_blocks_only_on_fresh_hard_stop_states() {
+        let env = test_env("smart-resume-active-gate");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus"
+            }),
+        );
+
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+        }
+        assert!(
+            should_use_active_account_for_smart_resume(&env, "demo").expect("no cache should allow")
+        );
+
+        let cache_path = env.root.join("snapshot.json");
+        fs::write(
+            &cache_path,
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "email": "demo@example.com",
+                        "identity_key": "account:demo",
+                        "lane_key": "plus",
+                        "record_key": "account:demo::plus",
+                        "quota": {"plan_type": "plus", "allowed": false, "limit_reached": true},
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize cache"),
+        )
+        .expect("write cache");
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+            std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "9999");
+        }
+        assert!(
+            !should_use_active_account_for_smart_resume(&env, "demo")
+                .expect("fresh STOP should block")
+        );
+
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "0");
+        }
+        assert!(
+            should_use_active_account_for_smart_resume(&env, "demo")
+                .expect("stale STOP should degrade to allow")
+        );
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+            std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
+        }
     }
 
     #[test]
