@@ -58,8 +58,26 @@ enum Commands {
     ShellInit {
         shell: String,
     },
-    Install,
-    Uninstall,
+    Install {
+        #[arg(long)]
+        shell: Option<String>,
+        #[arg(long = "bin-dir")]
+        bin_dir: Option<PathBuf>,
+        #[arg(long)]
+        profile: Option<PathBuf>,
+        #[arg(long = "no-profile")]
+        no_profile: bool,
+    },
+    Uninstall {
+        #[arg(long)]
+        shell: Option<String>,
+        #[arg(long = "bin-dir")]
+        bin_dir: Option<PathBuf>,
+        #[arg(long)]
+        profile: Option<PathBuf>,
+        #[arg(long = "no-profile")]
+        no_profile: bool,
+    },
     List {
         #[arg(long)]
         json: bool,
@@ -216,6 +234,21 @@ struct Env {
     active_account_file: PathBuf,
     legacy_last_account_file: PathBuf,
     touched_account_file: PathBuf,
+}
+
+#[derive(Clone, Debug, Default)]
+struct InstallArgs {
+    shell: Option<String>,
+    bin_dir: Option<PathBuf>,
+    profile: Option<PathBuf>,
+    no_profile: bool,
+}
+
+#[derive(Clone, Debug)]
+struct InstallTarget {
+    shell: ShellKind,
+    bin_dir: PathBuf,
+    profile: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -384,6 +417,30 @@ struct ResolvedAccountMeta {
     metadata: Metadata,
 }
 
+#[derive(Clone, Debug)]
+struct PickerRow {
+    account: String,
+    acct: String,
+    email: String,
+    tag: String,
+    state: String,
+    five: String,
+    seven: String,
+    detail: String,
+    favorite: bool,
+    five_remaining: i64,
+    seven_remaining: i64,
+    state_rank: i32,
+}
+
+#[derive(Clone, Debug)]
+struct PickerState {
+    sessions_hint: String,
+    quota_fresh: bool,
+    free_hidden: usize,
+    rows: Vec<PickerRow>,
+}
+
 const SOURCE_BLOCK_START: &str = "# >>> cdx-wrapper >>>";
 const SOURCE_BLOCK_END: &str = "# <<< cdx-wrapper <<<";
 
@@ -407,12 +464,38 @@ fn run() -> Result<ExitCode> {
             print!("{}", codex_shell_init(shell));
             Ok(ExitCode::SUCCESS)
         }
-        Some(Commands::Install) => {
-            install(&env)?;
+        Some(Commands::Install {
+            shell,
+            bin_dir,
+            profile,
+            no_profile,
+        }) => {
+            install(
+                &env,
+                &InstallArgs {
+                    shell,
+                    bin_dir,
+                    profile,
+                    no_profile,
+                },
+            )?;
             Ok(ExitCode::SUCCESS)
         }
-        Some(Commands::Uninstall) => {
-            uninstall(&env)?;
+        Some(Commands::Uninstall {
+            shell,
+            bin_dir,
+            profile,
+            no_profile,
+        }) => {
+            uninstall(
+                &env,
+                &InstallArgs {
+                    shell,
+                    bin_dir,
+                    profile,
+                    no_profile,
+                },
+            )?;
             Ok(ExitCode::SUCCESS)
         }
         Some(Commands::List { json }) => {
@@ -494,24 +577,8 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Some(Commands::Status { account }) => run_status(&env, &account),
-        Some(Commands::Pick { args }) => {
-            let _ = maybe_start_quota_prewarm(&env);
-            fallback_to_legacy(
-                &env,
-                std::iter::once(OsString::from("pick"))
-                    .chain(args)
-                    .collect(),
-            )
-        }
-        Some(Commands::RepickResume { args }) => {
-            let _ = maybe_start_quota_prewarm(&env);
-            fallback_to_legacy(
-                &env,
-                std::iter::once(OsString::from("repick-resume"))
-                    .chain(args)
-                    .collect(),
-            )
-        }
+        Some(Commands::Pick { args }) => run_pick(&env, args),
+        Some(Commands::RepickResume { args }) => run_repick_resume(&env, args),
         Some(Commands::SmartResume { args }) => run_smart_resume(&env, args),
         Some(Commands::Resume { account, args }) => run_resume(&env, &account, args),
         Some(Commands::Sessions { account }) => run_sessions(&env, account.as_deref()),
@@ -547,9 +614,7 @@ fn run() -> Result<ExitCode> {
             accounts,
         }) => run_app_server_probe_command(&env, all, json, force, max_age_secs, accounts),
         Some(Commands::AppServerDiscover { json }) => run_app_server_discover_command(&env, json),
-        Some(Commands::Shell { account }) => {
-            fallback_to_legacy(&env, vec![OsString::from("shell"), OsString::from(account)])
-        }
+        Some(Commands::Shell { account }) => run_shell(&env, &account),
         Some(Commands::Clone { account, new_label }) => fallback_to_legacy(
             &env,
             vec![
@@ -636,8 +701,8 @@ fn should_auto_import_cliproxy(command: Option<&Commands>) -> bool {
     !matches!(
         command,
         Some(Commands::ShellInit { .. })
-            | Some(Commands::Install)
-            | Some(Commands::Uninstall)
+            | Some(Commands::Install { .. })
+            | Some(Commands::Uninstall { .. })
             | Some(Commands::ImportCliproxy { .. })
             | Some(Commands::AppServerProbe { .. })
             | Some(Commands::AppServerDiscover { .. })
@@ -1414,6 +1479,318 @@ fn print_account_list(env: &Env) -> Result<()> {
     Ok(())
 }
 
+fn shorten_picker_text(value: &str, limit: usize) -> String {
+    let text = value.trim();
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    if limit <= 3 {
+        return text.chars().take(limit).collect();
+    }
+    let prefix: String = text.chars().take(limit - 3).collect();
+    format!("{prefix}...")
+}
+
+fn compact_picker_label(account: &str, label: &str, email: &str) -> String {
+    let label = label.trim();
+    let email = email.trim().to_ascii_lowercase();
+    if !label.is_empty() && !label.contains('@') && label.chars().count() <= 12 {
+        return label.to_string();
+    }
+
+    let local = email
+        .split_once('@')
+        .map(|(local, _)| local)
+        .filter(|local| !local.is_empty())
+        .unwrap_or(if !label.is_empty() { label } else { account });
+
+    let parts = local
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|part| {
+            !part.is_empty()
+                && !matches!(*part, "chatgpt" | "com" | "gmail" | "southernwind" | "xyz")
+        })
+        .collect::<Vec<_>>();
+
+    let mut candidate =
+        parts
+            .first()
+            .copied()
+            .unwrap_or(if !local.is_empty() { local } else { account });
+    if matches!(candidate, "dot" | "at")
+        && let Some(next) = parts.get(1)
+    {
+        candidate = next;
+    }
+    shorten_picker_text(candidate, 12)
+}
+
+fn duplicate_picker_alias(email: &str, account: &str, ordinal: usize) -> String {
+    let local = email
+        .split_once('@')
+        .map(|(local, _)| local)
+        .unwrap_or(account)
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let letters = local
+        .chars()
+        .filter(|ch| ch.is_ascii_alphabetic())
+        .collect::<String>();
+    let digits = local
+        .chars()
+        .filter(|ch| ch.is_ascii_digit())
+        .collect::<String>();
+    let consonants = letters
+        .chars()
+        .filter(|ch| !"aeiou".contains(*ch))
+        .collect::<String>();
+    let mut stem = if consonants.len() >= 3 {
+        consonants.chars().take(3).collect::<String>()
+    } else if letters.len() >= 3 {
+        letters.chars().take(3).collect::<String>()
+    } else {
+        "dup".to_string()
+    };
+    if let Some(last_digit) = digits.chars().last() {
+        stem.push(last_digit);
+    }
+    let suffix = char::from_u32(('a' as u32) + ordinal.saturating_sub(1) as u32).unwrap_or('z');
+    shorten_picker_text(&format!("{stem}{suffix}"), 12)
+}
+
+fn picker_state_rank(state: &str) -> i32 {
+    match state {
+        "OK" => 0,
+        "WARN" => 1,
+        "-" => 2,
+        "STOP" => 3,
+        _ => 4,
+    }
+}
+
+fn build_picker_state(env: &Env) -> Result<PickerState> {
+    let (count, last) = session_summary(env)?;
+    let sessions_hint = if count > 0 && !last.is_empty() {
+        format!("{count} sess, last {last}")
+    } else {
+        "no local sessions".to_string()
+    };
+
+    let quota_fresh = quota_cache_file()
+        .as_deref()
+        .is_some_and(quota_cache_is_fresh);
+
+    let accounts = list_accounts(env)?;
+    if accounts.is_empty() {
+        bail!("no saved accounts yet");
+    }
+
+    let mut rows = Vec::new();
+    let mut email_counts = std::collections::BTreeMap::<String, usize>::new();
+    for account in &accounts {
+        let meta = read_metadata(&env.metadata_file(account));
+        let email_key = meta.email.trim().to_ascii_lowercase();
+        if !email_key.is_empty() {
+            *email_counts.entry(email_key).or_default() += 1;
+        }
+
+        let label = if meta.label.trim().is_empty() {
+            account.as_str()
+        } else {
+            meta.label.as_str()
+        };
+        let summary = cached_quota_summary(env, account)?;
+        let (state, five_remaining, seven_remaining) = if let Some(summary) = summary {
+            (
+                summary.state,
+                summary.five_remaining.max(-1),
+                summary.seven_remaining.max(-1),
+            )
+        } else {
+            ("-".to_string(), -1, -1)
+        };
+        let five = if five_remaining >= 0 {
+            format!("{five_remaining}%")
+        } else {
+            "-".to_string()
+        };
+        let seven = if seven_remaining >= 0 {
+            format!("{seven_remaining}%")
+        } else {
+            "-".to_string()
+        };
+
+        let mut tags = Vec::new();
+        let note_key = meta.note.trim().to_ascii_lowercase();
+        if note_key == "main" {
+            tags.push("main".to_string());
+        }
+        if note_key.contains("imported from cli-proxy-plus") {
+            tags.push("ext".to_string());
+        }
+        if meta.favorite {
+            tags.push("fav".to_string());
+        }
+
+        rows.push(PickerRow {
+            account: account.clone(),
+            acct: compact_picker_label(account, label, &meta.email),
+            email: meta.email,
+            tag: if tags.is_empty() {
+                "-".to_string()
+            } else {
+                tags.join(",")
+            },
+            state: state.clone(),
+            five,
+            seven,
+            detail: String::new(),
+            favorite: meta.favorite,
+            five_remaining,
+            seven_remaining,
+            state_rank: picker_state_rank(&state),
+        });
+    }
+
+    let mut duplicate_seen = std::collections::BTreeMap::<String, usize>::new();
+    for row in &mut rows {
+        let email_key = row.email.trim().to_ascii_lowercase();
+        if !email_key.is_empty() && email_counts.get(&email_key).copied().unwrap_or_default() > 1 {
+            let ordinal = duplicate_seen
+                .entry(email_key.clone())
+                .and_modify(|count| *count += 1)
+                .or_insert(1);
+            if row.tag == "-" {
+                row.tag = "dup".to_string();
+            } else {
+                row.tag = format!("{},dup", row.tag);
+            }
+            row.acct = duplicate_picker_alias(&row.email, &row.account, *ordinal);
+        }
+    }
+
+    rows.sort_by(|left, right| {
+        (
+            left.state_rank,
+            -left.five_remaining,
+            -left.seven_remaining,
+            !left.favorite,
+            left.acct.to_ascii_lowercase(),
+            left.account.to_ascii_lowercase(),
+        )
+            .cmp(&(
+                right.state_rank,
+                -right.five_remaining,
+                -right.seven_remaining,
+                !right.favorite,
+                right.acct.to_ascii_lowercase(),
+                right.account.to_ascii_lowercase(),
+            ))
+    });
+
+    let free_hidden = rows.iter().filter(|row| row.state == "FREE").count();
+    let has_non_free = rows.iter().any(|row| row.state != "FREE");
+    let visible_rows = if has_non_free {
+        rows.into_iter()
+            .filter(|row| row.state != "FREE")
+            .collect::<Vec<_>>()
+    } else {
+        rows
+    };
+
+    Ok(PickerState {
+        sessions_hint,
+        quota_fresh,
+        free_hidden: if has_non_free { free_hidden } else { 0 },
+        rows: visible_rows,
+    })
+}
+
+fn prompt_line(prompt: &str) -> Result<String> {
+    let mut stderr = std::io::stderr().lock();
+    stderr.write_all(prompt.as_bytes())?;
+    stderr.flush()?;
+    let mut input = String::new();
+    let read = std::io::stdin().read_line(&mut input)?;
+    if read == 0 {
+        bail!("input closed");
+    }
+    Ok(input.trim().to_string())
+}
+
+fn confirm_prompt(prompt: &str) -> Result<bool> {
+    let answer = prompt_line(&format!("{prompt} [y/N]: "))?;
+    Ok(matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+
+fn pick_account_interactive(env: &Env) -> Result<String> {
+    let state = build_picker_state(env)?;
+    loop {
+        eprintln!("Choose a Codex account");
+        eprintln!("  {}", state.sessions_hint);
+        if state.quota_fresh {
+            eprintln!("  STOP asks for confirmation before use.");
+        } else {
+            eprintln!("  Quota cache is stale — showing unverified account states.");
+        }
+        if state.free_hidden > 0 {
+            eprintln!("  FREE hidden: {}", state.free_hidden);
+        }
+        eprintln!();
+        eprintln!("  #   acct         st     5h    7d    tag");
+        eprintln!("  --- ------------ ------ ----- ----- ------------");
+        for (idx, row) in state.rows.iter().enumerate() {
+            eprintln!(
+                "  {:<3} {:<12} {:<6} {:>5} {:>5} {}",
+                format!("{})", idx + 1),
+                row.acct,
+                row.state,
+                row.five,
+                row.seven,
+                row.tag
+            );
+        }
+        eprintln!();
+        let choice = prompt_line("Enter number: ")?;
+        let Ok(choice) = choice.parse::<usize>() else {
+            eprintln!("Please enter a number.");
+            continue;
+        };
+        if choice == 0 || choice > state.rows.len() {
+            eprintln!("Choice out of range.");
+            continue;
+        }
+
+        let selected = &state.rows[choice - 1];
+        let selected_email = if selected.email.trim().is_empty() {
+            "-".to_string()
+        } else {
+            selected.email.clone()
+        };
+        let mut summary = format!("  selected: {} | {}", selected.acct, selected_email);
+        if selected.tag != "-" {
+            summary.push_str(&format!(" | {}", selected.tag));
+        }
+        if !selected.detail.is_empty() {
+            summary.push_str(&format!(" | {}", selected.detail));
+        }
+        eprintln!("{summary}");
+
+        if state.quota_fresh
+            && selected.state == "STOP"
+            && !confirm_prompt(&format!(
+                "That account is STOP (5h {} / 7d {}). Use it anyway?",
+                selected.five, selected.seven
+            ))?
+        {
+            continue;
+        }
+        return Ok(selected.account.clone());
+    }
+}
+
 fn join_args(args: &[OsString]) -> String {
     args.iter()
         .map(|arg| arg.to_string_lossy().to_string())
@@ -1423,6 +1800,316 @@ fn join_args(args: &[OsString]) -> String {
 
 fn read_link_target(path: &Path) -> Option<PathBuf> {
     fs::read_link(path).ok()
+}
+
+fn ensure_home(env: &Env, account: &str) -> Result<()> {
+    fs::create_dir_all(env.account_home(account))?;
+    Ok(())
+}
+
+fn ensure_shared_file_link(target: &Path, shared: &Path, backup_suffix: &str) -> Result<()> {
+    ensure_shared_dir_link(target, shared, backup_suffix)
+}
+
+fn ensure_optional_shared_dir_link(
+    target: &Path,
+    shared: &Path,
+    backup_suffix: &str,
+) -> Result<()> {
+    if !shared.exists() {
+        return Ok(());
+    }
+    ensure_shared_dir_link(target, shared, backup_suffix)
+}
+
+fn ensure_optional_shared_file_link(
+    target: &Path,
+    shared: &Path,
+    backup_suffix: &str,
+) -> Result<()> {
+    if !shared.exists() {
+        return Ok(());
+    }
+    ensure_shared_file_link(target, shared, backup_suffix)
+}
+
+fn ensure_shared_dir_link(target: &Path, shared: &Path, backup_suffix: &str) -> Result<()> {
+    if let Some(parent) = shared.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if shared.extension().is_some() {
+        if !shared.exists() {
+            fs::write(shared, "")?;
+        }
+    } else {
+        fs::create_dir_all(shared)?;
+    }
+    if target.is_symlink() {
+        if read_link_target(target).as_deref() == Some(shared) {
+            return Ok(());
+        }
+        fs::remove_file(target)?;
+    }
+    if target.exists() {
+        let backup = target.with_file_name(format!(
+            "{}.{}.bak",
+            target
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("entry"),
+            backup_suffix
+        ));
+        if !backup.exists() {
+            fs::rename(target, &backup)?;
+        } else if target.is_dir() {
+            fs::remove_dir_all(target)?;
+        } else {
+            fs::remove_file(target)?;
+        }
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    symlink_path(shared, target)
+}
+
+fn ensure_shared_config(env: &Env, account: &str) -> Result<()> {
+    let home_dir = env.account_home(account);
+    let account_codex_dir = home_dir.join(".codex");
+    fs::create_dir_all(&account_codex_dir)?;
+    fs::create_dir_all(&env.global_codex_dir)?;
+
+    let global_models_cache = env.global_codex_dir.join("models_cache.json");
+    let global_version = env.global_codex_dir.join("version.json");
+    let global_personality_migration = env.global_codex_dir.join(".personality_migration");
+    let global_skills = env.global_codex_dir.join("skills");
+    let global_memories = env.global_codex_dir.join("memories");
+    let global_rules = env.global_codex_dir.join("rules");
+    let global_vendor_imports = env.global_codex_dir.join("vendor_imports");
+
+    ensure_shared_file_link(
+        &account_codex_dir.join("config.toml"),
+        &env.global_config_file,
+        "account-local",
+    )?;
+    ensure_shared_file_link(
+        &account_codex_dir.join("AGENTS.md"),
+        &env.global_agents_file,
+        "account-local",
+    )?;
+    ensure_shared_file_link(
+        &account_codex_dir.join("models_cache.json"),
+        &global_models_cache,
+        "account-local",
+    )?;
+    ensure_shared_file_link(
+        &account_codex_dir.join("version.json"),
+        &global_version,
+        "account-local",
+    )?;
+    ensure_shared_file_link(
+        &account_codex_dir.join(".personality_migration"),
+        &global_personality_migration,
+        "account-local",
+    )?;
+    ensure_shared_file_link(
+        &account_codex_dir.join("history.jsonl"),
+        &env.global_history_file,
+        "account-local",
+    )?;
+    ensure_shared_file_link(
+        &account_codex_dir.join("session_index.jsonl"),
+        &env.global_session_index_file,
+        "account-local",
+    )?;
+    ensure_shared_file_link(
+        &account_codex_dir.join("state_5.sqlite"),
+        &env.global_state_sqlite_file,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("skills"),
+        &global_skills,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("memories"),
+        &global_memories,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("rules"),
+        &global_rules,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("vendor_imports"),
+        &global_vendor_imports,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("cache"),
+        &env.global_cache_dir,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("log"),
+        &env.global_log_dir,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("sessions"),
+        &env.global_sessions_dir,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("shell_snapshots"),
+        &env.global_shell_snapshots_dir,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("sqlite"),
+        &env.global_sqlite_dir,
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &account_codex_dir.join("tmp"),
+        &env.global_tmp_dir,
+        "account-local",
+    )?;
+    Ok(())
+}
+
+fn ensure_shared_runtime_home(env: &Env, account: &str) -> Result<()> {
+    let home_dir = env.account_home(account);
+    ensure_optional_shared_dir_link(
+        &home_dir.join(".config"),
+        &env.base_home.join(".config"),
+        "account-local",
+    )?;
+    ensure_optional_shared_dir_link(
+        &home_dir.join(".ssh"),
+        &env.base_home.join(".ssh"),
+        "account-local",
+    )?;
+    ensure_optional_shared_file_link(
+        &home_dir.join(".npmrc"),
+        &env.base_home.join(".npmrc"),
+        "account-local",
+    )?;
+    ensure_optional_shared_dir_link(
+        &home_dir.join(".acpx"),
+        &env.base_home.join(".acpx"),
+        "account-local",
+    )?;
+    fs::create_dir_all(env.base_home.join(".cache"))?;
+    fs::create_dir_all(env.base_home.join(".local/share"))?;
+    fs::create_dir_all(env.base_home.join(".local/state"))?;
+    fs::create_dir_all(home_dir.join(".local"))?;
+    ensure_shared_dir_link(
+        &home_dir.join(".cache"),
+        &env.base_home.join(".cache"),
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &home_dir.join(".local/share"),
+        &env.base_home.join(".local/share"),
+        "account-local",
+    )?;
+    ensure_shared_dir_link(
+        &home_dir.join(".local/state"),
+        &env.base_home.join(".local/state"),
+        "account-local",
+    )?;
+    ensure_optional_shared_dir_link(
+        &home_dir.join(".npm"),
+        &env.base_home.join(".npm"),
+        "account-local",
+    )?;
+    ensure_optional_shared_dir_link(
+        &home_dir.join("go"),
+        &env.base_home.join("go"),
+        "account-local",
+    )?;
+    Ok(())
+}
+
+fn preferred_interactive_shell() -> Result<String> {
+    #[cfg(windows)]
+    {
+        if which::which("pwsh").is_ok() {
+            return Ok("pwsh".to_string());
+        }
+        if which::which("powershell").is_ok() {
+            return Ok("powershell".to_string());
+        }
+    }
+    if which::which("zsh").is_ok() {
+        return Ok("zsh".to_string());
+    }
+    if which::which("bash").is_ok() {
+        return Ok("bash".to_string());
+    }
+    bail!("could not find a supported interactive shell")
+}
+
+fn ensure_account_shell_zdotdir(env: &Env, account: &str) -> Result<PathBuf> {
+    let home_dir = env.account_home(account);
+    let zdotdir = home_dir.join(".cdx-zdotdir");
+    let zsh_sessions = home_dir.join(".zsh_sessions");
+    fs::create_dir_all(&zdotdir)?;
+    fs::create_dir_all(&zsh_sessions)?;
+    symlink_path(&zsh_sessions, &zdotdir.join(".zsh_sessions"))?;
+    fs::write(
+        zdotdir.join(".zshenv"),
+        format!(
+            "[[ -f \"{}\" ]] && source \"{}\"\nexport HISTFILE=\"{}\"\n",
+            env.base_home.join(".zshenv").display(),
+            env.base_home.join(".zshenv").display(),
+            home_dir.join(".zsh_history").display()
+        ),
+    )?;
+    fs::write(
+        zdotdir.join(".zprofile"),
+        format!(
+            "[[ -f \"{}\" ]] && source \"{}\"\n",
+            env.base_home.join(".zprofile").display(),
+            env.base_home.join(".zprofile").display()
+        ),
+    )?;
+    fs::write(
+        zdotdir.join(".zshrc"),
+        format!(
+            "[[ -f \"{}\" ]] && source \"{}\"\nexport HISTFILE=\"{}\"\n",
+            env.base_home.join(".zshrc").display(),
+            env.base_home.join(".zshrc").display(),
+            home_dir.join(".zsh_history").display()
+        ),
+    )?;
+    fs::write(
+        zdotdir.join(".zlogin"),
+        format!(
+            "[[ -f \"{}\" ]] && source \"{}\"\n",
+            env.base_home.join(".zlogin").display(),
+            env.base_home.join(".zlogin").display()
+        ),
+    )?;
+    Ok(zdotdir)
+}
+
+fn ensure_account_shell_bashrc(env: &Env, account: &str) -> Result<PathBuf> {
+    let home_dir = env.account_home(account);
+    let rcfile = home_dir.join(".cdx-bashrc");
+    fs::write(
+        &rcfile,
+        format!(
+            "[[ -f \"{}\" ]] && source \"{}\"\nexport HISTFILE=\"{}\"\n",
+            env.base_home.join(".bashrc").display(),
+            env.base_home.join(".bashrc").display(),
+            home_dir.join(".bash_history").display()
+        ),
+    )?;
+    Ok(rcfile)
 }
 
 fn codex_session_binary(env: &Env) -> Result<PathBuf> {
@@ -1540,6 +2227,69 @@ fn codex_env_command(env: &Env, account: &str) -> Result<Command> {
         env::var("CDX_HISTFILE_OVERRIDE")
             .unwrap_or_else(|_| home_dir.join(".zsh_history").display().to_string()),
     );
+    command.env(
+        "XDG_CACHE_HOME",
+        env::var("CDX_XDG_CACHE_HOME_OVERRIDE")
+            .unwrap_or_else(|_| env.base_home.join(".cache").display().to_string()),
+    );
+    command.env(
+        "XDG_DATA_HOME",
+        env::var("CDX_XDG_DATA_HOME_OVERRIDE")
+            .unwrap_or_else(|_| env.base_home.join(".local/share").display().to_string()),
+    );
+    command.env(
+        "XDG_STATE_HOME",
+        env::var("CDX_XDG_STATE_HOME_OVERRIDE")
+            .unwrap_or_else(|_| env.base_home.join(".local/state").display().to_string()),
+    );
+    command.env(
+        "GOPATH",
+        env::var("CDX_GOPATH_OVERRIDE")
+            .unwrap_or_else(|_| env.base_home.join("go").display().to_string()),
+    );
+    command.env(
+        "GOCACHE",
+        env::var("CDX_GOCACHE_OVERRIDE")
+            .unwrap_or_else(|_| env.base_home.join(".cache/go-build").display().to_string()),
+    );
+    command.env(
+        "GOMODCACHE",
+        env::var("CDX_GOMODCACHE_OVERRIDE")
+            .unwrap_or_else(|_| env.base_home.join("go/pkg/mod").display().to_string()),
+    );
+    command.env(
+        "NPM_CONFIG_CACHE",
+        env::var("CDX_NPM_CONFIG_CACHE_OVERRIDE")
+            .unwrap_or_else(|_| env.base_home.join(".cache/npm").display().to_string()),
+    );
+    command.env(
+        "PLAYWRIGHT_BROWSERS_PATH",
+        env::var("CDX_PLAYWRIGHT_BROWSERS_PATH_OVERRIDE").unwrap_or_else(|_| {
+            env.base_home
+                .join(".cache/ms-playwright")
+                .display()
+                .to_string()
+        }),
+    );
+    #[cfg(windows)]
+    {
+        command.env("USERPROFILE", &home_dir);
+        command.env(
+            "APPDATA",
+            env::var("CDX_APPDATA_OVERRIDE").unwrap_or_else(|_| {
+                home_dir
+                    .join("AppData")
+                    .join("Roaming")
+                    .display()
+                    .to_string()
+            }),
+        );
+        command.env(
+            "LOCALAPPDATA",
+            env::var("CDX_LOCALAPPDATA_OVERRIDE")
+                .unwrap_or_else(|_| home_dir.join("AppData").join("Local").display().to_string()),
+        );
+    }
     if let Ok(sock) = env::var("SSH_AUTH_SOCK") {
         command.env("SSH_AUTH_SOCK", sock);
     }
@@ -4690,12 +5440,91 @@ fn run_smart_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
     if let Some(best) = best_account_for_smart_resume(env)? {
         return run_resume(env, &best, args);
     }
-    fallback_to_legacy(
-        env,
-        std::iter::once(OsString::from("repick-resume"))
-            .chain(args)
-            .collect(),
-    )
+    run_repick_resume(env, args)
+}
+
+fn run_pick(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
+    let _ = maybe_start_quota_prewarm(env);
+    let account = pick_account_interactive(env)?;
+    run_codex_command(env, &account, None, true, &args)
+}
+
+fn run_repick_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
+    let _ = maybe_start_quota_prewarm(env);
+    let account = pick_account_interactive(env)?;
+    run_resume(env, &account, args)
+}
+
+fn run_shell(env: &Env, account: &str) -> Result<ExitCode> {
+    let resolved = resolve_account(env, account)?;
+    ensure_home(env, &resolved)?;
+    ensure_shared_config(env, &resolved)?;
+    ensure_shared_runtime_home(env, &resolved)?;
+    set_marker(&env.active_account_file, &resolved)?;
+    set_marker(&env.touched_account_file, &resolved)?;
+    let shell = preferred_interactive_shell()?;
+    let home_dir = env.account_home(&resolved);
+
+    match shell.as_str() {
+        "zsh" => {
+            let zdotdir = ensure_account_shell_zdotdir(env, &resolved)?;
+            let mut command = Command::new(which::which("zsh")?);
+            command.arg("-i");
+            command.env("HOME", &home_dir);
+            command.env("REAL_HOME", &env.base_home);
+            command.env("ZDOTDIR", zdotdir);
+            command.env("XDG_CONFIG_HOME", env.base_home.join(".config"));
+            command.env("GH_CONFIG_DIR", env.base_home.join(".config/gh"));
+            command.env("HISTFILE", home_dir.join(".zsh_history"));
+            command.env("XDG_CACHE_HOME", env.base_home.join(".cache"));
+            command.env("XDG_DATA_HOME", env.base_home.join(".local/share"));
+            command.env("XDG_STATE_HOME", env.base_home.join(".local/state"));
+            if let Ok(sock) = env::var("SSH_AUTH_SOCK") {
+                command.env("SSH_AUTH_SOCK", sock);
+            }
+            let status = command.status()?;
+            Ok(exit_code(status.code()))
+        }
+        "bash" => {
+            let rcfile = ensure_account_shell_bashrc(env, &resolved)?;
+            let mut command = Command::new(which::which("bash")?);
+            command.arg("--rcfile").arg(rcfile).arg("-i");
+            command.env("HOME", &home_dir);
+            command.env("REAL_HOME", &env.base_home);
+            command.env("XDG_CONFIG_HOME", env.base_home.join(".config"));
+            command.env("GH_CONFIG_DIR", env.base_home.join(".config/gh"));
+            command.env("HISTFILE", home_dir.join(".bash_history"));
+            command.env("XDG_CACHE_HOME", env.base_home.join(".cache"));
+            command.env("XDG_DATA_HOME", env.base_home.join(".local/share"));
+            command.env("XDG_STATE_HOME", env.base_home.join(".local/state"));
+            if let Ok(sock) = env::var("SSH_AUTH_SOCK") {
+                command.env("SSH_AUTH_SOCK", sock);
+            }
+            let status = command.status()?;
+            Ok(exit_code(status.code()))
+        }
+        "pwsh" | "powershell" => {
+            let shell_bin = which::which(&shell)?;
+            let mut command = Command::new(shell_bin);
+            command.arg("-NoLogo");
+            command.env("HOME", &home_dir);
+            command.env("REAL_HOME", &env.base_home);
+            command.env("USERPROFILE", &home_dir);
+            command.env("APPDATA", home_dir.join("AppData/Roaming"));
+            command.env("LOCALAPPDATA", home_dir.join("AppData/Local"));
+            command.env("XDG_CONFIG_HOME", env.base_home.join(".config"));
+            command.env("XDG_CACHE_HOME", env.base_home.join(".cache"));
+            command.env("XDG_DATA_HOME", env.base_home.join(".local/share"));
+            command.env("XDG_STATE_HOME", env.base_home.join(".local/state"));
+            command.env("GH_CONFIG_DIR", env.base_home.join(".config/gh"));
+            if let Ok(sock) = env::var("SSH_AUTH_SOCK") {
+                command.env("SSH_AUTH_SOCK", sock);
+            }
+            let status = command.status()?;
+            Ok(exit_code(status.code()))
+        }
+        other => bail!("unsupported shell {other}"),
+    }
 }
 
 fn run_sessions(env: &Env, account: Option<&str>) -> Result<ExitCode> {
@@ -4753,19 +5582,18 @@ fn find_panel_binary(_env: &Env) -> Result<PathBuf> {
     which::which("cdx-panel").context("failed to locate cdx-panel")
 }
 
-fn install(env: &Env) -> Result<()> {
+fn install(env: &Env, args: &InstallArgs) -> Result<()> {
     let repo_root = detect_repo_root()?
         .ok_or_else(|| anyhow!("codex-account install must run from a repo checkout"))?;
     build_release_binaries(&repo_root)?;
-    let bin_dir = detect_bin_dir(&env.base_home);
+    let target = resolve_install_target(env, args)?;
+    let bin_dir = target.bin_dir.clone();
     fs::create_dir_all(&bin_dir)?;
 
     let codex_account_bin = repo_root
         .join("target")
         .join("release")
         .join(binary_name("codex-account"));
-    let cdx_script = repo_root.join("bin").join(binary_name("cdx"));
-    let cdxr_script = repo_root.join("bin").join(binary_name("cdxr"));
     let codex_auth_bin = repo_root
         .join("target")
         .join("release")
@@ -4787,8 +5615,6 @@ fn install(env: &Env) -> Result<()> {
         &codex_account_bin,
         &bin_dir.join(binary_name("codex-account")),
     )?;
-    link_or_copy(&cdx_script, &bin_dir.join(binary_name("cdx")))?;
-    link_or_copy(&cdxr_script, &bin_dir.join(binary_name("cdxr")))?;
     link_or_copy(&codex_auth_bin, &bin_dir.join(binary_name("codex-auth")))?;
     link_or_copy(
         &codex_session_bin,
@@ -4800,25 +5626,28 @@ fn install(env: &Env) -> Result<()> {
         &bin_dir.join(binary_name("droid-account")),
     )?;
 
-    let shell = detect_shell_kind()?;
-    let rc_file = detect_shell_rc(&env.base_home, shell)?;
-    if let Some(parent) = rc_file.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if !rc_file.exists() {
-        fs::File::create(&rc_file)?;
-    }
+    let installed_codex_account = bin_dir.join(binary_name("codex-account"));
+    install_frontdoor_shims(&bin_dir, &installed_codex_account)?;
 
-    let block = render_shell_block(
-        shell,
-        &bin_dir,
-        &bin_dir.join(binary_name("codex-account")),
-        &repo_root
-            .join("target")
-            .join("release")
-            .join(binary_name("droid-account")),
-    );
-    update_rc_block(&rc_file, &block)?;
+    if let Some(rc_file) = &target.profile {
+        if let Some(parent) = rc_file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if !rc_file.exists() {
+            fs::File::create(rc_file)?;
+        }
+
+        let block = render_shell_block(
+            target.shell,
+            &bin_dir,
+            &installed_codex_account,
+            &repo_root
+                .join("target")
+                .join("release")
+                .join(binary_name("droid-account")),
+        );
+        update_rc_block(rc_file, &block)?;
+    }
 
     println!(
         "Linked wrapper: {} -> {}",
@@ -4826,14 +5655,12 @@ fn install(env: &Env) -> Result<()> {
         codex_account_bin.display()
     );
     println!(
-        "Linked wrapper: {} -> {}",
-        bin_dir.join(binary_name("cdx")).display(),
-        cdx_script.display()
+        "Installed launcher: {}",
+        bin_dir.join(frontdoor_launcher_name("cdx")).display()
     );
     println!(
-        "Linked wrapper: {} -> {}",
-        bin_dir.join(binary_name("cdxr")).display(),
-        cdxr_script.display()
+        "Installed launcher: {}",
+        bin_dir.join(frontdoor_launcher_name("cdxr")).display()
     );
     println!(
         "Linked wrapper: {} -> {}",
@@ -4855,12 +5682,17 @@ fn install(env: &Env) -> Result<()> {
         bin_dir.join(binary_name("droid-account")).display(),
         droid_account_bin.display()
     );
-    println!("Updated shell rc: {}", rc_file.display());
+    if let Some(rc_file) = &target.profile {
+        println!("Updated shell rc: {}", rc_file.display());
+    } else {
+        println!("Skipped shell profile update (--no-profile)");
+    }
     Ok(())
 }
 
-fn uninstall(env: &Env) -> Result<()> {
-    let bin_dir = detect_bin_dir(&env.base_home);
+fn uninstall(env: &Env, args: &InstallArgs) -> Result<()> {
+    let target = resolve_install_target(env, args)?;
+    let bin_dir = target.bin_dir;
     for name in [
         "cdx",
         "cdxr",
@@ -4872,14 +5704,156 @@ fn uninstall(env: &Env) -> Result<()> {
     ] {
         remove_path_if_exists(&bin_dir.join(binary_name(name)))?;
     }
-    if let Ok(shell) = detect_shell_kind() {
-        let rc_file = detect_shell_rc(&env.base_home, shell)?;
-        if rc_file.exists() {
-            remove_rc_block(&rc_file)?;
-            println!("Updated shell rc: {}", rc_file.display());
-        }
+    for launcher in additional_frontdoor_launcher_paths(&bin_dir) {
+        remove_path_if_exists(&launcher)?;
+    }
+    if let Some(rc_file) = target.profile
+        && rc_file.exists()
+    {
+        remove_rc_block(&rc_file)?;
+        println!("Updated shell rc: {}", rc_file.display());
     }
     Ok(())
+}
+
+fn resolve_install_target(env: &Env, args: &InstallArgs) -> Result<InstallTarget> {
+    let shell = match args.shell.as_deref() {
+        Some(value) => ShellKind::parse(value)?,
+        None => detect_shell_kind()?,
+    };
+    let bin_dir = args
+        .bin_dir
+        .clone()
+        .unwrap_or_else(|| detect_bin_dir(&env.base_home));
+    let profile = if args.no_profile {
+        None
+    } else if let Some(profile) = args.profile.clone() {
+        Some(profile)
+    } else {
+        Some(detect_shell_rc(&env.base_home, shell)?)
+    };
+    Ok(InstallTarget {
+        shell,
+        bin_dir,
+        profile,
+    })
+}
+
+fn install_frontdoor_shims(bin_dir: &Path, codex_account_bin: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        write_text_file(
+            &bin_dir.join("cdx.cmd"),
+            &render_cmd_launcher("cdx", codex_account_bin),
+        )?;
+        write_text_file(
+            &bin_dir.join("cdxr.cmd"),
+            &render_cmd_launcher("cdxr", codex_account_bin),
+        )?;
+        write_text_file(
+            &bin_dir.join("cdx.ps1"),
+            &render_powershell_launcher("cdx", codex_account_bin),
+        )?;
+        write_text_file(
+            &bin_dir.join("cdxr.ps1"),
+            &render_powershell_launcher("cdxr", codex_account_bin),
+        )?;
+    }
+
+    #[cfg(not(windows))]
+    {
+        write_text_file(
+            &bin_dir.join("cdx"),
+            &render_posix_launcher("cdx", codex_account_bin),
+        )?;
+        write_text_file(
+            &bin_dir.join("cdxr"),
+            &render_posix_launcher("cdxr", codex_account_bin),
+        )?;
+    }
+
+    Ok(())
+}
+
+fn render_posix_launcher(name: &str, codex_account_bin: &Path) -> String {
+    let codex_account = shell_double_quote(codex_account_bin);
+    match name {
+        "cdx" => format!(
+            "#!/usr/bin/env sh\nset -eu\nCODEX_ACCOUNT_BIN=${{CODEX_ACCOUNT_BIN:-{codex_account}}}\nif [ \"$#\" -eq 0 ]; then\n  exec \"$CODEX_ACCOUNT_BIN\" pick\nfi\nif [ \"$1\" = \"resume\" ]; then\n  shift\n  exec \"$CODEX_ACCOUNT_BIN\" repick-resume \"$@\"\nfi\nexec \"$CODEX_ACCOUNT_BIN\" \"$@\"\n"
+        ),
+        "cdxr" => format!(
+            "#!/usr/bin/env sh\nset -eu\nCODEX_ACCOUNT_BIN=${{CODEX_ACCOUNT_BIN:-{codex_account}}}\nif [ \"$#\" -eq 0 ]; then\n  exec \"$CODEX_ACCOUNT_BIN\" smart-resume\nfi\nif \"$CODEX_ACCOUNT_BIN\" resolve \"$1\" >/dev/null 2>&1; then\n  account=\"$1\"\n  shift\n  exec \"$CODEX_ACCOUNT_BIN\" resume \"$account\" \"$@\"\nfi\nexec \"$CODEX_ACCOUNT_BIN\" smart-resume \"$@\"\n"
+        ),
+        other => panic!("unsupported launcher {other}"),
+    }
+}
+
+#[cfg(any(test, windows))]
+fn render_cmd_launcher(name: &str, codex_account_bin: &Path) -> String {
+    let codex_account = codex_account_bin.display();
+    match name {
+        "cdx" => format!(
+            "@echo off\r\nsetlocal\r\nif defined CODEX_ACCOUNT_BIN (\r\n  set \"CODEX_ACCOUNT_BIN=%CODEX_ACCOUNT_BIN%\"\r\n) else (\r\n  set \"CODEX_ACCOUNT_BIN={codex_account}\"\r\n)\r\nif \"%~1\"==\"\" (\r\n  \"%CODEX_ACCOUNT_BIN%\" pick\r\n  exit /b %errorlevel%\r\n)\r\nif /I \"%~1\"==\"resume\" (\r\n  shift\r\n  \"%CODEX_ACCOUNT_BIN%\" repick-resume %*\r\n  exit /b %errorlevel%\r\n)\r\n\"%CODEX_ACCOUNT_BIN%\" %*\r\n"
+        ),
+        "cdxr" => format!(
+            "@echo off\r\nsetlocal\r\nif defined CODEX_ACCOUNT_BIN (\r\n  set \"CODEX_ACCOUNT_BIN=%CODEX_ACCOUNT_BIN%\"\r\n) else (\r\n  set \"CODEX_ACCOUNT_BIN={codex_account}\"\r\n)\r\nif \"%~1\"==\"\" (\r\n  \"%CODEX_ACCOUNT_BIN%\" smart-resume\r\n  exit /b %errorlevel%\r\n)\r\n\"%CODEX_ACCOUNT_BIN%\" resolve \"%~1\" >nul 2>&1\r\nif not errorlevel 1 (\r\n  set \"account=%~1\"\r\n  shift\r\n  \"%CODEX_ACCOUNT_BIN%\" resume \"%account%\" %*\r\n  exit /b %errorlevel%\r\n)\r\n\"%CODEX_ACCOUNT_BIN%\" smart-resume %*\r\n"
+        ),
+        other => panic!("unsupported launcher {other}"),
+    }
+}
+
+#[cfg(any(test, windows))]
+fn render_powershell_launcher(name: &str, codex_account_bin: &Path) -> String {
+    let codex_account = powershell_quote(codex_account_bin);
+    match name {
+        "cdx" => format!(
+            "$ErrorActionPreference = 'Stop'\n$codexAccountBin = if ($env:CODEX_ACCOUNT_BIN) {{ $env:CODEX_ACCOUNT_BIN }} else {{ {codex_account} }}\nif ($Args.Count -eq 0) {{\n  & $codexAccountBin pick\n  exit $LASTEXITCODE\n}}\nif ($Args[0] -eq 'resume') {{\n  if ($Args.Count -gt 1) {{\n    & $codexAccountBin repick-resume @($Args[1..($Args.Count - 1)])\n  }} else {{\n    & $codexAccountBin repick-resume\n  }}\n  exit $LASTEXITCODE\n}}\n& $codexAccountBin @Args\nexit $LASTEXITCODE\n"
+        ),
+        "cdxr" => format!(
+            "$ErrorActionPreference = 'Stop'\n$codexAccountBin = if ($env:CODEX_ACCOUNT_BIN) {{ $env:CODEX_ACCOUNT_BIN }} else {{ {codex_account} }}\nif ($Args.Count -eq 0) {{\n  & $codexAccountBin smart-resume\n  exit $LASTEXITCODE\n}}\n$account = $Args[0]\n& $codexAccountBin resolve $account *> $null\nif ($LASTEXITCODE -eq 0) {{\n  if ($Args.Count -gt 1) {{\n    & $codexAccountBin resume $account @Args[1..($Args.Count - 1)]\n  }} else {{\n    & $codexAccountBin resume $account\n  }}\n  exit $LASTEXITCODE\n}}\n& $codexAccountBin smart-resume @Args\nexit $LASTEXITCODE\n"
+        ),
+        other => panic!("unsupported launcher {other}"),
+    }
+}
+
+fn write_text_file(path: &Path, contents: &str) -> Result<()> {
+    fs::write(path, contents).with_context(|| format!("failed to write {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut perms = fs::metadata(path)
+            .with_context(|| format!("failed to stat {}", path.display()))?
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(path, perms)
+            .with_context(|| format!("failed to chmod {}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn additional_frontdoor_launcher_paths(bin_dir: &Path) -> Vec<PathBuf> {
+    vec![
+        bin_dir.join("cdx.cmd"),
+        bin_dir.join("cdxr.cmd"),
+        bin_dir.join("cdx.ps1"),
+        bin_dir.join("cdxr.ps1"),
+    ]
+}
+
+fn frontdoor_launcher_name(name: &str) -> String {
+    #[cfg(windows)]
+    {
+        match name {
+            "cdx" => "cdx.cmd".to_string(),
+            "cdxr" => "cdxr.cmd".to_string(),
+            other => panic!("unsupported launcher {other}"),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        name.to_string()
+    }
 }
 
 fn fallback_to_legacy(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
@@ -5005,7 +5979,18 @@ fn build_release_binaries(repo_root: &Path) -> Result<()> {
 fn detect_bin_dir(base_home: &Path) -> PathBuf {
     env::var("CDX_WRAPPER_BIN_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| base_home.join(".local").join("bin"))
+        .unwrap_or_else(|_| default_bin_dir(base_home))
+}
+
+fn default_bin_dir(base_home: &Path) -> PathBuf {
+    if let Ok(local_app_data) = env::var("LOCALAPPDATA")
+        && !local_app_data.trim().is_empty()
+    {
+        return PathBuf::from(local_app_data)
+            .join("cdx-wrapper")
+            .join("bin");
+    }
+    base_home.join(".local").join("bin")
 }
 
 fn detect_shell_kind() -> Result<ShellKind> {
@@ -5154,8 +6139,53 @@ fn remove_path_if_exists(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn symlink_path(src: &Path, dst: &Path) -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    if dst.is_symlink() || dst.exists() {
+        if dst.is_dir() && !dst.is_symlink() {
+            fs::remove_dir_all(dst)?;
+        } else {
+            fs::remove_file(dst)?;
+        }
+    }
+    symlink(src, dst)
+        .with_context(|| format!("failed to symlink {} -> {}", dst.display(), src.display()))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn symlink_path(src: &Path, dst: &Path) -> Result<()> {
+    if dst.exists() {
+        if dst.is_dir() {
+            fs::remove_dir_all(dst)?;
+        } else {
+            fs::remove_file(dst)?;
+        }
+    }
+    if src.is_dir() {
+        fs::create_dir_all(dst)?;
+    } else {
+        fs::copy(src, dst)?;
+    }
+    Ok(())
+}
+
 fn shell_single_quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', r#"'\''"#))
+}
+
+fn shell_double_quote(path: &Path) -> String {
+    format!(
+        "\"{}\"",
+        path.display()
+            .to_string()
+            .replace('\\', r#"\\"#)
+            .replace('"', r#"\""#)
+            .replace('$', r#"\$"#)
+            .replace('`', r#"\`"#)
+    )
 }
 
 fn powershell_quote(path: &Path) -> String {
@@ -6025,6 +7055,309 @@ mod tests {
         unsafe {
             std::env::remove_var("CLIPROXY_HOME");
         }
+    }
+
+    #[test]
+    fn install_target_respects_explicit_flags_and_no_profile() {
+        let _guard = env_lock();
+        let env = test_env("install-target-explicit");
+        unsafe {
+            std::env::set_var("CDX_WRAPPER_BIN_DIR", env.base_home.join("ignored-bin"));
+            std::env::set_var("CDX_WRAPPER_RC_FILE", env.base_home.join("ignored-profile"));
+            std::env::set_var("CDX_WRAPPER_SHELL", "zsh");
+        }
+
+        let target = resolve_install_target(
+            &env,
+            &InstallArgs {
+                shell: Some("powershell".to_string()),
+                bin_dir: Some(env.base_home.join("custom-bin")),
+                profile: Some(env.base_home.join("custom.ps1")),
+                no_profile: true,
+            },
+        )
+        .expect("resolve install target");
+
+        assert_eq!(target.shell, ShellKind::PowerShell);
+        assert_eq!(target.bin_dir, env.base_home.join("custom-bin"));
+        assert_eq!(target.profile, None);
+
+        unsafe {
+            std::env::remove_var("CDX_WRAPPER_BIN_DIR");
+            std::env::remove_var("CDX_WRAPPER_RC_FILE");
+            std::env::remove_var("CDX_WRAPPER_SHELL");
+        }
+    }
+
+    #[test]
+    fn render_posix_launcher_shims_use_rust_front_door() {
+        let launcher = render_posix_launcher("cdx", Path::new("/tmp/codex-account"));
+        assert!(
+            launcher.contains("CODEX_ACCOUNT_BIN=${CODEX_ACCOUNT_BIN:-\"/tmp/codex-account\"}")
+        );
+        assert!(launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" pick"));
+        assert!(launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" repick-resume \"$@\""));
+
+        let resume_launcher = render_posix_launcher("cdxr", Path::new("/tmp/codex-account"));
+        assert!(resume_launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" smart-resume"));
+        assert!(resume_launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" resume \"$account\" \"$@\""));
+    }
+
+    #[test]
+    fn render_windows_launchers_use_rust_front_door() {
+        let cmd = render_cmd_launcher("cdx", Path::new(r"C:\bin\codex-account.exe"));
+        assert!(cmd.contains("set \"CODEX_ACCOUNT_BIN=C:\\bin\\codex-account.exe\""));
+        assert!(cmd.contains("\"%CODEX_ACCOUNT_BIN%\" pick"));
+        assert!(cmd.contains("\"%CODEX_ACCOUNT_BIN%\" repick-resume %*"));
+
+        let ps1 = render_powershell_launcher("cdxr", Path::new(r"C:\bin\codex-account.exe"));
+        assert!(ps1.contains("$codexAccountBin = if ($env:CODEX_ACCOUNT_BIN)"));
+        assert!(ps1.contains("& $codexAccountBin smart-resume"));
+        assert!(ps1.contains("& $codexAccountBin resume $account"));
+    }
+
+    #[test]
+    fn picker_state_hides_free_rows_when_paid_rows_exist() {
+        let _guard = env_lock();
+        let env = test_env("picker-state-free-hidden");
+        write_test_account(
+            &env,
+            "paid",
+            &json!({
+                "label": "paid",
+                "email": "paid@example.com",
+                "identity_key": "account:paid",
+                "lane_key": "plus"
+            }),
+        );
+        write_test_account(
+            &env,
+            "freebie",
+            &json!({
+                "label": "freebie",
+                "email": "free@example.com",
+                "identity_key": "account:free",
+                "lane_key": "free",
+                "note": "imported from cli-proxy-plus"
+            }),
+        );
+
+        let cache_path = env.root.join("snapshot.json");
+        fs::write(
+            &cache_path,
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "source_account": "paid",
+                        "email": "paid@example.com",
+                        "identity_key": "account:paid",
+                        "lane_key": "plus",
+                        "record_key": "account:paid::plus",
+                        "quota": {
+                            "plan_type": "plus",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 87},
+                            "secondary_window": {"remaining_percent": 44}
+                        },
+                        "alerts": []
+                    },
+                    {
+                        "source_account": "freebie",
+                        "email": "free@example.com",
+                        "identity_key": "account:free",
+                        "lane_key": "free",
+                        "record_key": "account:free::free",
+                        "quota": {
+                            "plan_type": "free",
+                            "allowed": true,
+                            "limit_reached": false
+                        },
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize cache"),
+        )
+        .expect("write cache");
+
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+            std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "9999");
+        }
+
+        let state = build_picker_state(&env).expect("picker state");
+        assert_eq!(state.free_hidden, 1);
+        assert_eq!(state.rows.len(), 1);
+        assert_eq!(state.rows[0].account, "paid");
+
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+            std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
+        }
+    }
+
+    #[test]
+    fn picker_state_marks_duplicate_accounts_and_main_tag() {
+        let _guard = env_lock();
+        let env = test_env("picker-state-tags");
+        write_test_account(
+            &env,
+            "demo-a",
+            &json!({
+                "label": "demo",
+                "email": "dup@example.com",
+                "identity_key": "account:demo-a",
+                "lane_key": "plus",
+                "note": "main"
+            }),
+        );
+        write_test_account(
+            &env,
+            "demo-b",
+            &json!({
+                "label": "demo",
+                "email": "dup@example.com",
+                "identity_key": "account:demo-b",
+                "lane_key": "plus"
+            }),
+        );
+
+        let state = build_picker_state(&env).expect("picker state");
+        assert_eq!(state.rows.len(), 2);
+        assert!(state.rows[0].tag.contains("main"));
+        assert!(state.rows[0].tag.contains("dup"));
+        assert!(state.rows[1].tag.contains("dup"));
+        assert_ne!(state.rows[0].acct, state.rows[1].acct);
+    }
+
+    #[test]
+    fn codex_env_command_sets_shared_runtime_roots() {
+        let _guard = env_lock();
+        let env = test_env("codex-env-runtime-roots");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus"
+            }),
+        );
+
+        let command = codex_env_command(&env, "demo").expect("command");
+        let envs = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().to_string(),
+                    value
+                        .map(|value| value.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+
+        assert_eq!(
+            envs.get("XDG_CACHE_HOME"),
+            Some(&env.base_home.join(".cache").display().to_string())
+        );
+        assert_eq!(
+            envs.get("XDG_DATA_HOME"),
+            Some(&env.base_home.join(".local/share").display().to_string())
+        );
+        assert_eq!(
+            envs.get("XDG_STATE_HOME"),
+            Some(&env.base_home.join(".local/state").display().to_string())
+        );
+        assert_eq!(
+            envs.get("NPM_CONFIG_CACHE"),
+            Some(&env.base_home.join(".cache/npm").display().to_string())
+        );
+        assert_eq!(
+            envs.get("PLAYWRIGHT_BROWSERS_PATH"),
+            Some(
+                &env.base_home
+                    .join(".cache/ms-playwright")
+                    .display()
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn ensure_shared_config_links_account_codex_state_back_to_global_home() {
+        let env = test_env("shared-config-links");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus"
+            }),
+        );
+        fs::create_dir_all(&env.global_codex_dir).expect("global codex dir");
+        fs::write(&env.global_config_file, "model = 'gpt-5'\n").expect("global config");
+        fs::write(&env.global_agents_file, "# agents\n").expect("global agents");
+        fs::write(&env.global_history_file, "").expect("global history");
+        fs::create_dir_all(&env.global_sessions_dir).expect("global sessions");
+        fs::create_dir_all(&env.global_cache_dir).expect("global cache");
+        fs::create_dir_all(&env.global_shell_snapshots_dir).expect("global shell snapshots");
+        fs::create_dir_all(&env.global_sqlite_dir).expect("global sqlite");
+        fs::create_dir_all(&env.global_tmp_dir).expect("global tmp");
+
+        ensure_shared_config(&env, "demo").expect("ensure shared config");
+
+        let account_codex = env.account_home("demo").join(".codex");
+        assert_eq!(
+            read_link_target(&account_codex.join("config.toml")).as_deref(),
+            Some(env.global_config_file.as_path())
+        );
+        assert_eq!(
+            read_link_target(&account_codex.join("history.jsonl")).as_deref(),
+            Some(env.global_history_file.as_path())
+        );
+        assert_eq!(
+            read_link_target(&account_codex.join("sessions")).as_deref(),
+            Some(env.global_sessions_dir.as_path())
+        );
+    }
+
+    #[test]
+    fn ensure_shared_runtime_home_links_cache_and_state_roots() {
+        let env = test_env("shared-runtime-home");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus"
+            }),
+        );
+        fs::create_dir_all(env.base_home.join(".cache")).expect("base cache");
+        fs::create_dir_all(env.base_home.join(".local/share")).expect("base share");
+        fs::create_dir_all(env.base_home.join(".local/state")).expect("base state");
+
+        ensure_shared_runtime_home(&env, "demo").expect("ensure shared runtime home");
+
+        let home = env.account_home("demo");
+        assert_eq!(
+            read_link_target(&home.join(".cache")).as_deref(),
+            Some(env.base_home.join(".cache").as_path())
+        );
+        assert_eq!(
+            read_link_target(&home.join(".local/share")).as_deref(),
+            Some(env.base_home.join(".local/share").as_path())
+        );
+        assert_eq!(
+            read_link_target(&home.join(".local/state")).as_deref(),
+            Some(env.base_home.join(".local/state").as_path())
+        );
     }
 
     #[test]

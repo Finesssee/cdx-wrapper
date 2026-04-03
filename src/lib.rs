@@ -30,6 +30,17 @@ pub fn default_base_home() -> PathBuf {
     if let Ok(value) = std::env::var("REAL_HOME") {
         return canonical_or_original(PathBuf::from(value));
     }
+    if let Ok(value) = std::env::var("USERPROFILE")
+        && !value.trim().is_empty()
+    {
+        return canonical_or_original(PathBuf::from(value));
+    }
+    if let (Ok(drive), Ok(path)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
+        let combined = format!("{drive}{path}");
+        if !combined.trim().is_empty() {
+            return canonical_or_original(PathBuf::from(combined));
+        }
+    }
     if let Ok(value) = std::env::var("HOME") {
         return canonical_or_original(PathBuf::from(value));
     }

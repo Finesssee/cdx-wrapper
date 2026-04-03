@@ -25,9 +25,9 @@ Rust rewrite status:
   - `cargo run --bin droid-account -- shell-init zsh|bash|powershell`
 - the current installer now builds and links the Rust `codex-account`, `codex-auth`, `codex-session`, `cdx-panel`, and `droid-account` binaries when Cargo is available
 - the Rust `codex-account` binary now also owns non-interactive control-plane commands like `doctor`, `audit`, `quota`, `usage`, `mcp-status`, `cleanup`, `sync-session-names`, `favorite`, `rename`, `note`, and `status`
-- the Rust `codex-account` binary now also owns raw account exec plus `resume` and `smart-resume`
+- the Rust `codex-account` binary now also owns install/uninstall, raw account exec, `pick`, `repick-resume`, `resume`, `smart-resume`, and `shell`
 - the Rust `droid-account` binary now owns the Droid launcher surface, including account exec, resume flows, sessions, login, shell, sharing, clone, remove, and logout
-- the Rust `codex-account` binary still falls back to the legacy script for some remaining unported Codex subcommands, but `droid-account` no longer does
+- the Rust `codex-account` binary still falls back to the legacy script for a smaller remaining set of archive-management commands such as `clone`, `export`, `import`, `remove`, and `logout`, but the interactive `cdx` front door no longer does
 - the checked-in Bash/Python runtime still exists for fallback today; the repo is not at full Rust cutover yet
 
 The design goal is:
@@ -98,7 +98,8 @@ Repo layout:
 - `bin/codex-session`: session pins, session-name sync, rollout cleanup, post-run queue worker
 - `bin/droid-account`: Droid account wrapper
 - `bin/cdx-panel`: keyboard-driven account control panel
-- `scripts/install.sh`: bootstrap installer that now prefers the Rust front-door binaries
+- `scripts/install.sh`: Unix bootstrap wrapper around `codex-account install`
+- `scripts/install.ps1`: native PowerShell bootstrap wrapper around `codex-account install`
 - `scripts/launch-agent-helper.sh`: macOS LaunchAgent helper for periodic background maintenance
 - `shell/cdx.zsh`: Codex shell aliases/functions
 - `shell/ddx.zsh`: Droid shell aliases/functions
@@ -113,9 +114,10 @@ Shell support:
 
 - `shell/cdx.zsh` is intended for `zsh` and works fine in typical Linux/macOS shells.
 - `shell/ddx.zsh` is sourced from `cdx.zsh`, so one shell block enables both wrappers.
-- `scripts/install.sh` auto-detects `~/.zshrc` or `~/.bashrc`.
-- On Windows, use WSL or Git Bash for this wrapper. Native PowerShell/CMD support is not wired up yet.
-- You can override installer targets with `CDX_WRAPPER_BIN_DIR` and `CDX_WRAPPER_RC_FILE`.
+- `codex-account install` now owns shell-profile wiring directly and supports `bash`, `zsh`, and native PowerShell.
+- `scripts/install.sh` auto-detects `~/.zshrc` or `~/.bashrc`, and `scripts/install.ps1` bootstraps the same install flow for PowerShell.
+- Installed `cdx` / `cdxr` launchers are now generated from Rust instead of symlinking the repo Bash scripts, so they travel better across machines.
+- You can override installer targets with `--shell`, `--bin-dir`, `--profile`, and `--no-profile`, or with env vars such as `CDX_WRAPPER_BIN_DIR` and `CDX_WRAPPER_RC_FILE`.
 - On macOS, install also wires a periodic `cdx-wrapper.mcp-janitor` LaunchAgent unless you set `CDX_WRAPPER_DISABLE_MCP_JANITOR=1`.
 - If you need a custom LaunchAgent PATH, set `CDX_WRAPPER_LAUNCH_AGENT_PATH` before running `scripts/install.sh`.
 
@@ -127,12 +129,29 @@ chmod +x ~/cdx-wrapper/scripts/install.sh
 source ~/.zshrc   # or ~/.bashrc depending on your shell
 ```
 
+Install on PowerShell:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+~/cdx-wrapper/scripts/install.ps1
+. $PROFILE
+```
+
 Rust front-door install path:
 
 ```bash
 cargo build --release --bin codex-account --bin codex-auth --bin codex-session --bin cdx-panel --bin droid-account
 ~/cdx-wrapper/target/release/codex-account install
 source ~/.zshrc   # or ~/.bashrc depending on your shell
+```
+
+Explicit installer flags:
+
+```bash
+codex-account install --shell zsh --bin-dir ~/.local/bin --profile ~/.zshrc
+codex-account install --shell powershell --bin-dir ~/bin --profile ~/Documents/PowerShell/Microsoft.PowerShell_profile.ps1
+codex-account install --bin-dir ~/.local/bin --no-profile
+codex-account uninstall --bin-dir ~/.local/bin --profile ~/.zshrc
 ```
 
 Move it to a VPS:
