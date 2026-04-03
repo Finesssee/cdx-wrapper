@@ -2782,14 +2782,47 @@ EOF
   local picker_sep=$'\x1f'
   while IFS= read -r row; do
     rows+=("$row")
-  done < <(python3 - "$ROOT" "$cache_file" <<'PY'
+done < <(python3 - "$ROOT" "$cache_file" <<'PY'
 import json
 import pathlib
+import re
 import sys
 
 root = pathlib.Path(sys.argv[1]).expanduser()
 cache_path = pathlib.Path(sys.argv[2]).expanduser()
 sep = "\x1f"
+
+
+def shorten(value: str, limit: int = 12) -> str:
+    text = (value or "").strip()
+    if len(text) <= limit:
+        return text
+    if limit <= 3:
+        return text[:limit]
+    return text[: limit - 3] + "..."
+
+
+def compact_label(account: str, label: str, email: str) -> str:
+    label = (label or "").strip()
+    email = (email or "").strip().lower()
+    account = (account or "").strip()
+
+    if label and "@" not in label and len(label) <= 12:
+        return label
+
+    local = email.split("@", 1)[0] if "@" in email else (label or account)
+    parts = [
+        part
+        for part in re.split(r"[._-]+", local)
+        if part and part not in {"chatgpt", "com", "gmail", "southernwind", "xyz"}
+    ]
+    if parts:
+        candidate = parts[0]
+        if candidate in {"dot", "at"} and len(parts) > 1:
+            candidate = parts[1]
+    else:
+        candidate = local or label or account
+    return shorten(candidate, 12) or shorten(account, 12)
 
 quota_index = {}
 if cache_path.exists():
@@ -2882,6 +2915,35 @@ for path in sorted(root.iterdir()):
         "state_rank": state_rank,
     })
 
+email_counts = {}
+for row in records:
+    email_key = row["email"].strip().lower()
+    if email_key:
+        email_counts[email_key] = email_counts.get(email_key, 0) + 1
+
+duplicate_seen = {}
+for row in records:
+    display_label = compact_label(row["account"], row["label"], row["email"])
+    flags = []
+    note_key = row["note"].strip().lower()
+    email_key = row["email"].strip().lower()
+
+    if note_key == "main":
+        flags.append("main")
+    if "imported from cli-proxy-plus" in note_key:
+        flags.append("imp")
+    if row["favorite"]:
+        flags.append("fav")
+
+    if email_key and email_counts.get(email_key, 0) > 1:
+        duplicate_seen[email_key] = duplicate_seen.get(email_key, 0) + 1
+        suffix = str(duplicate_seen[email_key])
+        flags.append("dup")
+        display_label = shorten(display_label, 12 - len(suffix)) + suffix
+
+    row["display_label"] = display_label or shorten(row["account"], 12)
+    row["flags"] = ",".join(flags) if flags else "-"
+
 records.sort(
     key=lambda row: (
         row["state_rank"],
@@ -2896,9 +2958,9 @@ for row in records:
     print(
         sep.join([
             row["account"],
-            row["label"],
+            row["display_label"],
             row["email"],
-            row["note"],
+            row["flags"],
             row["state"],
             row["five"],
             row["seven"],
@@ -2927,22 +2989,21 @@ PY
       printf '  %sQuota cache is stale%s — showing unverified account states.\n' "$(picker_color yellow)" "$(picker_color reset)" >&2
     fi
     printf '\n' >&2
-    printf '  %-3s %-10s %-6s %-5s %-5s %-38s %s\n' "#" "label" "state" "5h" "7d" "email" "note" >&2
-    printf '  %-3s %-10s %-6s %-5s %-5s %-38s %s\n' "---" "----------" "------" "-----" "-----" "--------------------------------------" "--------------------" >&2
+    printf '  %-3s %-12s %-6s %-5s %-5s %s\n' "#" "acct" "st" "5h" "7d" "flags" >&2
+    printf '  %-3s %-12s %-6s %-5s %-5s %s\n' "---" "------------" "------" "-----" "-----" "----------" >&2
     local i=1
     for row in "${rows[@]}"; do
       IFS="$picker_sep" read -r account label email note state five seven detail <<< "$row"
-      local status_text note_text
+      local status_text flags_text
       status_text="$(picker_status_text "$state")"
-      note_text="${note:--}"
-      printf '  %-3s %-10s %-14b %-5s %-5s %-38s %s\n' \
+      flags_text="${note:--}"
+      printf '  %-3s %-12s %-14b %-5s %-5s %s\n' \
         "${i})" \
         "${label:-$account}" \
         "$status_text" \
         "${five:--}" \
         "${seven:--}" \
-        "$email" \
-        "$note_text" >&2
+        "$flags_text" >&2
       i=$((i + 1))
     done
     printf '\nEnter number: ' >&2
