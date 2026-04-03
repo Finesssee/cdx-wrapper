@@ -1429,10 +1429,10 @@ fn canonicalize_shared_rollout_paths(env: &Env) -> Result<()> {
                     new_path = Some(env.global_sessions_dir.join(suffix).display().to_string());
                 }
             }
-            if let Some(candidate) = new_path {
-                if candidate != rollout_path {
-                    updates.push((candidate, session_id));
-                }
+            if let Some(candidate) = new_path
+                && candidate != rollout_path
+            {
+                updates.push((candidate, session_id));
             }
         }
     }
@@ -1495,13 +1495,12 @@ fn pin_recent_session_for_account(
     }
     let (before_id, before_updated) = split_marker(before_marker);
     let (after_id, after_updated) = split_marker(&after_marker);
-    let touched_id = if before_marker.is_empty() {
-        after_id
-    } else if after_id != before_id || after_updated != before_updated {
-        after_id
-    } else {
-        String::new()
-    };
+    let touched_id =
+        if before_marker.is_empty() || after_id != before_id || after_updated != before_updated {
+            after_id
+        } else {
+            String::new()
+        };
     if !touched_id.is_empty() {
         set_session_pin(env, &touched_id, account)?;
     }
@@ -1695,12 +1694,11 @@ fn first_prompt_from_session(path: &Path) -> String {
         match row.get("type").and_then(Value::as_str) {
             Some("event_msg") => {
                 let payload = row.get("payload").cloned().unwrap_or(Value::Null);
-                if payload.get("type").and_then(Value::as_str) == Some("user_message") {
-                    if let Some(text) = payload.get("message").and_then(Value::as_str) {
-                        if !text.is_empty() {
-                            texts.push(text.to_string());
-                        }
-                    }
+                if payload.get("type").and_then(Value::as_str) == Some("user_message")
+                    && let Some(text) = payload.get("message").and_then(Value::as_str)
+                    && !text.is_empty()
+                {
+                    texts.push(text.to_string());
                 }
             }
             Some("response_item") => {
@@ -1711,12 +1709,11 @@ fn first_prompt_from_session(path: &Path) -> String {
                     let mut parts = Vec::new();
                     if let Some(content) = payload.get("content").and_then(Value::as_array) {
                         for item in content {
-                            if item.get("type").and_then(Value::as_str) == Some("input_text") {
-                                if let Some(part) = item.get("text").and_then(Value::as_str) {
-                                    if !part.is_empty() {
-                                        parts.push(part.to_string());
-                                    }
-                                }
+                            if item.get("type").and_then(Value::as_str) == Some("input_text")
+                                && let Some(part) = item.get("text").and_then(Value::as_str)
+                                && !part.is_empty()
+                            {
+                                parts.push(part.to_string());
                             }
                         }
                     }
@@ -1772,10 +1769,10 @@ fn sync_session_names(env: &Env, refresh_mode: &str) -> Result<()> {
     }
     let mut existing = BTreeMap::<String, SessionIndexRow>::new();
     for row in read_json_lines(&env.global_session_index_file)? {
-        if let Ok(parsed) = serde_json::from_value::<SessionIndexRow>(row) {
-            if !parsed.id.is_empty() {
-                existing.insert(parsed.id.clone(), parsed);
-            }
+        if let Ok(parsed) = serde_json::from_value::<SessionIndexRow>(row)
+            && !parsed.id.is_empty()
+        {
+            existing.insert(parsed.id.clone(), parsed);
         }
     }
 
@@ -1831,12 +1828,9 @@ fn sync_session_names(env: &Env, refresh_mode: &str) -> Result<()> {
             .get(&session_id)
             .map(|row| row.thread_name.clone())
             .unwrap_or_default();
-        let label = if !current_name.is_empty() && refresh_mode != "refresh-bad" {
-            current_name
-        } else if !current_name.is_empty()
-            && refresh_mode == "refresh-bad"
-            && !is_placeholder_name(&current_name)
-        {
+        let keep_current_name = !current_name.is_empty()
+            && (refresh_mode != "refresh-bad" || !is_placeholder_name(&current_name));
+        let label = if keep_current_name {
             current_name
         } else {
             let history = history_by_session
@@ -1892,16 +1886,16 @@ fn sync_session_names(env: &Env, refresh_mode: &str) -> Result<()> {
         fs::write(&env.global_session_index_file, serialized)?;
     }
 
-    if env.global_state_sqlite_file.exists() {
-        if let Ok(conn) = Connection::open(&env.global_state_sqlite_file) {
-            let _ = conn.busy_timeout(StdDuration::from_secs(2));
-            let _ = conn.execute_batch("PRAGMA busy_timeout = 2000");
-            for row in &rows {
-                let _ = conn.execute(
-                    "UPDATE threads SET title = ?1 WHERE id = ?2 AND title != ?1",
-                    params![row.thread_name, row.id],
-                );
-            }
+    if env.global_state_sqlite_file.exists()
+        && let Ok(conn) = Connection::open(&env.global_state_sqlite_file)
+    {
+        let _ = conn.busy_timeout(StdDuration::from_secs(2));
+        let _ = conn.execute_batch("PRAGMA busy_timeout = 2000");
+        for row in &rows {
+            let _ = conn.execute(
+                "UPDATE threads SET title = ?1 WHERE id = ?2 AND title != ?1",
+                params![row.thread_name, row.id],
+            );
         }
     }
     Ok(())
@@ -1924,10 +1918,10 @@ fn resolve_resume_target(env: &Env, target: &str) -> Result<String> {
     }
     let mut rows = Vec::<SessionIndexRow>::new();
     for row in read_json_lines(&env.global_session_index_file)? {
-        if let Ok(parsed) = serde_json::from_value::<SessionIndexRow>(row) {
-            if !parsed.id.is_empty() {
-                rows.push(parsed);
-            }
+        if let Ok(parsed) = serde_json::from_value::<SessionIndexRow>(row)
+            && !parsed.id.is_empty()
+        {
+            rows.push(parsed);
         }
     }
     rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -2145,10 +2139,8 @@ fn drain_post_run(env: &Env) -> Result<()> {
     fs::create_dir_all(&env.post_run_queue_dir)?;
     fs::create_dir_all(&env.post_run_dir)?;
     clear_stale_lock(env);
-    if !env.post_run_lock_dir.exists() {
-        if fs::create_dir(&env.post_run_lock_dir).is_err() {
-            return Ok(());
-        }
+    if !env.post_run_lock_dir.exists() && fs::create_dir(&env.post_run_lock_dir).is_err() {
+        return Ok(());
     }
     let pid_file = env.post_run_lock_dir.join("pid");
     fs::write(&pid_file, format!("{}\n", std::process::id()))?;

@@ -1014,7 +1014,15 @@ PY
 }
 
 quota_tool() {
-  printf '%s\n' "${CODEX_QUOTA_TOOL:-}"
+  if [[ -n "${CODEX_QUOTA_TOOL:-}" ]]; then
+    printf '%s\n' "${CODEX_QUOTA_TOOL}"
+    return
+  fi
+  local repo_dir
+  repo_dir="$(cliproxy_repo_dir)"
+  if [[ -n "$repo_dir" && -x "${repo_dir}/codex-usage" ]]; then
+    printf '%s\n' "${repo_dir}/codex-usage"
+  fi
 }
 
 require_quota_tool() {
@@ -1026,7 +1034,15 @@ require_quota_tool() {
 }
 
 quota_cache_file() {
-  printf '%s\n' "${CODEX_USAGE_CACHE_FILE:-}"
+  if [[ -n "${CODEX_USAGE_CACHE_FILE:-}" ]]; then
+    printf '%s\n' "${CODEX_USAGE_CACHE_FILE}"
+    return
+  fi
+  local state_dir
+  state_dir="$(cliproxy_state_dir)"
+  if [[ -n "$state_dir" && -d "${state_dir}/logs" ]]; then
+    printf '%s\n' "${state_dir}/logs/codex-usage.latest.json"
+  fi
 }
 
 quota_cache_max_age_seconds() {
@@ -1078,11 +1094,53 @@ ensure_quota_cache_fresh() {
 }
 
 usage_tool() {
+  local repo_dir
+  repo_dir="$(cliproxy_repo_dir)"
   if [[ "${1:-}" == "--live" ]]; then
-    printf '%s\n' "${AI_USAGE_LIVE_TOOL:-}"
+    if [[ -n "${AI_USAGE_LIVE_TOOL:-}" ]]; then
+      printf '%s\n' "${AI_USAGE_LIVE_TOOL}"
+    elif [[ -n "$repo_dir" && -x "${repo_dir}/ai-usage-live" ]]; then
+      printf '%s\n' "${repo_dir}/ai-usage-live"
+    fi
   else
-    printf '%s\n' "${AI_USAGE_TOOL:-}"
+    if [[ -n "${AI_USAGE_TOOL:-}" ]]; then
+      printf '%s\n' "${AI_USAGE_TOOL}"
+    elif [[ -n "$repo_dir" && -x "${repo_dir}/ai-usage" ]]; then
+      printf '%s\n' "${repo_dir}/ai-usage"
+    fi
   fi
+}
+
+cliproxy_repo_dir() {
+  local candidate
+  for candidate in \
+    "${CLIPROXY_REPO_HOME:-}" \
+    "${CLIPROXY_HOME:-}" \
+    "${BASE_HOME}/Developer/cli-proxy-plus" \
+    "${BASE_HOME}/cli-proxy-plus"
+  do
+    [[ -n "$candidate" ]] || continue
+    if [[ -x "${candidate}/codex-usage" ]]; then
+      printf '%s\n' "$candidate"
+      return
+    fi
+  done
+}
+
+cliproxy_state_dir() {
+  local candidate
+  for candidate in \
+    "${CLIPROXY_STATE_HOME:-}" \
+    "${CLIPROXY_HOME:-}" \
+    "${BASE_HOME}/cli-proxy-plus" \
+    "${BASE_HOME}/Developer/cli-proxy-plus"
+  do
+    [[ -n "$candidate" ]] || continue
+    if [[ -d "${candidate}/logs" || -d "${candidate}/auths" ]]; then
+      printf '%s\n' "$candidate"
+      return
+    fi
+  done
 }
 
 auth_tool() {

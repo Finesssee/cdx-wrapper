@@ -314,10 +314,12 @@ fn classify_path_entries(
     path_entries: &[PathBuf],
     helper_cache: &mut BTreeMap<PathBuf, HelperDirState>,
 ) -> PathClassification {
-    let mut classification = PathClassification::default();
-    classification.has_legacy_runtime_path = path_entries
-        .iter()
-        .any(|entry| entry.to_string_lossy().contains(LEGACY_RUNTIME_MARKER));
+    let mut classification = PathClassification {
+        has_legacy_runtime_path: path_entries
+            .iter()
+            .any(|entry| entry.to_string_lossy().contains(LEGACY_RUNTIME_MARKER)),
+        ..PathClassification::default()
+    };
     for entry in path_entries {
         let Some(arg0_dir) = maybe_arg0_dir(entry) else {
             continue;

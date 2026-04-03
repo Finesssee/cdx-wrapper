@@ -235,7 +235,7 @@ fn decode_id_token_email(payload: &Value) -> String {
         return String::new();
     }
     let mut body = parts[1].to_string();
-    while body.len() % 4 != 0 {
+    while !body.len().is_multiple_of(4) {
         body.push('=');
     }
     let decoded = URL_SAFE.decode(body.as_bytes()).ok();
@@ -465,12 +465,11 @@ fn infer_hot(row: &AccountRow, hot_window_days: i64) -> (bool, String) {
     if row.touched {
         return (true, "touched".to_string());
     }
-    if let Some(checked_at) = row.checked_at.as_deref() {
-        if let Some(when) = parse_timestamp(checked_at) {
-            if Utc::now() - when <= Duration::days(hot_window_days) {
-                return (true, "recent_probe".to_string());
-            }
-        }
+    if let Some(checked_at) = row.checked_at.as_deref()
+        && let Some(when) = parse_timestamp(checked_at)
+        && Utc::now() - when <= Duration::days(hot_window_days)
+    {
+        return (true, "recent_probe".to_string());
     }
     if row.last_used_machine == row.current_machine
         && is_recent_here(

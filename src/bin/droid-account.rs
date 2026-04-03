@@ -834,10 +834,10 @@ where
         let path = entry.path();
         if entry.file_type()?.is_dir() {
             visit_session_files(&path, callback)?;
-        } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if name.ends_with(".jsonl") || name.ends_with(".settings.json") {
-                callback(&path)?;
-            }
+        } else if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && (name.ends_with(".jsonl") || name.ends_with(".settings.json"))
+        {
+            callback(&path)?;
         }
     }
     Ok(())
@@ -1091,11 +1091,11 @@ fn pick_account(env: &Env) -> Result<String> {
     }
     eprintln!("Choose a Droid account\n");
     eprintln!(
-        "  {:<3} {:<10} {:<9} {:<6} {:<22} {:<6} {:<3} {:<3} {}",
-        "#", "label", "sharing", "auth", "plan/status", "sess", "n", "p", "note"
+        "  {:<3} {:<10} {:<9} {:<6} {:<22} {:<6} {:<3} {:<3} note",
+        "#", "label", "sharing", "auth", "plan/status", "sess", "n", "p"
     );
     eprintln!(
-        "  {:<3} {:<10} {:<9} {:<6} {:<22} {:<6} {:<3} {:<3} {}",
+        "  {:<3} {:<10} {:<9} {:<6} {:<22} {:<6} {:<3} {:<3} --------------------",
         "---",
         "----------",
         "---------",
@@ -1103,8 +1103,7 @@ fn pick_account(env: &Env) -> Result<String> {
         "----------------------",
         "------",
         "---",
-        "---",
-        "--------------------"
+        "---"
     );
     for (idx, row) in rows.iter().enumerate() {
         eprintln!(
@@ -1154,18 +1153,18 @@ fn run_repick_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
 fn run_smart_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
     if let Some(first) = args.first() {
         let target = first.to_string_lossy().to_string();
-        if !target.starts_with('-') {
-            if let Some((session_id, account)) = resolve_pinned_resume(env, &target)? {
-                let mut rest = vec![OsString::from(session_id)];
-                rest.extend_from_slice(&args[1..]);
-                return run_resume(env, &account, rest);
-            }
+        if !target.starts_with('-')
+            && let Some((session_id, account)) = resolve_pinned_resume(env, &target)?
+        {
+            let mut rest = vec![OsString::from(session_id)];
+            rest.extend_from_slice(&args[1..]);
+            return run_resume(env, &account, rest);
         }
     }
-    if let Some(active) = active_account(env) {
-        if resolve_account(env, &active).is_ok() {
-            return run_resume(env, &active, args);
-        }
+    if let Some(active) = active_account(env)
+        && resolve_account(env, &active).is_ok()
+    {
+        return run_resume(env, &active, args);
     }
     run_repick_resume(env, args)
 }

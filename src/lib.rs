@@ -61,17 +61,29 @@ alias cdxauthbin='codex-auth'
 
 __CDX_BASE_HOME="${CODEX_BASE_HOME:-${REAL_HOME:-$HOME}}"
 
-# Auto-detect cli-proxy-plus quota/usage tools if not already set
-if [[ -z "${CODEX_QUOTA_TOOL:-}" ]]; then
-  __CDX_CLIPROXY_DIR="${CLIPROXY_HOME:-${__CDX_BASE_HOME}/cli-proxy-plus}"
-  if [[ -x "${__CDX_CLIPROXY_DIR}/codex-usage" ]]; then
-    export CODEX_QUOTA_TOOL="${__CDX_CLIPROXY_DIR}/codex-usage"
-    export CODEX_USAGE_CACHE_FILE="${CODEX_USAGE_CACHE_FILE:-${__CDX_CLIPROXY_DIR}/logs/codex-usage.latest.json}"
-    [[ -n "${AI_USAGE_TOOL:-}" ]] || export AI_USAGE_TOOL="${__CDX_CLIPROXY_DIR}/ai-usage"
-    [[ -n "${AI_USAGE_LIVE_TOOL:-}" ]] || export AI_USAGE_LIVE_TOOL="${__CDX_CLIPROXY_DIR}/ai-usage-live"
-  fi
-  unset __CDX_CLIPROXY_DIR
+# Auto-detect split cli-proxy-plus repo/state layout if not already set.
+__CDX_CLIPROXY_STATE_DIR="${CLIPROXY_STATE_HOME:-${__CDX_BASE_HOME}/cli-proxy-plus}"
+__CDX_CLIPROXY_REPO_DIR="${CLIPROXY_REPO_HOME:-${__CDX_BASE_HOME}/Developer/cli-proxy-plus}"
+if [[ ! -x "${__CDX_CLIPROXY_REPO_DIR}/codex-usage" && -x "${__CDX_CLIPROXY_STATE_DIR}/codex-usage" ]]; then
+  __CDX_CLIPROXY_REPO_DIR="${__CDX_CLIPROXY_STATE_DIR}"
 fi
+if [[ ! -d "${__CDX_CLIPROXY_STATE_DIR}/logs" && -d "${__CDX_CLIPROXY_REPO_DIR}/logs" ]]; then
+  __CDX_CLIPROXY_STATE_DIR="${__CDX_CLIPROXY_REPO_DIR}"
+fi
+if [[ -z "${CODEX_QUOTA_TOOL:-}" && -x "${__CDX_CLIPROXY_REPO_DIR}/codex-usage" ]]; then
+  export CODEX_QUOTA_TOOL="${__CDX_CLIPROXY_REPO_DIR}/codex-usage"
+fi
+if [[ -z "${CODEX_USAGE_CACHE_FILE:-}" && -d "${__CDX_CLIPROXY_STATE_DIR}/logs" ]]; then
+  export CODEX_USAGE_CACHE_FILE="${__CDX_CLIPROXY_STATE_DIR}/logs/codex-usage.latest.json"
+fi
+if [[ -z "${AI_USAGE_TOOL:-}" && -x "${__CDX_CLIPROXY_REPO_DIR}/ai-usage" ]]; then
+  export AI_USAGE_TOOL="${__CDX_CLIPROXY_REPO_DIR}/ai-usage"
+fi
+if [[ -z "${AI_USAGE_LIVE_TOOL:-}" && -x "${__CDX_CLIPROXY_REPO_DIR}/ai-usage-live" ]]; then
+  export AI_USAGE_LIVE_TOOL="${__CDX_CLIPROXY_REPO_DIR}/ai-usage-live"
+fi
+unset __CDX_CLIPROXY_STATE_DIR
+unset __CDX_CLIPROXY_REPO_DIR
 unset __CDX_BASE_HOME
 
 cdx() {

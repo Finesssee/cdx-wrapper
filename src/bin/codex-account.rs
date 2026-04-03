@@ -1294,10 +1294,10 @@ fn session_summary(env: &Env) -> Result<(usize, String)> {
     let mut latest: Option<std::time::SystemTime> = None;
     visit_jsonl_files(&env.global_sessions_dir, &mut |path| {
         count += 1;
-        if let Ok(meta) = path.metadata() {
-            if let Ok(mtime) = meta.modified() {
-                latest = latest.map(|current| current.max(mtime)).or(Some(mtime));
-            }
+        if let Ok(meta) = path.metadata()
+            && let Ok(mtime) = meta.modified()
+        {
+            latest = latest.map(|current| current.max(mtime)).or(Some(mtime));
         }
         Ok(())
     })?;
@@ -1431,22 +1431,43 @@ fn find_command(name: &str) -> Result<PathBuf> {
     which::which(name).with_context(|| format!("failed to locate {name}"))
 }
 
-fn detected_cliproxy_home() -> Option<PathBuf> {
+fn cliproxy_repo_home() -> Option<PathBuf> {
     let base_home = default_base_home();
-    let path = env::var("CLIPROXY_HOME")
-        .ok()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| base_home.join("cli-proxy-plus"));
-    path.join("codex-usage")
-        .exists()
-        .then_some(path.canonicalize().unwrap_or(path))
+    let candidates = [
+        env::var("CLIPROXY_REPO_HOME").ok().map(PathBuf::from),
+        env::var("CLIPROXY_HOME").ok().map(PathBuf::from),
+        Some(base_home.join("Developer").join("cli-proxy-plus")),
+        Some(base_home.join("cli-proxy-plus")),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        if candidate.join("codex-usage").exists() {
+            return Some(candidate.canonicalize().unwrap_or(candidate));
+        }
+    }
+    None
+}
+
+fn cliproxy_state_home() -> Option<PathBuf> {
+    let base_home = default_base_home();
+    let candidates = [
+        env::var("CLIPROXY_STATE_HOME").ok().map(PathBuf::from),
+        env::var("CLIPROXY_HOME").ok().map(PathBuf::from),
+        Some(base_home.join("cli-proxy-plus")),
+        Some(base_home.join("Developer").join("cli-proxy-plus")),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        if candidate.join("logs").exists() || candidate.join("auths").exists() {
+            return Some(candidate.canonicalize().unwrap_or(candidate));
+        }
+    }
+    None
 }
 
 fn quota_tool() -> Option<PathBuf> {
     env::var("CODEX_QUOTA_TOOL")
         .ok()
         .map(PathBuf::from)
-        .or_else(|| detected_cliproxy_home().map(|path| path.join("codex-usage")))
+        .or_else(|| cliproxy_repo_home().map(|path| path.join("codex-usage")))
 }
 
 fn usage_tool(live: bool) -> Option<PathBuf> {
@@ -1454,12 +1475,12 @@ fn usage_tool(live: bool) -> Option<PathBuf> {
         env::var("AI_USAGE_LIVE_TOOL")
             .ok()
             .map(PathBuf::from)
-            .or_else(|| detected_cliproxy_home().map(|path| path.join("ai-usage-live")))
+            .or_else(|| cliproxy_repo_home().map(|path| path.join("ai-usage-live")))
     } else {
         env::var("AI_USAGE_TOOL")
             .ok()
             .map(PathBuf::from)
-            .or_else(|| detected_cliproxy_home().map(|path| path.join("ai-usage")))
+            .or_else(|| cliproxy_repo_home().map(|path| path.join("ai-usage")))
     }
 }
 
@@ -1512,7 +1533,7 @@ fn run_capture_json(command: &mut Command, context: &str) -> Result<Value> {
     if !output.status.success() {
         bail!(
             "{context}: {}",
-            String::from_utf8_lossy(&output.stderr).trim().to_string()
+            String::from_utf8_lossy(&output.stderr).trim()
         );
     }
     serde_json::from_slice(&output.stdout)
@@ -1600,13 +1621,13 @@ fn run_doctor_text(env: &Env) -> Result<()> {
             println!("WARN  active-account: {active} (not a saved account anymore)");
         }
     }
-    if let Some(touched) = payload.get("touched_account").and_then(Value::as_str) {
-        if !touched.is_empty() {
-            if list_accounts(env)?.iter().any(|account| account == touched) {
-                println!("OK    touched-account: {touched}");
-            } else {
-                println!("WARN  touched-account: {touched} (not a saved account anymore)");
-            }
+    if let Some(touched) = payload.get("touched_account").and_then(Value::as_str)
+        && !touched.is_empty()
+    {
+        if list_accounts(env)?.iter().any(|account| account == touched) {
+            println!("OK    touched-account: {touched}");
+        } else {
+            println!("WARN  touched-account: {touched} (not a saved account anymore)");
         }
     }
 
@@ -1760,15 +1781,15 @@ fn run_doctor_text(env: &Env) -> Result<()> {
     } else {
         println!("INFO  mcp-janitor: unsupported on this platform");
     }
-    if let Some(log_path) = janitor.get("log_path").and_then(Value::as_str) {
-        if !log_path.is_empty() {
-            println!("INFO  mcp-janitor-log: {log_path}");
-        }
+    if let Some(log_path) = janitor.get("log_path").and_then(Value::as_str)
+        && !log_path.is_empty()
+    {
+        println!("INFO  mcp-janitor-log: {log_path}");
     }
-    if let Some(last_periodic) = mcp.get("last_periodic_run").and_then(Value::as_str) {
-        if !last_periodic.is_empty() {
-            println!("INFO  mcp-last-periodic-run: {last_periodic}");
-        }
+    if let Some(last_periodic) = mcp.get("last_periodic_run").and_then(Value::as_str)
+        && !last_periodic.is_empty()
+    {
+        println!("INFO  mcp-last-periodic-run: {last_periodic}");
     }
     if let Some(unmanaged_servers) = mcp.get("unmanaged_servers").and_then(Value::as_array) {
         for server in unmanaged_servers {
@@ -2505,6 +2526,7 @@ fn run_passthrough_app_server(
     Ok(exit_code(status.code()))
 }
 
+#[allow(clippy::result_large_err)]
 fn handle_websocket_connection(
     env: &Env,
     account: &str,
@@ -2637,7 +2659,7 @@ fn handle_websocket_connection(
                     }
                     if forward_to_client {
                         websocket
-                            .send(WsMessage::Text(message.into()))
+                            .send(WsMessage::Text(message))
                             .map_err(|err| anyhow!("failed to send websocket frame: {err}"))?;
                     }
                 }
@@ -2842,6 +2864,7 @@ fn rewrite_app_server_args_for_stdio(args: &[OsString]) -> Vec<OsString> {
     rewritten
 }
 
+#[allow(clippy::result_large_err)]
 fn authorize_websocket_request(
     request: &WsRequest,
     response: WsResponse,
@@ -3474,15 +3497,14 @@ fn update_ledger_from_server_message(
             guard.rate_limits = parse_rate_limits_snapshot(params.get("rateLimits"));
         }
         "thread/started" => {
-            if let Some(thread) = params.get("thread").and_then(parse_thread_summary) {
-                if !guard
+            if let Some(thread) = params.get("thread").and_then(parse_thread_summary)
+                && !guard
                     .threads
                     .iter()
                     .any(|item| item.thread_id == thread.thread_id)
-                {
-                    guard.threads.push(thread);
-                    guard.thread_count = guard.threads.len() as u64;
-                }
+            {
+                guard.threads.push(thread);
+                guard.thread_count = guard.threads.len() as u64;
             }
         }
         "turn/started" | "turn/completed" => {
@@ -3868,12 +3890,12 @@ fn quota_cache_file() -> Option<PathBuf> {
         .ok()
         .map(PathBuf::from)
         .or_else(|| {
-            detected_cliproxy_home().map(|path| path.join("logs").join("codex-usage.latest.json"))
+            cliproxy_state_home().map(|path| path.join("logs").join("codex-usage.latest.json"))
         })
 }
 
 fn cliproxy_auth_dir() -> Option<PathBuf> {
-    detected_cliproxy_home().map(|path| path.join("auths"))
+    cliproxy_state_home().map(|path| path.join("auths"))
 }
 
 fn decode_jwt_claims(token: &str) -> Option<Value> {
@@ -4448,18 +4470,18 @@ fn run_resume(env: &Env, account: &str, args: Vec<OsString>) -> Result<ExitCode>
 fn run_smart_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
     if let Some(first) = args.first() {
         let target = first.to_string_lossy().to_string();
-        if !target.starts_with('-') {
-            if let Some((session_id, account)) = resolve_pinned_resume(env, &target)? {
-                let mut rest = vec![OsString::from(session_id)];
-                rest.extend_from_slice(&args[1..]);
-                return run_resume(env, &account, rest);
-            }
+        if !target.starts_with('-')
+            && let Some((session_id, account)) = resolve_pinned_resume(env, &target)?
+        {
+            let mut rest = vec![OsString::from(session_id)];
+            rest.extend_from_slice(&args[1..]);
+            return run_resume(env, &account, rest);
         }
     }
-    if let Some(active) = active_account(env) {
-        if should_use_active_account_for_smart_resume(env, &active)? {
-            return run_resume(env, &active, args);
-        }
+    if let Some(active) = active_account(env)
+        && should_use_active_account_for_smart_resume(env, &active)?
+    {
+        return run_resume(env, &active, args);
     }
     if let Some(best) = best_account_for_smart_resume(env)? {
         return run_resume(env, &best, args);
@@ -4662,25 +4684,25 @@ fn fallback_to_legacy(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
     let mut command = Command::new(legacy);
     command.args(args);
     command.env("REAL_HOME", &env.base_home);
-    if env::var_os("CODEX_QUOTA_TOOL").is_none() {
-        if let Some(path) = quota_tool() {
-            command.env("CODEX_QUOTA_TOOL", path);
-        }
+    if env::var_os("CODEX_QUOTA_TOOL").is_none()
+        && let Some(path) = quota_tool()
+    {
+        command.env("CODEX_QUOTA_TOOL", path);
     }
-    if env::var_os("CODEX_USAGE_CACHE_FILE").is_none() {
-        if let Some(path) = quota_cache_file() {
-            command.env("CODEX_USAGE_CACHE_FILE", path);
-        }
+    if env::var_os("CODEX_USAGE_CACHE_FILE").is_none()
+        && let Some(path) = quota_cache_file()
+    {
+        command.env("CODEX_USAGE_CACHE_FILE", path);
     }
-    if env::var_os("AI_USAGE_TOOL").is_none() {
-        if let Some(path) = usage_tool(false) {
-            command.env("AI_USAGE_TOOL", path);
-        }
+    if env::var_os("AI_USAGE_TOOL").is_none()
+        && let Some(path) = usage_tool(false)
+    {
+        command.env("AI_USAGE_TOOL", path);
     }
-    if env::var_os("AI_USAGE_LIVE_TOOL").is_none() {
-        if let Some(path) = usage_tool(true) {
-            command.env("AI_USAGE_LIVE_TOOL", path);
-        }
+    if env::var_os("AI_USAGE_LIVE_TOOL").is_none()
+        && let Some(path) = usage_tool(true)
+    {
+        command.env("AI_USAGE_LIVE_TOOL", path);
     }
     let status = command.status()?;
     Ok(exit_code(status.code()))
@@ -4699,22 +4721,17 @@ fn detect_repo_root() -> Result<Option<PathBuf>> {
     }
     let exe = current_binary()?;
     let exe = exe.canonicalize().unwrap_or(exe);
-    if let Some(parent) = exe.parent() {
-        if parent
+    if let Some(parent) = exe.parent()
+        && parent
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name == "release" || name == "debug")
-        {
-            if let Some(target_dir) = parent.parent() {
-                if target_dir.file_name().and_then(|name| name.to_str()) == Some("target") {
-                    if let Some(repo_root) = target_dir.parent() {
-                        if repo_root.join("Cargo.toml").exists() {
-                            return Ok(Some(repo_root.to_path_buf()));
-                        }
-                    }
-                }
-            }
-        }
+        && let Some(target_dir) = parent.parent()
+        && target_dir.file_name().and_then(|name| name.to_str()) == Some("target")
+        && let Some(repo_root) = target_dir.parent()
+        && repo_root.join("Cargo.toml").exists()
+    {
+        return Ok(Some(repo_root.to_path_buf()));
     }
     let cwd = env::current_dir()?;
     if cwd.join("Cargo.toml").exists() {
@@ -4791,10 +4808,10 @@ fn detect_shell_kind() -> Result<ShellKind> {
     if let Ok(value) = env::var("CDX_WRAPPER_SHELL") {
         return ShellKind::parse(&value);
     }
-    if let Ok(shell) = env::var("SHELL") {
-        if let Some(name) = Path::new(&shell).file_name().and_then(|name| name.to_str()) {
-            return ShellKind::parse(name);
-        }
+    if let Ok(shell) = env::var("SHELL")
+        && let Some(name) = Path::new(&shell).file_name().and_then(|name| name.to_str())
+    {
+        return ShellKind::parse(name);
     }
     Ok(ShellKind::Zsh)
 }
@@ -4921,7 +4938,7 @@ fn link_or_copy(src: &Path, dst: &Path) -> Result<()> {
 }
 
 fn remove_path_if_exists(path: &Path) -> Result<()> {
-    if !path.exists() && !path.symlink_metadata().is_ok() {
+    if !path.exists() && path.symlink_metadata().is_err() {
         return Ok(());
     }
     let meta = fs::symlink_metadata(path)?;

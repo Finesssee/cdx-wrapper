@@ -218,12 +218,11 @@ impl App {
     fn run(&mut self, terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result<()> {
         while !self.should_quit {
             terminal.draw(|frame| self.draw(frame))?;
-            if event::poll(Duration::from_millis(250))? {
-                if let Event::Key(key) = event::read()? {
-                    if key.kind == KeyEventKind::Press {
-                        self.handle_key(key)?;
-                    }
-                }
+            if event::poll(Duration::from_millis(250))?
+                && let Event::Key(key) = event::read()?
+                && key.kind == KeyEventKind::Press
+            {
+                self.handle_key(key)?;
             }
         }
         Ok(())
@@ -436,10 +435,9 @@ impl App {
             .filtered_indices
             .iter()
             .any(|idx| self.accounts[*idx].account == self.selected_account)
+            && let Some(idx) = self.filtered_indices.first()
         {
-            if let Some(idx) = self.filtered_indices.first() {
-                self.selected_account = self.accounts[*idx].account.clone();
-            }
+            self.selected_account = self.accounts[*idx].account.clone();
         }
     }
 
@@ -1218,9 +1216,8 @@ fn quota_row(
         .unwrap_or_default();
     let state = if plan_type == "free" {
         "FREE"
-    } else if alerts.iter().any(|item| item == "weekly-exhausted") {
-        "STOP"
-    } else if quota.get("allowed").and_then(Value::as_bool) == Some(false)
+    } else if alerts.iter().any(|item| item == "weekly-exhausted")
+        || quota.get("allowed").and_then(Value::as_bool) == Some(false)
         || quota.get("limit_reached").and_then(Value::as_bool) == Some(true)
     {
         "STOP"
