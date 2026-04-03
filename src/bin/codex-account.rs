@@ -6267,6 +6267,10 @@ mod tests {
         }
     }
 
+    fn canonicalize_for_assert(path: PathBuf) -> PathBuf {
+        path.canonicalize().unwrap_or(path)
+    }
+
     fn write_test_account(env: &Env, account: &str, metadata: &Value) {
         let home = env.account_home(account);
         fs::create_dir_all(home.join(".codex")).expect("create codex dir");
@@ -7032,23 +7036,25 @@ mod tests {
 
         assert_eq!(
             quota_tool().as_deref(),
-            Some(cliproxy.join("codex-usage").as_path())
+            Some(canonicalize_for_assert(cliproxy.join("codex-usage")).as_path())
         );
         assert_eq!(
             usage_tool(false).as_deref(),
-            Some(cliproxy.join("ai-usage").as_path())
+            Some(canonicalize_for_assert(cliproxy.join("ai-usage")).as_path())
         );
         assert_eq!(
             usage_tool(true).as_deref(),
-            Some(cliproxy.join("ai-usage-live").as_path())
+            Some(canonicalize_for_assert(cliproxy.join("ai-usage-live")).as_path())
         );
         assert_eq!(
             quota_cache_file().as_deref(),
             Some(
-                cliproxy
+                canonicalize_for_assert(
+                    cliproxy
                     .join("logs")
                     .join("codex-usage.latest.json")
-                    .as_path()
+                )
+                .as_path()
             )
         );
 
