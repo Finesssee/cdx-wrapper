@@ -391,6 +391,7 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     let env = Env::new()?;
+    maybe_auto_import_cliproxy(&env, cli.command.as_ref())?;
     match cli.command {
         Some(Commands::ShellInit { shell }) => {
             let shell = ShellKind::parse(&shell)?;
@@ -596,6 +597,44 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn cliproxy_auto_import_enabled() -> bool {
+    env::var("CODEX_AUTO_IMPORT_CLIPROXY")
+        .ok()
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(true)
+}
+
+fn should_auto_import_cliproxy(command: Option<&Commands>) -> bool {
+    if !cliproxy_auto_import_enabled() {
+        return false;
+    }
+    !matches!(
+        command,
+        Some(Commands::ShellInit { .. })
+            | Some(Commands::Install)
+            | Some(Commands::Uninstall)
+            | Some(Commands::ImportCliproxy { .. })
+            | Some(Commands::AppServerProbe { .. })
+            | Some(Commands::AppServerDiscover { .. })
+    )
+}
+
+fn maybe_auto_import_cliproxy(env: &Env, command: Option<&Commands>) -> Result<()> {
+    if !should_auto_import_cliproxy(command) {
+        return Ok(());
+    }
+    if cliproxy_auth_dir().is_none() {
+        return Ok(());
+    }
+    auto_import_cliproxy_new_accounts(env, Vec::new())?;
+    Ok(())
 }
 
 impl Env {
@@ -4137,57 +4176,7 @@ fn run_import_cliproxy(
     json_output: bool,
     account_filters: Vec<String>,
 ) -> Result<ExitCode> {
-    let auth_dir = cliproxy_auth_dir()
-        .ok_or_else(|| anyhow!("cli-proxy-plus auth dir not found; set CLIPROXY_HOME if needed"))?;
-    let mut rows = Vec::new();
-    let mut existing = existing_accounts_by_identity(env)?;
-
-    for entry in fs::read_dir(&auth_dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        let file_name = entry.file_name().to_string_lossy().to_string();
-        if !file_name.starts_with("codex-") || !file_name.ends_with(".json") {
-            continue;
-        }
-        let path = entry.path();
-        let export = match serde_json::from_str::<CliproxyCodexExport>(&fs::read_to_string(&path)?)
-        {
-            Ok(export) => export,
-            Err(_) => {
-                rows.push(CliproxyImportRow {
-                    file: file_name,
-                    source_account: String::new(),
-                    email: String::new(),
-                    disposition: CliproxyImportDisposition::Stale,
-                    existing_account: None,
-                    imported_account: None,
-                    reason: "invalid cliproxy codex export".to_string(),
-                });
-                continue;
-            }
-        };
-        if !cliproxy_matches_filters(&export, &account_filters) {
-            continue;
-        }
-        let mut row = classify_cliproxy_export(env, &existing, &export, &file_name);
-        if apply && row.disposition == CliproxyImportDisposition::New {
-            import_cliproxy_export(env, &export, &row.source_account)?;
-            row.imported_account = Some(row.source_account.clone());
-            existing.push((
-                row.source_account.clone(),
-                read_metadata(&env.metadata_file(&row.source_account)),
-            ));
-        }
-        rows.push(row);
-    }
-
-    rows.sort_by(|left, right| {
-        left.source_account
-            .cmp(&right.source_account)
-            .then_with(|| left.file.cmp(&right.file))
-    });
+    let (auth_dir, rows) = collect_cliproxy_import_rows(env, apply, &account_filters)?;
 
     if json_output {
         println!(
@@ -4229,6 +4218,74 @@ fn run_import_cliproxy(
         println!("Run with --apply to import rows classified as new.");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn collect_cliproxy_import_rows(
+    env: &Env,
+    apply: bool,
+    account_filters: &[String],
+) -> Result<(PathBuf, Vec<CliproxyImportRow>)> {
+    let auth_dir = cliproxy_auth_dir()
+        .ok_or_else(|| anyhow!("cli-proxy-plus auth dir not found; set CLIPROXY_HOME if needed"))?;
+    let mut rows = Vec::new();
+    let mut existing = existing_accounts_by_identity(env)?;
+
+    for entry in fs::read_dir(&auth_dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        if !file_name.starts_with("codex-") || !file_name.ends_with(".json") {
+            continue;
+        }
+        let path = entry.path();
+        let export = match serde_json::from_str::<CliproxyCodexExport>(&fs::read_to_string(&path)?)
+        {
+            Ok(export) => export,
+            Err(_) => {
+                rows.push(CliproxyImportRow {
+                    file: file_name,
+                    source_account: String::new(),
+                    email: String::new(),
+                    disposition: CliproxyImportDisposition::Stale,
+                    existing_account: None,
+                    imported_account: None,
+                    reason: "invalid cliproxy codex export".to_string(),
+                });
+                continue;
+            }
+        };
+        if !cliproxy_matches_filters(&export, account_filters) {
+            continue;
+        }
+        let mut row = classify_cliproxy_export(env, &existing, &export, &file_name);
+        if apply && row.disposition == CliproxyImportDisposition::New {
+            import_cliproxy_export(env, &export, &row.source_account)?;
+            row.imported_account = Some(row.source_account.clone());
+            existing.push((
+                row.source_account.clone(),
+                read_metadata(&env.metadata_file(&row.source_account)),
+            ));
+        }
+        rows.push(row);
+    }
+
+    rows.sort_by(|left, right| {
+        left.source_account
+            .cmp(&right.source_account)
+            .then_with(|| left.file.cmp(&right.file))
+    });
+
+    Ok((auth_dir, rows))
+}
+
+fn auto_import_cliproxy_new_accounts(
+    env: &Env,
+    account_filters: Vec<String>,
+) -> Result<Vec<CliproxyImportRow>> {
+    let (_, rows) = collect_cliproxy_import_rows(env, true, &account_filters)?;
+    Ok(rows)
 }
 
 fn quota_cache_max_age_seconds() -> u64 {
@@ -5366,6 +5423,54 @@ mod tests {
         );
         assert_eq!(row.disposition, CliproxyImportDisposition::Conflict);
         assert_eq!(row.existing_account.as_deref(), Some("existing"));
+    }
+
+    #[test]
+    fn auto_import_cliproxy_brings_new_account_into_cdx() {
+        let _guard = env_lock();
+        let env = test_env("cliproxy-auto-import");
+        let cliproxy = env.base_home.join("cli-proxy-plus").join("auths");
+        fs::create_dir_all(env.base_home.join("cli-proxy-plus")).expect("create cliproxy root");
+        fs::write(
+            env.base_home.join("cli-proxy-plus").join("codex-usage"),
+            "#!/bin/sh\n",
+        )
+        .expect("write codex-usage");
+        write_cliproxy_export(
+            &cliproxy.join("codex-auto.json"),
+            &json!({
+                "type": "codex",
+                "provider": "codex",
+                "source": "cdx",
+                "source_account": "auto-foreign-account",
+                "email": "auto@example.com",
+                "label": "auto@example.com",
+                "account_id": "acct-auto",
+                "auth_mode": "chatgpt",
+                "last_refresh": "2026-04-03T00:00:00Z",
+                "access_token": "access",
+                "refresh_token": "refresh",
+                "id_token": "header.payload.sig",
+                "lane_key": "plus",
+                "last_known_plan_type": "plus"
+            }),
+        );
+
+        unsafe {
+            std::env::set_var("CLIPROXY_HOME", env.base_home.join("cli-proxy-plus"));
+        }
+        maybe_auto_import_cliproxy(&env, Some(&Commands::List { json: false }))
+            .expect("auto import succeeds");
+        unsafe {
+            std::env::remove_var("CLIPROXY_HOME");
+        }
+
+        assert!(env.auth_file("auto-foreign-account").exists());
+        assert!(
+            list_accounts(&env)
+                .expect("list accounts")
+                .contains(&"auto-foreign-account".to_string())
+        );
     }
 
     #[test]
