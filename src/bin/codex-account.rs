@@ -11,13 +11,15 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine as _;
 use cdx_wrapper::{
+    ShellKind,
     app_server::{
         AppServerAccountSnapshot, AppServerInstanceLedger, AppServerProbeRecord,
         AppServerRateLimitSnapshot, AppServerRateWindow, AppServerThreadSummary, instance_path,
         load_instances, load_probe, now_rfc3339, probe_path, write_instance, write_probe,
     },
-    ShellKind, codex_shell_init, default_base_home,
+    codex_shell_init, default_base_home,
     runtime_health::{CleanupMode, RuntimeHealthReport},
 };
 use chrono::{DateTime, Local, Utc};
@@ -173,6 +175,14 @@ enum Commands {
         force: bool,
         archive: String,
     },
+    ImportCliproxy {
+        #[arg(long)]
+        apply: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long = "account")]
+        account_filters: Vec<String>,
+    },
     Remove {
         #[arg(long)]
         force: bool,
@@ -264,6 +274,68 @@ struct AuthSummaryRow {
     owner_machine: String,
     fresh_here: bool,
     hot: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CliproxyCodexExport {
+    #[serde(default)]
+    access_token: String,
+    #[serde(default)]
+    refresh_token: String,
+    #[serde(default)]
+    id_token: String,
+    #[serde(default)]
+    account_id: String,
+    #[serde(default)]
+    auth_mode: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    last_refresh: String,
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    source_account: String,
+    #[serde(default)]
+    source_path: String,
+    #[serde(default)]
+    identity_key: String,
+    #[serde(default)]
+    lane_key: String,
+    #[serde(default)]
+    lane_source: String,
+    #[serde(default)]
+    lane_last_confirmed_at: String,
+    #[serde(default)]
+    last_known_plan_tier: String,
+    #[serde(default)]
+    last_known_plan_type: String,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum CliproxyImportDisposition {
+    New,
+    Managed,
+    Conflict,
+    Stale,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct CliproxyImportRow {
+    file: String,
+    source_account: String,
+    email: String,
+    disposition: CliproxyImportDisposition,
+    existing_account: Option<String>,
+    imported_account: Option<String>,
+    reason: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -482,6 +554,11 @@ fn run() -> Result<ExitCode> {
             args.push(OsString::from(archive));
             fallback_to_legacy(&env, args)
         }
+        Some(Commands::ImportCliproxy {
+            apply,
+            json,
+            account_filters,
+        }) => run_import_cliproxy(&env, apply, json, account_filters),
         Some(Commands::Remove { force, account }) => {
             let mut args = vec![OsString::from("remove")];
             if force {
@@ -921,13 +998,15 @@ fn normalized_metadata_entitlements(meta: &Metadata) -> Vec<MetadataEntitlement>
         || !meta.last_known_plan_type.trim().is_empty()
         || !meta.lane_last_confirmed_at.trim().is_empty()
     {
-        by_key.entry(bootstrap_lane.clone()).or_insert_with(|| MetadataEntitlement {
-            entitlement_key: bootstrap_lane.clone(),
-            lane_key: bootstrap_lane,
-            lane_source: meta.lane_source.trim().to_string(),
-            lane_last_confirmed_at: meta.lane_last_confirmed_at.trim().to_string(),
-            last_known_plan_type: meta.last_known_plan_type.trim().to_string(),
-        });
+        by_key
+            .entry(bootstrap_lane.clone())
+            .or_insert_with(|| MetadataEntitlement {
+                entitlement_key: bootstrap_lane.clone(),
+                lane_key: bootstrap_lane,
+                lane_source: meta.lane_source.trim().to_string(),
+                lane_last_confirmed_at: meta.lane_last_confirmed_at.trim().to_string(),
+                last_known_plan_type: meta.last_known_plan_type.trim().to_string(),
+            });
     }
     by_key.into_values().collect()
 }
@@ -982,13 +1061,14 @@ fn metadata_identity_key(meta: &Metadata) -> String {
 fn metadata_lane_key(meta: &Metadata) -> String {
     if !meta.lane_key.trim().is_empty() {
         normalize_lane_key(&meta.lane_key)
-    } else if let Some(entitlement) = normalized_metadata_entitlements(meta)
-        .into_iter()
-        .max_by(|left, right| {
-            left.lane_last_confirmed_at
-                .cmp(&right.lane_last_confirmed_at)
-                .then(left.entitlement_key.cmp(&right.entitlement_key))
-        })
+    } else if let Some(entitlement) =
+        normalized_metadata_entitlements(meta)
+            .into_iter()
+            .max_by(|left, right| {
+                left.lane_last_confirmed_at
+                    .cmp(&right.lane_last_confirmed_at)
+                    .then(left.entitlement_key.cmp(&right.entitlement_key))
+            })
     {
         entitlement.lane_key
     } else if !meta.last_known_plan_tier.trim().is_empty() {
@@ -2298,9 +2378,18 @@ fn run_stdio_app_server(
     }
     persist_instance_ledger(env, ledger)?;
 
-    let mut child_stdin = child.stdin.take().ok_or_else(|| anyhow!("missing child stdin"))?;
-    let child_stdout = child.stdout.take().ok_or_else(|| anyhow!("missing child stdout"))?;
-    let child_stderr = child.stderr.take().ok_or_else(|| anyhow!("missing child stderr"))?;
+    let mut child_stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow!("missing child stdin"))?;
+    let child_stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow!("missing child stdout"))?;
+    let child_stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| anyhow!("missing child stderr"))?;
     let ledger_for_stdout = Arc::clone(ledger);
     let base_home = env.base_home.clone();
 
@@ -2407,9 +2496,18 @@ fn handle_websocket_connection(
     }
     persist_instance_ledger(env, ledger)?;
 
-    let mut child_stdin = child.stdin.take().ok_or_else(|| anyhow!("missing child stdin"))?;
-    let child_stdout = child.stdout.take().ok_or_else(|| anyhow!("missing child stdout"))?;
-    let child_stderr = child.stderr.take().ok_or_else(|| anyhow!("missing child stderr"))?;
+    let mut child_stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow!("missing child stdin"))?;
+    let child_stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow!("missing child stdout"))?;
+    let child_stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| anyhow!("missing child stderr"))?;
     let (stdout_tx, stdout_rx) = mpsc::channel::<String>();
     let stdout_thread = thread::spawn(move || -> Result<()> {
         let mut reader = BufReader::new(child_stdout);
@@ -2457,9 +2555,11 @@ fn handle_websocket_connection(
                         if value.get("method").is_some() && value.get("id").is_none() {
                             update_ledger_from_server_message(ledger, &value);
                             persist_instance_ledger(env, ledger)?;
-                        } else if let Some(method) =
-                            update_ledger_from_server_response(ledger, &value, &mut pending_requests)
-                        {
+                        } else if let Some(method) = update_ledger_from_server_response(
+                            ledger,
+                            &value,
+                            &mut pending_requests,
+                        ) {
                             persist_instance_ledger(env, ledger)?;
                             if method == "initialize" && !sideband_seeded {
                                 send_sideband_request(
@@ -2489,9 +2589,9 @@ fn handle_websocket_connection(
                                 )?;
                                 sideband_seeded = true;
                             }
-                            if request_id_key(value.get("id")).is_some_and(|id| {
-                                id.starts_with("s:cdx-wrapper:")
-                            }) {
+                            if request_id_key(value.get("id"))
+                                .is_some_and(|id| id.starts_with("s:cdx-wrapper:"))
+                            {
                                 forward_to_client = false;
                             }
                         }
@@ -2617,9 +2717,7 @@ fn app_server_ws_bridge_config(args: &[OsString]) -> Result<Option<AppServerWsBr
             continue;
         }
         if text == "--ws-auth" {
-            ws_auth = iter
-                .next()
-                .map(|value| value.to_string_lossy().to_string());
+            ws_auth = iter.next().map(|value| value.to_string_lossy().to_string());
             continue;
         }
         if let Some(value) = text.strip_prefix("--ws-token-file=") {
@@ -2722,9 +2820,8 @@ fn authorize_websocket_request(
             if provided == Some(token.as_str()) {
                 Ok(response)
             } else {
-                let mut response = ErrorResponse::new(Some(
-                    "missing or invalid bearer token".to_string(),
-                ));
+                let mut response =
+                    ErrorResponse::new(Some("missing or invalid bearer token".to_string()));
                 *response.status_mut() = StatusCode::UNAUTHORIZED;
                 response.headers_mut().insert(
                     "content-type",
@@ -2783,7 +2880,8 @@ fn update_ledger_from_server_response(
         }
         "account/rateLimits/read" => {
             guard.rate_limits = parse_rate_limits_snapshot(result.get("rateLimits"));
-            guard.rate_limits_by_limit_id = parse_rate_limits_map(result.get("rateLimitsByLimitId"));
+            guard.rate_limits_by_limit_id =
+                parse_rate_limits_map(result.get("rateLimitsByLimitId"));
         }
         "thread/list" => {
             guard.threads = parse_thread_list(result.get("data"));
@@ -2820,15 +2918,17 @@ fn run_app_server_probe_command(
                 .rate_limits
                 .as_ref()
                 .and_then(|limits| limits.plan_type.clone())
-                .or_else(|| probe.account.as_ref().and_then(|account| account.plan_type.clone()))
+                .or_else(|| {
+                    probe
+                        .account
+                        .as_ref()
+                        .and_then(|account| account.plan_type.clone())
+                })
                 .unwrap_or_else(|| "unknown".to_string());
             let state = if probe.error.is_some() { "ERR" } else { "OK" };
             println!(
                 "{}\t{}\t{}\t{}",
-                probe.source_account,
-                probe.label,
-                plan,
-                state
+                probe.source_account, probe.label, plan, state
             );
         }
     }
@@ -2846,7 +2946,9 @@ fn run_app_server_discover_command(env: &Env, json_output: bool) -> Result<ExitC
                 instance.pid.unwrap_or_default(),
                 instance.transport,
                 instance.coverage,
-                instance.listen_url.unwrap_or_else(|| "stdio://".to_string())
+                instance
+                    .listen_url
+                    .unwrap_or_else(|| "stdio://".to_string())
             );
         }
     }
@@ -2930,7 +3032,8 @@ fn run_live_app_server_probe(env: &Env, account: &str) -> Result<AppServerProbeR
     let mut probe = base_probe_record(account, &meta);
     probe.account = parse_account_snapshot(account_value.get("account"));
     probe.rate_limits = parse_rate_limits_snapshot(rate_limits_value.get("rateLimits"));
-    probe.rate_limits_by_limit_id = parse_rate_limits_map(rate_limits_value.get("rateLimitsByLimitId"));
+    probe.rate_limits_by_limit_id =
+        parse_rate_limits_map(rate_limits_value.get("rateLimitsByLimitId"));
     probe.threads = parse_thread_list(thread_list_value.get("data"));
     if probe.rate_limits.is_none()
         && let Some(first) = probe.rate_limits_by_limit_id.values().next().cloned()
@@ -3063,19 +3166,24 @@ fn initial_instance_ledger(
         rate_limits_by_limit_id: probe
             .map(|probe| probe.rate_limits_by_limit_id.clone())
             .unwrap_or_default(),
-        thread_count: probe.map(|probe| probe.threads.len() as u64).unwrap_or_default(),
+        thread_count: probe
+            .map(|probe| probe.threads.len() as u64)
+            .unwrap_or_default(),
         turn_count: 0,
         total_tokens: 0,
         threads: probe.map(|probe| probe.threads.clone()).unwrap_or_default(),
     })
 }
 
-fn persist_instance_ledger(
-    env: &Env,
-    ledger: &Arc<Mutex<AppServerInstanceLedger>>,
-) -> Result<()> {
-    let snapshot = ledger.lock().expect("app-server ledger lock poisoned").clone();
-    write_instance(&instance_path(&env.base_home, &snapshot.instance_id), &snapshot)
+fn persist_instance_ledger(env: &Env, ledger: &Arc<Mutex<AppServerInstanceLedger>>) -> Result<()> {
+    let snapshot = ledger
+        .lock()
+        .expect("app-server ledger lock poisoned")
+        .clone();
+    write_instance(
+        &instance_path(&env.base_home, &snapshot.instance_id),
+        &snapshot,
+    )
 }
 
 fn app_server_transport(args: &[OsString]) -> String {
@@ -3220,7 +3328,9 @@ fn parse_rate_limits_snapshot(value: Option<&Value>) -> Option<AppServerRateLimi
     })
 }
 
-fn parse_rate_limits_map(value: Option<&Value>) -> std::collections::BTreeMap<String, AppServerRateLimitSnapshot> {
+fn parse_rate_limits_map(
+    value: Option<&Value>,
+) -> std::collections::BTreeMap<String, AppServerRateLimitSnapshot> {
     let mut snapshots = std::collections::BTreeMap::new();
     let Some(object) = value.and_then(Value::as_object) else {
         return snapshots;
@@ -3240,9 +3350,7 @@ fn parse_rate_window(value: Option<&Value>) -> Option<AppServerRateWindow> {
     Some(AppServerRateWindow {
         used_percent,
         remaining_percent: used_percent.map(|value| 100 - value),
-        window_duration_mins: object
-            .get("windowDurationMins")
-            .and_then(value_as_i64),
+        window_duration_mins: object.get("windowDurationMins").and_then(value_as_i64),
         resets_at: object
             .get("resetsAt")
             .and_then(value_as_i64)
@@ -3328,7 +3436,11 @@ fn update_ledger_from_server_message(
         }
         "thread/started" => {
             if let Some(thread) = params.get("thread").and_then(parse_thread_summary) {
-                if !guard.threads.iter().any(|item| item.thread_id == thread.thread_id) {
+                if !guard
+                    .threads
+                    .iter()
+                    .any(|item| item.thread_id == thread.thread_id)
+                {
                     guard.threads.push(thread);
                     guard.thread_count = guard.threads.len() as u64;
                 }
@@ -3383,11 +3495,15 @@ fn update_ledger_from_server_message(
 }
 
 fn value_as_i64(value: &Value) -> Option<i64> {
-    value.as_i64().or_else(|| value.as_f64().map(|value| value as i64))
+    value
+        .as_i64()
+        .or_else(|| value.as_f64().map(|value| value as i64))
 }
 
 fn value_as_u64(value: &Value) -> Option<u64> {
-    value.as_u64().or_else(|| value.as_i64().map(|value| value.max(0) as u64))
+    value
+        .as_u64()
+        .or_else(|| value.as_i64().map(|value| value.max(0) as u64))
 }
 
 fn value_to_compact_string(value: &Value) -> String {
@@ -3423,8 +3539,14 @@ impl AppServerRpcSession {
             .stderr(Stdio::null())
             .spawn()
             .context("failed to start codex app-server probe")?;
-        let stdin = child.stdin.take().ok_or_else(|| anyhow!("missing probe stdin"))?;
-        let stdout = child.stdout.take().ok_or_else(|| anyhow!("missing probe stdout"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow!("missing probe stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("missing probe stdout"))?;
         Ok(Self {
             child,
             stdin,
@@ -3464,7 +3586,10 @@ impl AppServerRpcSession {
                 continue;
             }
             if let Some(error) = message.get("error") {
-                bail!("app-server {method} failed: {}", value_to_compact_string(error));
+                bail!(
+                    "app-server {method} failed: {}",
+                    value_to_compact_string(error)
+                );
             }
             return Ok(message.get("result").cloned().unwrap_or(Value::Null));
         }
@@ -3478,7 +3603,8 @@ impl AppServerRpcSession {
     }
 
     fn send_payload(&mut self, payload: Value) -> Result<()> {
-        self.stdin.write_all(serde_json::to_string(&payload)?.as_bytes())?;
+        self.stdin
+            .write_all(serde_json::to_string(&payload)?.as_bytes())?;
         self.stdin.write_all(b"\n")?;
         self.stdin.flush()?;
         Ok(())
@@ -3663,6 +3789,448 @@ fn quota_cache_file() -> Option<PathBuf> {
         })
 }
 
+fn cliproxy_auth_dir() -> Option<PathBuf> {
+    detected_cliproxy_home().map(|path| path.join("auths"))
+}
+
+fn decode_jwt_claims(token: &str) -> Option<Value> {
+    let payload = token.split('.').nth(1)?;
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.as_bytes())
+        .ok()?;
+    serde_json::from_slice::<Value>(&decoded).ok()
+}
+
+fn cliproxy_export_email(export: &CliproxyCodexExport) -> String {
+    if !export.email.trim().is_empty() {
+        export.email.trim().to_ascii_lowercase()
+    } else {
+        decode_jwt_claims(&export.id_token)
+            .and_then(|claims| {
+                claims
+                    .get("email")
+                    .and_then(Value::as_str)
+                    .map(|value| value.trim().to_ascii_lowercase())
+            })
+            .unwrap_or_default()
+    }
+}
+
+fn cliproxy_export_plan_type(export: &CliproxyCodexExport) -> String {
+    if !export.last_known_plan_type.trim().is_empty() {
+        export.last_known_plan_type.trim().to_string()
+    } else if !export.last_known_plan_tier.trim().is_empty() {
+        export.last_known_plan_tier.trim().to_string()
+    } else if !export.lane_key.trim().is_empty() {
+        export.lane_key.trim().to_string()
+    } else {
+        decode_jwt_claims(&export.id_token)
+            .and_then(|claims| {
+                claims
+                    .get("https://api.openai.com/auth")
+                    .and_then(Value::as_object)
+                    .and_then(|auth| auth.get("chatgpt_plan_type"))
+                    .and_then(Value::as_str)
+                    .map(|value| value.trim().to_string())
+            })
+            .unwrap_or_default()
+    }
+}
+
+fn cliproxy_export_identity_key(export: &CliproxyCodexExport, email: &str) -> String {
+    if !export.identity_key.trim().is_empty() {
+        export.identity_key.trim().to_string()
+    } else if !export.account_id.trim().is_empty() {
+        format!("account:{}", export.account_id.trim())
+    } else if !email.trim().is_empty() {
+        format!("email:{}", email.trim().to_ascii_lowercase())
+    } else {
+        String::new()
+    }
+}
+
+fn cliproxy_export_lane_key(export: &CliproxyCodexExport) -> String {
+    normalize_lane_key(&cliproxy_export_plan_type(export))
+}
+
+fn cliproxy_matches_filters(export: &CliproxyCodexExport, filters: &[String]) -> bool {
+    if filters.is_empty() {
+        return true;
+    }
+    let email = cliproxy_export_email(export);
+    let source_account = export.source_account.to_ascii_lowercase();
+    filters.iter().all(|filter| {
+        let needle = filter.trim().to_ascii_lowercase();
+        !needle.is_empty()
+            && (source_account.contains(&needle)
+                || email.contains(&needle)
+                || export.label.to_ascii_lowercase().contains(&needle))
+    })
+}
+
+fn cliproxy_account_label(export: &CliproxyCodexExport) -> String {
+    let label = export.label.trim();
+    if !label.is_empty() {
+        label.to_string()
+    } else {
+        let email = cliproxy_export_email(export);
+        if !email.is_empty() {
+            email
+        } else if !export.source_account.trim().is_empty() {
+            export.source_account.trim().to_string()
+        } else {
+            "unknown".to_string()
+        }
+    }
+}
+
+fn cdx_auth_payload_from_cliproxy(export: &CliproxyCodexExport) -> Value {
+    json!({
+        "OPENAI_API_KEY": Value::Null,
+        "auth_mode": if export.auth_mode.trim().is_empty() { "chatgpt" } else { export.auth_mode.trim() },
+        "last_refresh": export.last_refresh.trim(),
+        "tokens": {
+            "access_token": export.access_token.trim(),
+            "refresh_token": export.refresh_token.trim(),
+            "id_token": export.id_token.trim(),
+            "account_id": export.account_id.trim(),
+        }
+    })
+}
+
+fn existing_accounts_by_identity(env: &Env) -> Result<Vec<(String, Metadata)>> {
+    let mut rows = Vec::new();
+    for account in list_accounts(env)? {
+        rows.push((account.clone(), read_metadata(&env.metadata_file(&account))));
+    }
+    Ok(rows)
+}
+
+fn classify_cliproxy_export(
+    env: &Env,
+    existing: &[(String, Metadata)],
+    export: &CliproxyCodexExport,
+    file_name: &str,
+) -> CliproxyImportRow {
+    let email = cliproxy_export_email(export);
+    let source_account = export.source_account.trim().to_string();
+    let identity_key = cliproxy_export_identity_key(export, &email);
+
+    if export.disabled
+        || export.access_token.trim().is_empty()
+        || export.refresh_token.trim().is_empty()
+        || export.id_token.trim().is_empty()
+        || source_account.is_empty()
+    {
+        return CliproxyImportRow {
+            file: file_name.to_string(),
+            source_account,
+            email,
+            disposition: CliproxyImportDisposition::Stale,
+            existing_account: None,
+            imported_account: None,
+            reason: "missing required auth fields or disabled export".to_string(),
+        };
+    }
+
+    if env.auth_file(&source_account).exists() {
+        let existing_meta = read_metadata(&env.metadata_file(&source_account));
+        let existing_identity = metadata_identity_key(&existing_meta);
+        if (!identity_key.is_empty() && existing_identity == identity_key)
+            || (!export.account_id.trim().is_empty()
+                && existing_meta.account_id.trim() == export.account_id.trim())
+            || (!email.is_empty() && existing_meta.email.eq_ignore_ascii_case(&email))
+        {
+            return CliproxyImportRow {
+                file: file_name.to_string(),
+                source_account,
+                email,
+                disposition: CliproxyImportDisposition::Managed,
+                existing_account: Some(export.source_account.trim().to_string()),
+                imported_account: None,
+                reason: "already managed by cdx".to_string(),
+            };
+        }
+        return CliproxyImportRow {
+            file: file_name.to_string(),
+            source_account,
+            email,
+            disposition: CliproxyImportDisposition::Conflict,
+            existing_account: Some(export.source_account.trim().to_string()),
+            imported_account: None,
+            reason: "source_account path already exists with different identity".to_string(),
+        };
+    }
+
+    if let Some((account, _)) = existing.iter().find(|(_, meta)| {
+        !export.account_id.trim().is_empty() && meta.account_id.trim() == export.account_id.trim()
+    }) {
+        return CliproxyImportRow {
+            file: file_name.to_string(),
+            source_account,
+            email,
+            disposition: CliproxyImportDisposition::Managed,
+            existing_account: Some(account.clone()),
+            imported_account: None,
+            reason: "matching account_id already managed by cdx".to_string(),
+        };
+    }
+
+    if !identity_key.is_empty()
+        && let Some((account, _)) = existing
+            .iter()
+            .find(|(_, meta)| metadata_identity_key(meta) == identity_key)
+    {
+        return CliproxyImportRow {
+            file: file_name.to_string(),
+            source_account,
+            email,
+            disposition: CliproxyImportDisposition::Managed,
+            existing_account: Some(account.clone()),
+            imported_account: None,
+            reason: "matching identity_key already managed by cdx".to_string(),
+        };
+    }
+
+    if !email.is_empty()
+        && let Some((account, meta)) = existing
+            .iter()
+            .find(|(_, meta)| meta.email.eq_ignore_ascii_case(&email))
+    {
+        let same_account_id = !export.account_id.trim().is_empty()
+            && meta.account_id.trim() == export.account_id.trim();
+        if same_account_id
+            || meta.account_id.trim().is_empty()
+            || export.account_id.trim().is_empty()
+        {
+            return CliproxyImportRow {
+                file: file_name.to_string(),
+                source_account,
+                email,
+                disposition: CliproxyImportDisposition::Managed,
+                existing_account: Some(account.clone()),
+                imported_account: None,
+                reason: "matching email already managed by cdx".to_string(),
+            };
+        }
+        return CliproxyImportRow {
+            file: file_name.to_string(),
+            source_account,
+            email,
+            disposition: CliproxyImportDisposition::Conflict,
+            existing_account: Some(account.clone()),
+            imported_account: None,
+            reason: "matching email has different account_id in cdx".to_string(),
+        };
+    }
+
+    CliproxyImportRow {
+        file: file_name.to_string(),
+        source_account,
+        email,
+        disposition: CliproxyImportDisposition::New,
+        existing_account: None,
+        imported_account: None,
+        reason: "new cliproxy codex export".to_string(),
+    }
+}
+
+fn import_cliproxy_export(env: &Env, export: &CliproxyCodexExport, account: &str) -> Result<()> {
+    let auth_path = env.auth_file(account);
+    let meta_path = env.metadata_file(account);
+    if auth_path.exists() {
+        bail!("target auth already exists for {}", account);
+    }
+    if let Some(parent) = auth_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(
+        &auth_path,
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&cdx_auth_payload_from_cliproxy(export))?
+        ),
+    )?;
+
+    let email = cliproxy_export_email(export);
+    let plan_type = cliproxy_export_plan_type(export);
+    let lane_key = cliproxy_export_lane_key(export);
+    let identity_key = cliproxy_export_identity_key(export, &email);
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let mut metadata = Metadata {
+        label: cliproxy_account_label(export),
+        email,
+        account_id: export.account_id.trim().to_string(),
+        identity_key,
+        lane_key: lane_key.clone(),
+        lane_source: if export.lane_source.trim().is_empty() {
+            "cliproxy_import".to_string()
+        } else {
+            export.lane_source.trim().to_string()
+        },
+        lane_last_confirmed_at: if export.lane_last_confirmed_at.trim().is_empty() {
+            now.clone()
+        } else {
+            export.lane_last_confirmed_at.trim().to_string()
+        },
+        last_known_plan_tier: lane_key.clone(),
+        note: "imported from cli-proxy-plus".to_string(),
+        favorite: false,
+        last_used_machine: String::new(),
+        last_used_at: String::new(),
+        last_known_plan_type: plan_type.clone(),
+        last_plan_seen_at: now.clone(),
+        free_plan_since: String::new(),
+        route_blocked_reason: String::new(),
+        entitlements: Vec::new(),
+    };
+    if !lane_key.is_empty() && lane_key != "unknown" {
+        let lane_source = metadata.lane_source.clone();
+        let lane_last_confirmed_at = metadata.lane_last_confirmed_at.clone();
+        upsert_metadata_entitlement(
+            &mut metadata,
+            &lane_key,
+            &lane_source,
+            &lane_last_confirmed_at,
+            &plan_type,
+        );
+    }
+    write_metadata(&meta_path, &metadata)?;
+    update_metadata_map(&meta_path, |object| {
+        object.insert(
+            "name".to_string(),
+            Value::String(export.name.trim().to_string()),
+        );
+        object.insert("plan".to_string(), Value::String(plan_type.clone()));
+        object.insert(
+            "auth_source".to_string(),
+            Value::String("cliproxy_import".to_string()),
+        );
+        object.insert(
+            "imported_from".to_string(),
+            Value::String("cli-proxy-plus".to_string()),
+        );
+        object.insert("imported_at".to_string(), Value::String(now.clone()));
+        object.insert(
+            "owner_machine".to_string(),
+            Value::String(current_machine()),
+        );
+        object.insert(
+            "source_account".to_string(),
+            Value::String(export.source_account.trim().to_string()),
+        );
+        object.insert(
+            "import_source".to_string(),
+            Value::String(export.source.trim().to_string()),
+        );
+        object.insert(
+            "import_source_path".to_string(),
+            Value::String(export.source_path.trim().to_string()),
+        );
+    })?;
+    Ok(())
+}
+
+fn run_import_cliproxy(
+    env: &Env,
+    apply: bool,
+    json_output: bool,
+    account_filters: Vec<String>,
+) -> Result<ExitCode> {
+    let auth_dir = cliproxy_auth_dir()
+        .ok_or_else(|| anyhow!("cli-proxy-plus auth dir not found; set CLIPROXY_HOME if needed"))?;
+    let mut rows = Vec::new();
+    let mut existing = existing_accounts_by_identity(env)?;
+
+    for entry in fs::read_dir(&auth_dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        if !file_name.starts_with("codex-") || !file_name.ends_with(".json") {
+            continue;
+        }
+        let path = entry.path();
+        let export = match serde_json::from_str::<CliproxyCodexExport>(&fs::read_to_string(&path)?)
+        {
+            Ok(export) => export,
+            Err(_) => {
+                rows.push(CliproxyImportRow {
+                    file: file_name,
+                    source_account: String::new(),
+                    email: String::new(),
+                    disposition: CliproxyImportDisposition::Stale,
+                    existing_account: None,
+                    imported_account: None,
+                    reason: "invalid cliproxy codex export".to_string(),
+                });
+                continue;
+            }
+        };
+        if !cliproxy_matches_filters(&export, &account_filters) {
+            continue;
+        }
+        let mut row = classify_cliproxy_export(env, &existing, &export, &file_name);
+        if apply && row.disposition == CliproxyImportDisposition::New {
+            import_cliproxy_export(env, &export, &row.source_account)?;
+            row.imported_account = Some(row.source_account.clone());
+            existing.push((
+                row.source_account.clone(),
+                read_metadata(&env.metadata_file(&row.source_account)),
+            ));
+        }
+        rows.push(row);
+    }
+
+    rows.sort_by(|left, right| {
+        left.source_account
+            .cmp(&right.source_account)
+            .then_with(|| left.file.cmp(&right.file))
+    });
+
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "apply": apply,
+                "auth_dir": auth_dir,
+                "rows": rows,
+            }))?
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    println!(
+        "{} cli-proxy-plus auths from {}",
+        if apply {
+            "Imported/reconciled"
+        } else {
+            "Scanned"
+        },
+        auth_dir.display()
+    );
+    for row in &rows {
+        let target = row
+            .imported_account
+            .as_ref()
+            .or(row.existing_account.as_ref())
+            .cloned()
+            .unwrap_or_else(|| "-".to_string());
+        println!(
+            "{:9} {:35} {:30} {}",
+            format!("{:?}", row.disposition).to_ascii_lowercase(),
+            row.source_account,
+            target,
+            row.reason
+        );
+    }
+    if !apply {
+        println!("Run with --apply to import rows classified as new.");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn quota_cache_max_age_seconds() -> u64 {
     env::var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS")
         .ok()
@@ -3703,10 +4271,7 @@ fn ensure_quota_cache_fresh() -> bool {
     quota_cache_is_fresh(&cache_path)
 }
 
-fn should_use_active_account_for_smart_resume(
-    env: &Env,
-    account: &str,
-) -> Result<bool> {
+fn should_use_active_account_for_smart_resume(env: &Env, account: &str) -> Result<bool> {
     let cache_is_fresh = ensure_quota_cache_fresh();
     let state = account_cached_quota_state(env, account)?;
     if !cache_is_fresh {
@@ -4265,7 +4830,7 @@ mod tests {
         ENV_LOCK
             .get_or_init(|| Mutex::new(()))
             .lock()
-            .expect("lock env mutex")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn temp_test_dir(name: &str) -> PathBuf {
@@ -4315,6 +4880,20 @@ mod tests {
             ),
         )
         .expect("write metadata");
+    }
+
+    fn write_cliproxy_export(path: &Path, payload: &Value) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create export parent");
+        }
+        fs::write(
+            path,
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(payload).expect("serialize export")
+            ),
+        )
+        .expect("write export");
     }
 
     #[test]
@@ -4563,7 +5142,8 @@ mod tests {
             std::env::remove_var("CODEX_USAGE_CACHE_FILE");
         }
         assert!(
-            should_use_active_account_for_smart_resume(&env, "demo").expect("no cache should allow")
+            should_use_active_account_for_smart_resume(&env, "demo")
+                .expect("no cache should allow")
         );
 
         let cache_path = env.root.join("snapshot.json");
@@ -4616,8 +5196,7 @@ mod tests {
         };
         assert!(probe_is_fresh(&fresh_ok, 60));
 
-        let eleven_seconds_ago =
-            (Utc::now() - chrono::Duration::seconds(11)).to_rfc3339();
+        let eleven_seconds_ago = (Utc::now() - chrono::Duration::seconds(11)).to_rfc3339();
         let cached_error = AppServerProbeRecord {
             fetched_at: eleven_seconds_ago,
             error: Some("401 token_expired".to_string()),
@@ -4647,20 +5226,146 @@ mod tests {
             std::env::remove_var("AI_USAGE_LIVE_TOOL");
         }
 
-        assert_eq!(quota_tool().as_deref(), Some(cliproxy.join("codex-usage").as_path()));
-        assert_eq!(usage_tool(false).as_deref(), Some(cliproxy.join("ai-usage").as_path()));
+        assert_eq!(
+            quota_tool().as_deref(),
+            Some(cliproxy.join("codex-usage").as_path())
+        );
+        assert_eq!(
+            usage_tool(false).as_deref(),
+            Some(cliproxy.join("ai-usage").as_path())
+        );
         assert_eq!(
             usage_tool(true).as_deref(),
             Some(cliproxy.join("ai-usage-live").as_path())
         );
         assert_eq!(
             quota_cache_file().as_deref(),
-            Some(cliproxy.join("logs").join("codex-usage.latest.json").as_path())
+            Some(
+                cliproxy
+                    .join("logs")
+                    .join("codex-usage.latest.json")
+                    .as_path()
+            )
         );
 
         unsafe {
             std::env::remove_var("CLIPROXY_HOME");
         }
+    }
+
+    #[test]
+    fn import_cliproxy_classifies_new_and_imports_account() {
+        let _guard = env_lock();
+        let env = test_env("cliproxy-import-new");
+        let cliproxy = env.base_home.join("cli-proxy-plus").join("auths");
+        fs::create_dir_all(env.base_home.join("cli-proxy-plus")).expect("create cliproxy root");
+        fs::write(
+            env.base_home.join("cli-proxy-plus").join("codex-usage"),
+            "#!/bin/sh\n",
+        )
+        .expect("write codex-usage");
+        write_cliproxy_export(
+            &cliproxy.join("codex-foreign.json"),
+            &json!({
+                "type": "codex",
+                "provider": "codex",
+                "source": "cdx",
+                "source_account": "foreign-account",
+                "email": "foreign@example.com",
+                "label": "foreign@example.com",
+                "account_id": "acct-foreign",
+                "auth_mode": "chatgpt",
+                "last_refresh": "2026-04-03T00:00:00Z",
+                "access_token": "access",
+                "refresh_token": "refresh",
+                "id_token": "header.payload.sig",
+                "lane_key": "plus",
+                "last_known_plan_type": "plus"
+            }),
+        );
+
+        unsafe {
+            std::env::set_var("CLIPROXY_HOME", env.base_home.join("cli-proxy-plus"));
+        }
+        run_import_cliproxy(&env, true, false, Vec::new()).expect("import succeeds");
+        unsafe {
+            std::env::remove_var("CLIPROXY_HOME");
+        }
+
+        assert!(env.auth_file("foreign-account").exists());
+        let imported = read_metadata(&env.metadata_file("foreign-account"));
+        assert_eq!(imported.email, "foreign@example.com");
+        assert_eq!(imported.account_id, "acct-foreign");
+        assert_eq!(imported.lane_key, "plus");
+        assert_eq!(imported.last_known_plan_type, "plus");
+    }
+
+    #[test]
+    fn import_cliproxy_classifies_existing_account_as_managed() {
+        let _guard = env_lock();
+        let env = test_env("cliproxy-import-managed");
+        write_test_account(
+            &env,
+            "existing",
+            &json!({
+                "label": "existing",
+                "email": "existing@example.com",
+                "account_id": "acct-existing",
+                "identity_key": "account:acct-existing",
+                "lane_key": "plus"
+            }),
+        );
+        let export = CliproxyCodexExport {
+            source_account: "foreign-existing".to_string(),
+            email: "existing@example.com".to_string(),
+            account_id: "acct-existing".to_string(),
+            access_token: "access".to_string(),
+            refresh_token: "refresh".to_string(),
+            id_token: "header.payload.sig".to_string(),
+            ..CliproxyCodexExport::default()
+        };
+        let row = classify_cliproxy_export(
+            &env,
+            &existing_accounts_by_identity(&env).expect("existing accounts"),
+            &export,
+            "codex-foreign-existing.json",
+        );
+        assert_eq!(row.disposition, CliproxyImportDisposition::Managed);
+        assert_eq!(row.existing_account.as_deref(), Some("existing"));
+    }
+
+    #[test]
+    fn import_cliproxy_classifies_conflicting_email() {
+        let _guard = env_lock();
+        let env = test_env("cliproxy-import-conflict");
+        write_test_account(
+            &env,
+            "existing",
+            &json!({
+                "label": "existing",
+                "email": "shared@example.com",
+                "account_id": "acct-existing",
+                "identity_key": "account:acct-existing",
+                "lane_key": "plus"
+            }),
+        );
+        let export = CliproxyCodexExport {
+            source_account: "foreign-conflict".to_string(),
+            email: "shared@example.com".to_string(),
+            account_id: "acct-other".to_string(),
+            access_token: "access".to_string(),
+            refresh_token: "refresh".to_string(),
+            id_token: "header.payload.sig".to_string(),
+            ..CliproxyCodexExport::default()
+        };
+        let row = classify_cliproxy_export(
+            &env,
+            &existing_accounts_by_identity(&env).expect("existing accounts"),
+            &export,
+            "codex-foreign-conflict.json",
+        );
+        assert_eq!(row.disposition, CliproxyImportDisposition::Conflict);
+        assert_eq!(row.existing_account.as_deref(), Some("existing"));
     }
 
     #[test]

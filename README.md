@@ -74,6 +74,8 @@ cdxfav fin on
 cdxclone fin fin-backup
 cdxexport fin
 cdximport ./cdx-fin.tar.gz
+cdxaccount import-cliproxy --json
+cdxaccount import-cliproxy --apply
 cdxremove fin-backup
 cdxlast
 cdxaccount doctor
@@ -178,6 +180,7 @@ Notes:
 - `ddxuse <account>` is the matching Droid override. Plain `droid` in a wrapped shell follows the active Droid account in the same way plain `codex` follows the active Codex account.
 - `cdx-wrapper` is entitlement-aware now. A saved Codex auth stays keyed by the real account identity, where identity is `account_id` when available and email otherwise, and the wrapper preserves multiple normalized plan lanes such as `business`, `team`, `pro`, `plus`, and `free` on that one saved auth.
 - A fresh `cdxlogin` now refreshes the same saved auth for that identity instead of inventing a new zombie copy just because the currently visible lane changed. Same-lane refresh replaces stale auth; different visible lanes are preserved together in metadata instead of flattening one over the other.
+- `codex-account import-cliproxy` lets `cdx-wrapper` reconcile Codex auth exports from `~/cli-proxy-plus/auths`. The current safe slice only imports rows classified as `new`; rows already managed by `cdx` are reported as `managed`, and suspicious overlaps are reported as `conflict` or `stale` instead of being auto-merged.
 - `aiu` and VMC fan those preserved entitlements back out into separate tracking rows like `name [plus]` and `name [team]`. The wrapper itself still switches auth/accounts, not fake per-lane shell identities.
 - `codex app-server` is wrapped now too. When an active Codex account is selected, plain `codex app-server ...` launches under that account instead of bypassing the wrapper.
 - Wrapper-owned app-server caches live under `$CODEX_APP_SERVER_CACHE_DIR` when set, or `~/.cache/codex-account-tracking/app-server` by default. Probe snapshots seed lane and rate-limit truth, and instance ledgers capture recent app-server activity for `aiu` and VMC.
