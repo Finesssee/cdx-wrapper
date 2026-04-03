@@ -2879,11 +2879,16 @@ fn probe_is_fresh(probe: &AppServerProbeRecord, max_age_secs: u64) -> bool {
     let Some(fetched_at) = parse_rfc3339_utc(&probe.fetched_at) else {
         return false;
     };
+    let effective_max_age_secs = if probe.error.is_some() {
+        max_age_secs.min(10)
+    } else {
+        max_age_secs
+    };
     let age = Utc::now()
         .signed_duration_since(fetched_at)
         .num_seconds()
         .max(0) as u64;
-    age <= max_age_secs
+    age <= effective_max_age_secs
 }
 
 fn run_live_app_server_probe(env: &Env, account: &str) -> Result<AppServerProbeRecord> {
@@ -4541,6 +4546,28 @@ mod tests {
             std::env::remove_var("CODEX_USAGE_CACHE_FILE");
             std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
         }
+    }
+
+    #[test]
+    fn cached_error_probes_expire_faster_than_healthy_probes() {
+        let fresh_ok = AppServerProbeRecord {
+            fetched_at: now_rfc3339(),
+            error: None,
+            ..AppServerProbeRecord::default()
+        };
+        assert!(probe_is_fresh(&fresh_ok, 60));
+
+        let eleven_seconds_ago =
+            (Utc::now() - chrono::Duration::seconds(11)).to_rfc3339();
+        let cached_error = AppServerProbeRecord {
+            fetched_at: eleven_seconds_ago,
+            error: Some("401 token_expired".to_string()),
+            ..AppServerProbeRecord::default()
+        };
+        assert!(
+            !probe_is_fresh(&cached_error, 60),
+            "error probes should stop being treated as fresh after the short retry window"
+        );
     }
 
     #[test]
