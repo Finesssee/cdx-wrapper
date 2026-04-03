@@ -161,18 +161,26 @@ picker_color() {
 
 picker_status_text() {
   local state="${1:-}"
+  local label="$state"
+  case "$state" in
+    OK|WARN) ;;
+    STOP|ERR) ;;
+    "")
+      label="-"
+      ;;
+  esac
   case "$state" in
     OK)
-      printf '%sOK%s' "$(picker_color green)" "$(picker_color reset)"
+      printf '%s%-4s%s' "$(picker_color green)" "$label" "$(picker_color reset)"
       ;;
     WARN)
-      printf '%sWARN%s' "$(picker_color yellow)" "$(picker_color reset)"
+      printf '%s%-4s%s' "$(picker_color yellow)" "$label" "$(picker_color reset)"
       ;;
     STOP|ERR)
-      printf '%s%s%s%s' "$(picker_color bold)" "$(picker_color red)" "$state" "$(picker_color reset)"
+      printf '%s%s%-4s%s' "$(picker_color bold)" "$(picker_color red)" "$label" "$(picker_color reset)"
       ;;
     *)
-      printf '%s' "$state"
+      printf '%-4s' "$label"
       ;;
   esac
 }
@@ -2824,6 +2832,19 @@ def compact_label(account: str, label: str, email: str) -> str:
         candidate = local or label or account
     return shorten(candidate, 12) or shorten(account, 12)
 
+
+def duplicate_alias(email: str, account: str, ordinal: int) -> str:
+    local = (email.split("@", 1)[0] if "@" in email else account).strip().lower()
+    local = re.sub(r"[^a-z0-9]+", "", local)
+    letters = re.sub(r"[^a-z]+", "", local)
+    digits = "".join(re.findall(r"\d+", local))
+    consonants = re.sub(r"[aeiou]", "", letters)
+    stem = (consonants[:3] or letters[:3] or "dup").lower()
+    if digits:
+        stem += digits[-1]
+    suffix = chr(ord("a") + max(0, ordinal - 1))
+    return shorten(f"{stem}{suffix}", 12)
+
 quota_index = {}
 if cache_path.exists():
     try:
@@ -2931,15 +2952,14 @@ for row in records:
     if note_key == "main":
         flags.append("main")
     if "imported from cli-proxy-plus" in note_key:
-        flags.append("imp")
+        flags.append("import")
     if row["favorite"]:
         flags.append("fav")
 
     if email_key and email_counts.get(email_key, 0) > 1:
         duplicate_seen[email_key] = duplicate_seen.get(email_key, 0) + 1
-        suffix = str(duplicate_seen[email_key])
         flags.append("dup")
-        display_label = shorten(display_label, 12 - len(suffix)) + suffix
+        display_label = duplicate_alias(row["email"], row["account"], duplicate_seen[email_key])
 
     row["display_label"] = display_label or shorten(row["account"], 12)
     row["flags"] = ",".join(flags) if flags else "-"
@@ -2990,16 +3010,15 @@ PY
     fi
     printf '\n' >&2
     printf '  %-3s %-12s %-6s %-5s %-5s %s\n' "#" "acct" "st" "5h" "7d" "flags" >&2
-    printf '  %-3s %-12s %-6s %-5s %-5s %s\n' "---" "------------" "------" "-----" "-----" "----------" >&2
+    printf '  %-3s %-12s %-6s %-5s %-5s %s\n' "---" "------------" "------" "-----" "-----" "------------" >&2
     local i=1
     for row in "${rows[@]}"; do
       IFS="$picker_sep" read -r account label email note state five seven detail <<< "$row"
       local status_text flags_text
       status_text="$(picker_status_text "$state")"
       flags_text="${note:--}"
-      printf '  %-3s %-12s %-14b %-5s %-5s %s\n' \
-        "${i})" \
-        "${label:-$account}" \
+      printf '  %-3s %-12s ' "${i})" "${label:-$account}" >&2
+      printf '%b %5s %5s %s\n' \
         "$status_text" \
         "${five:--}" \
         "${seven:--}" \
