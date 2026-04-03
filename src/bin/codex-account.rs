@@ -348,6 +348,10 @@ struct CliproxyCodexExport {
     #[serde(default)]
     last_known_plan_type: String,
     #[serde(default)]
+    token_plan_hint: String,
+    #[serde(default)]
+    captured_at: String,
+    #[serde(default)]
     name: String,
 }
 
@@ -717,6 +721,7 @@ fn maybe_auto_import_cliproxy(env: &Env, command: Option<&Commands>) -> Result<(
         return Ok(());
     }
     auto_import_cliproxy_new_accounts(env, Vec::new())?;
+    materialize_cliproxy_lane_roots(env)?;
     Ok(())
 }
 
@@ -1582,25 +1587,38 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
         .as_deref()
         .is_some_and(quota_cache_is_fresh);
 
-    let accounts = list_accounts(env)?;
+    let accounts = resolved_account_metas(env)?;
     if accounts.is_empty() {
         bail!("no saved accounts yet");
     }
 
     let mut rows = Vec::new();
     let mut email_counts = std::collections::BTreeMap::<String, usize>::new();
-    for account in &accounts {
-        let meta = read_metadata(&env.metadata_file(account));
+    let mut multi_lane_identities = std::collections::BTreeSet::<String>::new();
+    for row in &accounts {
+        let identity_key = metadata_identity_key(&row.metadata);
+        if identity_key.is_empty() {
+            continue;
+        }
+        let lane_count = accounts
+            .iter()
+            .filter(|candidate| metadata_identity_key(&candidate.metadata) == identity_key)
+            .map(|candidate| metadata_lane_key(&candidate.metadata))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        if lane_count > 1 {
+            multi_lane_identities.insert(identity_key);
+        }
+    }
+    for row in &accounts {
+        let account = &row.account;
+        let meta = &row.metadata;
         let email_key = meta.email.trim().to_ascii_lowercase();
         if !email_key.is_empty() {
             *email_counts.entry(email_key).or_default() += 1;
         }
 
-        let label = if meta.label.trim().is_empty() {
-            account.as_str()
-        } else {
-            meta.label.as_str()
-        };
+        let rendered_label = rendered_display_name(account, meta, &accounts);
         let summary = cached_quota_summary(env, account)?;
         let (state, five_remaining, seven_remaining) = if let Some(summary) = summary {
             (
@@ -1634,10 +1652,16 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
             tags.push("fav".to_string());
         }
 
+        let acct = if multi_lane_identities.contains(&metadata_identity_key(meta)) {
+            shorten_picker_text(&rendered_label, 20)
+        } else {
+            compact_picker_label(account, &rendered_label, &meta.email)
+        };
+
         rows.push(PickerRow {
             account: account.clone(),
-            acct: compact_picker_label(account, label, &meta.email),
-            email: meta.email,
+            acct,
+            email: meta.email.clone(),
             tag: if tags.is_empty() {
                 "-".to_string()
             } else {
@@ -1657,7 +1681,17 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
     let mut duplicate_seen = std::collections::BTreeMap::<String, usize>::new();
     for row in &mut rows {
         let email_key = row.email.trim().to_ascii_lowercase();
-        if !email_key.is_empty() && email_counts.get(&email_key).copied().unwrap_or_default() > 1 {
+        let row_meta = accounts
+            .iter()
+            .find(|candidate| candidate.account == row.account)
+            .map(|candidate| &candidate.metadata)
+            .expect("picker row metadata present");
+        let is_multi_lane_identity =
+            multi_lane_identities.contains(&metadata_identity_key(row_meta));
+        if !is_multi_lane_identity
+            && !email_key.is_empty()
+            && email_counts.get(&email_key).copied().unwrap_or_default() > 1
+        {
             let ordinal = duplicate_seen
                 .entry(email_key.clone())
                 .and_modify(|count| *count += 1)
@@ -1739,11 +1773,11 @@ fn pick_account_interactive(env: &Env) -> Result<String> {
             eprintln!("  FREE hidden: {}", state.free_hidden);
         }
         eprintln!();
-        eprintln!("  #   acct         st     5h    7d    tag");
-        eprintln!("  --- ------------ ------ ----- ----- ------------");
+        eprintln!("  #   acct                 st     5h    7d    tag");
+        eprintln!("  --- -------------------- ------ ----- ----- ------------");
         for (idx, row) in state.rows.iter().enumerate() {
             eprintln!(
-                "  {:<3} {:<12} {:<6} {:>5} {:>5} {}",
+                "  {:<3} {:<20} {:<6} {:>5} {:>5} {}",
                 format!("{})", idx + 1),
                 row.acct,
                 row.state,
@@ -2168,6 +2202,23 @@ fn cliproxy_state_home() -> Option<PathBuf> {
     None
 }
 
+fn cliproxy_auth_home() -> Option<PathBuf> {
+    let base_home = default_base_home();
+    let candidates = [
+        env::var("CLIPROXY_AUTH_HOME").ok().map(PathBuf::from),
+        env::var("CLIPROXY_REPO_HOME").ok().map(PathBuf::from),
+        env::var("CLIPROXY_HOME").ok().map(PathBuf::from),
+        Some(base_home.join("Developer").join("cli-proxy-plus")),
+        Some(base_home.join("cli-proxy-plus")),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        if candidate.join("auths").exists() {
+            return Some(candidate.canonicalize().unwrap_or(candidate));
+        }
+    }
+    None
+}
+
 fn quota_tool() -> Option<PathBuf> {
     env::var("CODEX_QUOTA_TOOL")
         .ok()
@@ -2187,6 +2238,56 @@ fn usage_tool(live: bool) -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| cliproxy_repo_home().map(|path| path.join("ai-usage")))
     }
+}
+
+fn quota_cache_candidate_score(path: &Path) -> (usize, usize, usize) {
+    let Ok(contents) = fs::read_to_string(path) else {
+        return (0, 0, 0);
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&contents) else {
+        return (0, 0, 0);
+    };
+    let Some(rows) = value.get("accounts").and_then(Value::as_array) else {
+        return (0, 0, 0);
+    };
+    let lane_rows = rows
+        .iter()
+        .filter(|row| {
+            row.get("lane_key")
+                .and_then(Value::as_str)
+                .is_some_and(|value| !normalize_lane_key(value).is_empty())
+        })
+        .count();
+    let record_rows = rows
+        .iter()
+        .filter(|row| row.get("record_key").and_then(Value::as_str).is_some())
+        .count();
+    (lane_rows, record_rows, rows.len())
+}
+
+fn autodetect_quota_cache_file() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(state_home) = cliproxy_state_home() {
+        candidates.push(state_home.join("logs").join("codex-usage.latest.json"));
+    }
+    if let Some(repo_home) = cliproxy_repo_home() {
+        candidates.push(repo_home.join("logs").join("codex-usage.latest.json"));
+    }
+    candidates.sort();
+    candidates.dedup();
+    candidates
+        .into_iter()
+        .filter(|path| path.exists())
+        .max_by(|left, right| {
+            quota_cache_candidate_score(left)
+                .cmp(&quota_cache_candidate_score(right))
+                .then_with(|| {
+                    left.metadata()
+                        .and_then(|meta| meta.modified())
+                        .ok()
+                        .cmp(&right.metadata().and_then(|meta| meta.modified()).ok())
+                })
+        })
 }
 
 fn scrub_provider_env(command: &mut Command) {
@@ -4532,14 +4633,6 @@ fn find_cached_quota_row<'a>(
         return Some(row);
     }
 
-    if let Some(row) = rows.iter().find(|row| {
-        row.get("source_account")
-            .and_then(Value::as_str)
-            .is_some_and(|value| value == resolved)
-    }) {
-        return Some(row);
-    }
-
     if !identity_key.is_empty()
         && let Some(row) = rows.iter().find(|row| {
             row.get("identity_key")
@@ -4552,6 +4645,35 @@ fn find_cached_quota_row<'a>(
         })
     {
         return Some(row);
+    }
+
+    if let Some(row) = rows.iter().find(|row| {
+        row.get("source_account")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value == resolved)
+    }) {
+        return Some(row);
+    }
+
+    if !email.is_empty()
+        && lane_key != "unknown"
+        && let Some(row) = rows.iter().find(|row| {
+            row.get("email")
+                .and_then(Value::as_str)
+                .map(|value| value.eq_ignore_ascii_case(&email))
+                .unwrap_or(false)
+                && row
+                    .get("lane_key")
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| normalize_lane_key(value) == lane_key)
+        })
+    {
+        return Some(row);
+    }
+
+    let pinned_lane_root = meta.lane_source.starts_with("cliproxy_");
+    if pinned_lane_root {
+        return None;
     }
 
     rows.iter().find(|row| {
@@ -4727,13 +4849,15 @@ fn quota_cache_file() -> Option<PathBuf> {
     env::var("CODEX_USAGE_CACHE_FILE")
         .ok()
         .map(PathBuf::from)
-        .or_else(|| {
-            cliproxy_state_home().map(|path| path.join("logs").join("codex-usage.latest.json"))
-        })
+        .or_else(autodetect_quota_cache_file)
 }
 
 fn cliproxy_auth_dir() -> Option<PathBuf> {
-    cliproxy_state_home().map(|path| path.join("auths"))
+    cliproxy_auth_home().map(|path| path.join("auths"))
+}
+
+fn cliproxy_snapshot_dir() -> Option<PathBuf> {
+    cliproxy_auth_dir().map(|path| path.join("codex-snapshots"))
 }
 
 fn decode_jwt_claims(token: &str) -> Option<Value> {
@@ -4744,14 +4868,24 @@ fn decode_jwt_claims(token: &str) -> Option<Value> {
     serde_json::from_slice::<Value>(&decoded).ok()
 }
 
+fn cliproxy_export_claims(export: &CliproxyCodexExport) -> Option<Value> {
+    decode_jwt_claims(&export.id_token).or_else(|| decode_jwt_claims(&export.access_token))
+}
+
 fn cliproxy_export_email(export: &CliproxyCodexExport) -> String {
     if !export.email.trim().is_empty() {
         export.email.trim().to_ascii_lowercase()
     } else {
-        decode_jwt_claims(&export.id_token)
+        cliproxy_export_claims(export)
             .and_then(|claims| {
                 claims
                     .get("email")
+                    .or_else(|| {
+                        claims
+                            .get("https://api.openai.com/profile")
+                            .and_then(Value::as_object)
+                            .and_then(|profile| profile.get("email"))
+                    })
                     .and_then(Value::as_str)
                     .map(|value| value.trim().to_ascii_lowercase())
             })
@@ -4764,10 +4898,12 @@ fn cliproxy_export_plan_type(export: &CliproxyCodexExport) -> String {
         export.last_known_plan_type.trim().to_string()
     } else if !export.last_known_plan_tier.trim().is_empty() {
         export.last_known_plan_tier.trim().to_string()
+    } else if !export.token_plan_hint.trim().is_empty() {
+        export.token_plan_hint.trim().to_string()
     } else if !export.lane_key.trim().is_empty() {
         export.lane_key.trim().to_string()
     } else {
-        decode_jwt_claims(&export.id_token)
+        cliproxy_export_claims(export)
             .and_then(|claims| {
                 claims
                     .get("https://api.openai.com/auth")
@@ -4794,6 +4930,263 @@ fn cliproxy_export_identity_key(export: &CliproxyCodexExport, email: &str) -> St
 
 fn cliproxy_export_lane_key(export: &CliproxyCodexExport) -> String {
     normalize_lane_key(&cliproxy_export_plan_type(export))
+}
+
+fn cliproxy_export_confirmed_at(export: &CliproxyCodexExport) -> String {
+    if !export.lane_last_confirmed_at.trim().is_empty() {
+        export.lane_last_confirmed_at.trim().to_string()
+    } else if !export.captured_at.trim().is_empty() {
+        export.captured_at.trim().to_string()
+    } else if !export.last_refresh.trim().is_empty() {
+        export.last_refresh.trim().to_string()
+    } else {
+        Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    }
+}
+
+fn cliproxy_export_has_required_auth(export: &CliproxyCodexExport) -> bool {
+    !export.disabled
+        && !export.access_token.trim().is_empty()
+        && !export.refresh_token.trim().is_empty()
+        && (!export.id_token.trim().is_empty() || !export.account_id.trim().is_empty())
+}
+
+fn read_cliproxy_export_file(path: &Path) -> Result<CliproxyCodexExport> {
+    Ok(serde_json::from_str::<CliproxyCodexExport>(
+        &fs::read_to_string(path)?,
+    )?)
+}
+
+fn collect_cliproxy_lane_candidates(auth_dir: &Path) -> Result<Vec<CliproxyCodexExport>> {
+    let mut exports = Vec::new();
+
+    if auth_dir.exists() {
+        for entry in fs::read_dir(auth_dir)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            if !file_name.starts_with("codex-") || !file_name.ends_with(".json") {
+                continue;
+            }
+            if let Ok(export) = read_cliproxy_export_file(&entry.path()) {
+                exports.push(export);
+            }
+        }
+    }
+
+    if let Some(snapshot_dir) = cliproxy_snapshot_dir()
+        && snapshot_dir.exists()
+    {
+        for account_dir in fs::read_dir(snapshot_dir)? {
+            let account_dir = account_dir?;
+            if !account_dir.file_type()?.is_dir() {
+                continue;
+            }
+            for entry in fs::read_dir(account_dir.path())? {
+                let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    continue;
+                }
+                if entry.path().extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Ok(export) = read_cliproxy_export_file(&entry.path()) {
+                    exports.push(export);
+                }
+            }
+        }
+    }
+
+    Ok(exports)
+}
+
+fn next_lane_shadow_account_name(env: &Env, canonical_account: &str, lane_key: &str) -> String {
+    let stem = format!("{canonical_account}--{lane_key}");
+    if !env.account_home(&stem).exists() {
+        return stem;
+    }
+    for ordinal in 2.. {
+        let candidate = format!("{canonical_account}--{lane_key}-{ordinal}");
+        if !env.account_home(&candidate).exists() {
+            return candidate;
+        }
+    }
+    unreachable!("ordinal loop should always find an unused lane shadow account name")
+}
+
+fn import_cliproxy_lane_shadow_root(
+    env: &Env,
+    export: &CliproxyCodexExport,
+    canonical_account: &str,
+    canonical_meta: &Metadata,
+    target_account: &str,
+) -> Result<()> {
+    let auth_path = env.auth_file(target_account);
+    let meta_path = env.metadata_file(target_account);
+    if auth_path.exists() {
+        bail!("target auth already exists for {}", target_account);
+    }
+    if let Some(parent) = auth_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(
+        &auth_path,
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&cdx_auth_payload_from_cliproxy(export))?
+        ),
+    )?;
+
+    let email = if canonical_meta.email.trim().is_empty() {
+        cliproxy_export_email(export)
+    } else {
+        canonical_meta.email.trim().to_ascii_lowercase()
+    };
+    let lane_key = cliproxy_export_lane_key(export);
+    let plan_type = cliproxy_export_plan_type(export);
+    let confirmed_at = cliproxy_export_confirmed_at(export);
+    let label = if canonical_meta.label.trim().is_empty() {
+        cliproxy_account_label(export)
+    } else {
+        canonical_meta.label.trim().to_string()
+    };
+    let identity_key = if canonical_meta.identity_key.trim().is_empty() {
+        format!("email:{email}")
+    } else {
+        canonical_meta.identity_key.trim().to_string()
+    };
+    let lane_source = if !export.captured_at.trim().is_empty() {
+        "cliproxy_snapshot".to_string()
+    } else {
+        "cliproxy_lane_import".to_string()
+    };
+    let mut metadata = Metadata {
+        label,
+        email,
+        account_id: export.account_id.trim().to_string(),
+        identity_key,
+        lane_key: lane_key.clone(),
+        lane_source: lane_source.clone(),
+        lane_last_confirmed_at: confirmed_at.clone(),
+        entitlements: Vec::new(),
+        last_known_plan_tier: lane_key.clone(),
+        note: String::new(),
+        favorite: false,
+        last_used_machine: String::new(),
+        last_used_at: String::new(),
+        last_known_plan_type: plan_type.clone(),
+        last_plan_seen_at: confirmed_at.clone(),
+        free_plan_since: String::new(),
+        route_blocked_reason: String::new(),
+    };
+    upsert_metadata_entitlement(
+        &mut metadata,
+        &lane_key,
+        &lane_source,
+        &confirmed_at,
+        &plan_type,
+    );
+    write_metadata(&meta_path, &metadata)?;
+    update_metadata_map(&meta_path, |object| {
+        object.insert("plan".to_string(), Value::String(plan_type.clone()));
+        object.insert(
+            "imported_from".to_string(),
+            Value::String("cli-proxy-plus".to_string()),
+        );
+        object.insert(
+            "imported_lane_from".to_string(),
+            Value::String(canonical_account.to_string()),
+        );
+        object.insert(
+            "import_source".to_string(),
+            Value::String(export.source.trim().to_string()),
+        );
+        object.insert(
+            "import_source_path".to_string(),
+            Value::String(export.source_path.trim().to_string()),
+        );
+        object.insert(
+            "source_account".to_string(),
+            Value::String(canonical_account.to_string()),
+        );
+    })?;
+    Ok(())
+}
+
+fn materialize_cliproxy_lane_roots(env: &Env) -> Result<Vec<String>> {
+    let Some(auth_dir) = cliproxy_auth_dir() else {
+        return Ok(Vec::new());
+    };
+    let exports = collect_cliproxy_lane_candidates(&auth_dir)?;
+    let mut existing = existing_accounts_by_identity(env)?;
+    let mut imported = Vec::new();
+
+    for export in exports {
+        if !cliproxy_export_has_required_auth(&export) {
+            continue;
+        }
+        let lane_key = cliproxy_export_lane_key(&export);
+        if lane_key.is_empty() || lane_key == "unknown" || lane_key == "free" {
+            continue;
+        }
+        let email = cliproxy_export_email(&export);
+        if email.is_empty() {
+            continue;
+        }
+
+        let canonical = if env.auth_file(export.source_account.trim()).exists() {
+            Some(export.source_account.trim().to_string())
+        } else {
+            existing
+                .iter()
+                .find(|(_, meta)| meta.email.eq_ignore_ascii_case(&email))
+                .map(|(account, _)| account.clone())
+        };
+        let Some(canonical_account) = canonical else {
+            continue;
+        };
+        let canonical_meta = read_metadata(&env.metadata_file(&canonical_account));
+        let identity_key = metadata_identity_key(&canonical_meta);
+        let canonical_lane = metadata_lane_key(&canonical_meta);
+        let declared_lanes = normalized_metadata_entitlements(&canonical_meta)
+            .into_iter()
+            .map(|entitlement| entitlement.lane_key)
+            .collect::<std::collections::BTreeSet<_>>();
+        if identity_key.is_empty() || canonical_lane == lane_key {
+            continue;
+        }
+        if declared_lanes.len() <= 1 {
+            continue;
+        }
+        if matches!(canonical_lane.as_str(), "unknown" | "free")
+            || canonical_meta.route_blocked_reason.trim() == "free_plan"
+        {
+            continue;
+        }
+        if existing.iter().any(|(_, meta)| {
+            metadata_identity_key(meta) == identity_key && metadata_lane_key(meta) == lane_key
+        }) {
+            continue;
+        }
+
+        let target_account = next_lane_shadow_account_name(env, &canonical_account, &lane_key);
+        import_cliproxy_lane_shadow_root(
+            env,
+            &export,
+            &canonical_account,
+            &canonical_meta,
+            &target_account,
+        )?;
+        existing.push((
+            target_account.clone(),
+            read_metadata(&env.metadata_file(&target_account)),
+        ));
+        imported.push(target_account);
+    }
+
+    Ok(imported)
 }
 
 fn cliproxy_matches_filters(export: &CliproxyCodexExport, filters: &[String]) -> bool {
@@ -4828,6 +5221,11 @@ fn cliproxy_account_label(export: &CliproxyCodexExport) -> String {
 }
 
 fn cdx_auth_payload_from_cliproxy(export: &CliproxyCodexExport) -> Value {
+    let token_id_value = if export.id_token.trim().is_empty() {
+        export.access_token.trim()
+    } else {
+        export.id_token.trim()
+    };
     json!({
         "OPENAI_API_KEY": Value::Null,
         "auth_mode": if export.auth_mode.trim().is_empty() { "chatgpt" } else { export.auth_mode.trim() },
@@ -4835,7 +5233,7 @@ fn cdx_auth_payload_from_cliproxy(export: &CliproxyCodexExport) -> Value {
         "tokens": {
             "access_token": export.access_token.trim(),
             "refresh_token": export.refresh_token.trim(),
-            "id_token": export.id_token.trim(),
+            "id_token": token_id_value,
             "account_id": export.account_id.trim(),
         }
     })
@@ -4862,7 +5260,7 @@ fn classify_cliproxy_export(
     if export.disabled
         || export.access_token.trim().is_empty()
         || export.refresh_token.trim().is_empty()
-        || export.id_token.trim().is_empty()
+        || (export.id_token.trim().is_empty() && export.account_id.trim().is_empty())
         || source_account.is_empty()
     {
         return CliproxyImportRow {
@@ -6739,6 +7137,25 @@ mod tests {
     }
 
     #[test]
+    fn find_cached_quota_row_matches_pinned_lane_root_by_email_and_lane() {
+        let rows = vec![json!({
+            "source_account": "demo",
+            "email": "demo@example.com",
+            "lane_key": "team",
+            "quota": {"plan_type": "team"}
+        })];
+        let meta = Metadata {
+            email: "demo@example.com".to_string(),
+            lane_key: "team".to_string(),
+            lane_source: "cliproxy_snapshot".to_string(),
+            ..Metadata::default()
+        };
+
+        let row = find_cached_quota_row(&rows, "demo--team", &meta).expect("matched row");
+        assert_eq!(row.get("lane_key").and_then(Value::as_str), Some("team"));
+    }
+
+    #[test]
     fn cached_quota_summary_updates_lane_fields_from_live_row() {
         let _guard = env_lock();
         let env = test_env("cached-quota-updates-lane-fields");
@@ -7048,6 +7465,11 @@ mod tests {
         fs::write(cliproxy.join("codex-usage"), "#!/bin/sh\n").expect("write codex-usage");
         fs::write(cliproxy.join("ai-usage"), "#!/bin/sh\n").expect("write ai-usage");
         fs::write(cliproxy.join("ai-usage-live"), "#!/bin/sh\n").expect("write ai-usage-live");
+        fs::write(
+            cliproxy.join("logs").join("codex-usage.latest.json"),
+            "{\"accounts\":[]}\n",
+        )
+        .expect("write quota cache");
 
         unsafe {
             std::env::set_var("CLIPROXY_HOME", &cliproxy);
@@ -7072,17 +7494,110 @@ mod tests {
         assert_eq!(
             quota_cache_file().as_deref(),
             Some(
+                canonicalize_for_assert(cliproxy.join("logs").join("codex-usage.latest.json"))
+                    .as_path()
+            )
+        );
+
+        unsafe {
+            std::env::remove_var("CLIPROXY_HOME");
+        }
+    }
+
+    #[test]
+    fn cliproxy_auth_dir_prefers_repo_auths_over_state_home() {
+        let _guard = env_lock();
+        let env = test_env("cliproxy-auth-prefer-repo");
+        let state_home = env.base_home.join("cli-proxy-plus-state");
+        let repo_home = env.base_home.join("Developer").join("cli-proxy-plus");
+        fs::create_dir_all(state_home.join("auths")).expect("create state auths");
+        fs::create_dir_all(repo_home.join("auths")).expect("create repo auths");
+        fs::write(repo_home.join("codex-usage"), "#!/bin/sh\n").expect("write repo codex-usage");
+
+        unsafe {
+            std::env::set_var("CLIPROXY_STATE_HOME", &state_home);
+            std::env::set_var("CLIPROXY_REPO_HOME", &repo_home);
+            std::env::remove_var("CLIPROXY_HOME");
+        }
+
+        assert_eq!(
+            cliproxy_auth_dir().as_deref(),
+            Some(canonicalize_for_assert(repo_home.join("auths")).as_path())
+        );
+
+        unsafe {
+            std::env::remove_var("CLIPROXY_STATE_HOME");
+            std::env::remove_var("CLIPROXY_REPO_HOME");
+        }
+    }
+
+    #[test]
+    fn quota_cache_prefers_richer_repo_snapshot_over_sparse_state_snapshot() {
+        let _guard = env_lock();
+        let env = test_env("cliproxy-cache-prefer-rich");
+        let state_home = env.base_home.join("cli-proxy-plus-state");
+        let repo_home = env.base_home.join("Developer").join("cli-proxy-plus");
+        fs::create_dir_all(state_home.join("logs")).expect("create state logs");
+        fs::create_dir_all(repo_home.join("logs")).expect("create repo logs");
+        fs::write(repo_home.join("codex-usage"), "#!/bin/sh\n").expect("write repo codex-usage");
+        fs::write(
+            state_home.join("logs").join("codex-usage.latest.json"),
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "label": "demo",
+                        "email": "demo@example.com",
+                        "source_account": "demo"
+                    }
+                ]
+            }))
+            .expect("serialize sparse cache"),
+        )
+        .expect("write sparse cache");
+        fs::write(
+            repo_home.join("logs").join("codex-usage.latest.json"),
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "label": "demo [plus]",
+                        "email": "demo@example.com",
+                        "source_account": "demo",
+                        "lane_key": "plus",
+                        "record_key": "email:demo@example.com::plus"
+                    },
+                    {
+                        "label": "demo [team]",
+                        "email": "demo@example.com",
+                        "source_account": "demo",
+                        "lane_key": "team",
+                        "record_key": "email:demo@example.com::team"
+                    }
+                ]
+            }))
+            .expect("serialize rich cache"),
+        )
+        .expect("write rich cache");
+
+        unsafe {
+            std::env::set_var("CLIPROXY_STATE_HOME", &state_home);
+            std::env::set_var("CLIPROXY_REPO_HOME", &repo_home);
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+            std::env::remove_var("CLIPROXY_HOME");
+        }
+
+        assert_eq!(
+            quota_cache_file().as_deref(),
+            Some(
                 canonicalize_for_assert(
-                    cliproxy
-                    .join("logs")
-                    .join("codex-usage.latest.json")
+                    repo_home.join("logs").join("codex-usage.latest.json")
                 )
                 .as_path()
             )
         );
 
         unsafe {
-            std::env::remove_var("CLIPROXY_HOME");
+            std::env::remove_var("CLIPROXY_STATE_HOME");
+            std::env::remove_var("CLIPROXY_REPO_HOME");
         }
     }
 
@@ -7570,6 +8085,261 @@ mod tests {
             list_accounts(&env)
                 .expect("list accounts")
                 .contains(&"auto-foreign-account".to_string())
+        );
+    }
+
+    #[test]
+    fn auto_import_cliproxy_materializes_same_identity_team_lane_from_export() {
+        let _guard = env_lock();
+        let env = test_env("cliproxy-auto-import-lane-export");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "email:demo@example.com",
+                "lane_key": "plus",
+                "last_known_plan_type": "plus",
+                "entitlements": [
+                    {"entitlement_key": "plus", "lane_key": "plus", "last_known_plan_type": "plus"},
+                    {"entitlement_key": "business", "lane_key": "business", "last_known_plan_type": "business"}
+                ]
+            }),
+        );
+
+        let cliproxy_root = env.base_home.join("cli-proxy-plus");
+        let cliproxy = cliproxy_root.join("auths");
+        fs::create_dir_all(&cliproxy).expect("create cliproxy auth dir");
+        fs::write(cliproxy_root.join("codex-usage"), "#!/bin/sh\n").expect("write codex-usage");
+        write_cliproxy_export(
+            &cliproxy.join("codex-demo.json"),
+            &json!({
+                "type": "codex",
+                "provider": "codex",
+                "source": "cdx",
+                "source_account": "demo",
+                "email": "demo@example.com",
+                "label": "demo@example.com",
+                "account_id": "acct-team",
+                "auth_mode": "chatgpt",
+                "access_token": "access-team",
+                "refresh_token": "refresh-team",
+                "id_token": "header.payload.sig",
+                "lane_key": "team",
+                "last_known_plan_type": "team"
+            }),
+        );
+
+        unsafe {
+            std::env::set_var("CLIPROXY_HOME", &cliproxy_root);
+        }
+        maybe_auto_import_cliproxy(&env, Some(&Commands::List { json: false }))
+            .expect("auto import succeeds");
+        unsafe {
+            std::env::remove_var("CLIPROXY_HOME");
+        }
+
+        let accounts = list_accounts(&env).expect("list accounts");
+        let labels = accounts
+            .iter()
+            .map(|account| display_name(&env, account).expect("display name"))
+            .collect::<Vec<_>>();
+        assert!(
+            labels.iter().any(|label| label == "demo [plus]"),
+            "expected plus lane, got {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|label| label == "demo [team]"),
+            "expected team lane, got {labels:?}"
+        );
+
+        let state = build_picker_state(&env).expect("picker state");
+        let picker_labels = state
+            .rows
+            .iter()
+            .map(|row| row.acct.clone())
+            .collect::<Vec<_>>();
+        assert!(
+            picker_labels.iter().any(|label| label == "demo [plus]"),
+            "expected picker plus lane, got {picker_labels:?}"
+        );
+        assert!(
+            picker_labels.iter().any(|label| label == "demo [team]"),
+            "expected picker team lane, got {picker_labels:?}"
+        );
+        assert!(
+            state.rows.iter().all(|row| !row.tag.contains("dup")),
+            "multilane rows should not be tagged as dup: {:?}",
+            state
+                .rows
+                .iter()
+                .map(|row| (&row.acct, &row.tag))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn auto_import_cliproxy_materializes_snapshot_lane_root() {
+        let _guard = env_lock();
+        let env = test_env("cliproxy-auto-import-lane-snapshot");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "email:demo@example.com",
+                "lane_key": "plus",
+                "last_known_plan_type": "plus",
+                "entitlements": [
+                    {"entitlement_key": "plus", "lane_key": "plus", "last_known_plan_type": "plus"},
+                    {"entitlement_key": "business", "lane_key": "business", "last_known_plan_type": "business"}
+                ]
+            }),
+        );
+
+        let cliproxy_root = env.base_home.join("cli-proxy-plus");
+        let cliproxy = cliproxy_root
+            .join("auths")
+            .join("codex-snapshots")
+            .join("demo");
+        fs::create_dir_all(&cliproxy).expect("create snapshot dir");
+        fs::write(cliproxy_root.join("codex-usage"), "#!/bin/sh\n").expect("write codex-usage");
+        write_cliproxy_export(
+            &cliproxy.join("team-snapshot.json"),
+            &json!({
+                "type": "codex",
+                "provider": "codex",
+                "source": "codex_snapshot",
+                "source_account": "demo",
+                "email": "demo@example.com",
+                "label": "demo@example.com",
+                "account_id": "acct-team",
+                "auth_mode": "chatgpt",
+                "access_token": "access-team",
+                "refresh_token": "refresh-team",
+                "token_plan_hint": "team",
+                "captured_at": "2026-04-04T00:00:00Z"
+            }),
+        );
+
+        unsafe {
+            std::env::set_var("CLIPROXY_HOME", &cliproxy_root);
+        }
+        maybe_auto_import_cliproxy(&env, Some(&Commands::List { json: false }))
+            .expect("auto import succeeds");
+        unsafe {
+            std::env::remove_var("CLIPROXY_HOME");
+        }
+
+        let accounts = list_accounts(&env).expect("list accounts");
+        let labels = accounts
+            .iter()
+            .map(|account| display_name(&env, account).expect("display name"))
+            .collect::<Vec<_>>();
+        assert!(
+            labels.iter().any(|label| label == "demo [team]"),
+            "expected snapshot team lane, got {labels:?}"
+        );
+    }
+
+    #[test]
+    fn auto_import_cliproxy_skips_lane_shadow_for_free_or_unknown_canonical_lane() {
+        let _guard = env_lock();
+        let env = test_env("cliproxy-auto-import-skip-free-lane-shadow");
+        write_test_account(
+            &env,
+            "free-demo",
+            &json!({
+                "label": "free-demo",
+                "email": "free@example.com",
+                "account_id": "acct-free",
+                "identity_key": "account:acct-free",
+                "lane_key": "free",
+                "last_known_plan_type": "free",
+                "route_blocked_reason": "free_plan",
+                "entitlements": [
+                    {"entitlement_key": "plus", "lane_key": "plus", "last_known_plan_type": "plus"},
+                    {"entitlement_key": "free", "lane_key": "free", "last_known_plan_type": "free"}
+                ]
+            }),
+        );
+        write_test_account(
+            &env,
+            "unknown-demo",
+            &json!({
+                "label": "unknown-demo",
+                "email": "unknown@example.com",
+                "account_id": "acct-unknown",
+                "identity_key": "account:acct-unknown",
+                "lane_key": "unknown",
+                "last_known_plan_type": "",
+                "entitlements": [
+                    {"entitlement_key": "plus", "lane_key": "plus", "last_known_plan_type": "plus"},
+                    {"entitlement_key": "free", "lane_key": "free", "last_known_plan_type": "free"}
+                ]
+            }),
+        );
+
+        let cliproxy_root = env.base_home.join("cli-proxy-plus");
+        let cliproxy = cliproxy_root.join("auths");
+        fs::create_dir_all(&cliproxy).expect("create cliproxy auth dir");
+        fs::write(cliproxy_root.join("codex-usage"), "#!/bin/sh\n").expect("write codex-usage");
+        write_cliproxy_export(
+            &cliproxy.join("codex-free-demo.json"),
+            &json!({
+                "type": "codex",
+                "provider": "codex",
+                "source": "cdx",
+                "source_account": "free-demo",
+                "email": "free@example.com",
+                "label": "free@example.com",
+                "account_id": "acct-free",
+                "auth_mode": "chatgpt",
+                "access_token": "access-free",
+                "refresh_token": "refresh-free",
+                "id_token": "header.payload.sig",
+                "lane_key": "plus",
+                "last_known_plan_type": "plus"
+            }),
+        );
+        write_cliproxy_export(
+            &cliproxy.join("codex-unknown-demo.json"),
+            &json!({
+                "type": "codex",
+                "provider": "codex",
+                "source": "cdx",
+                "source_account": "unknown-demo",
+                "email": "unknown@example.com",
+                "label": "unknown@example.com",
+                "account_id": "acct-unknown",
+                "auth_mode": "chatgpt",
+                "access_token": "access-unknown",
+                "refresh_token": "refresh-unknown",
+                "id_token": "header.payload.sig",
+                "lane_key": "plus",
+                "last_known_plan_type": "plus"
+            }),
+        );
+
+        unsafe {
+            std::env::set_var("CLIPROXY_HOME", &cliproxy_root);
+        }
+        maybe_auto_import_cliproxy(&env, Some(&Commands::List { json: false }))
+            .expect("auto import succeeds");
+        unsafe {
+            std::env::remove_var("CLIPROXY_HOME");
+        }
+
+        let accounts = list_accounts(&env).expect("list accounts");
+        assert!(
+            !accounts.iter().any(|account| account == "free-demo--plus"),
+            "free canonical should not spawn lane shadow: {accounts:?}"
+        );
+        assert!(
+            !accounts.iter().any(|account| account == "unknown-demo--plus"),
+            "unknown canonical should not spawn lane shadow: {accounts:?}"
         );
     }
 
