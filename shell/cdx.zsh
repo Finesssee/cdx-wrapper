@@ -25,7 +25,7 @@ fi
 
 cdx() {
   if [[ $# -eq 0 ]]; then
-    codex-account panel
+    codex-account pick
   elif [[ "$1" == "resume" ]]; then
     shift
     codex-account repick-resume "$@"
@@ -96,7 +96,7 @@ cdxshell() {
 
 cdxr() {
   if [[ $# -eq 0 ]]; then
-    codex-account repick-resume
+    codex-account smart-resume
   else
     if codex-account resolve "$1" >/dev/null 2>&1; then
       local account="$1"

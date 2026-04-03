@@ -3704,29 +3704,31 @@ fn resolve_pinned_resume(env: &Env, target: &str) -> Result<Option<(String, Stri
     }
 }
 
-fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>> {
-    let resolved = resolve_account(env, account)?;
-    let meta = read_metadata(&env.metadata_file(&resolved));
-    if meta.email.is_empty() {
-        return Ok(None);
-    }
-    let Some(cache_path) = quota_cache_file() else {
-        return Ok(None);
-    };
-    let Ok(contents) = fs::read_to_string(cache_path) else {
-        return Ok(None);
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&contents) else {
-        return Ok(None);
-    };
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CachedQuotaSummary {
+    state: String,
+    five_remaining: i64,
+    seven_remaining: i64,
+}
+
+fn parse_remaining_percent(window: Option<&Value>) -> i64 {
+    window
+        .and_then(|window| window.get("remaining_percent"))
+        .and_then(|value| match value {
+            Value::Number(number) => number.as_i64(),
+            Value::String(text) => text.parse::<i64>().ok(),
+            _ => None,
+        })
+        .unwrap_or(-1)
+}
+
+fn find_cached_quota_row<'a>(rows: &'a [Value], meta: &Metadata) -> Option<&'a Value> {
     let email = meta.email.to_ascii_lowercase();
-    let record_key = metadata_record_key(&meta);
-    let identity_key = metadata_identity_key(&meta);
-    let lane_key = metadata_lane_key(&meta);
-    let Some(rows) = value.get("accounts").and_then(Value::as_array) else {
-        return Ok(None);
-    };
-    let row = if !record_key.is_empty() {
+    let record_key = metadata_record_key(meta);
+    let identity_key = metadata_identity_key(meta);
+    let lane_key = metadata_lane_key(meta);
+
+    if !record_key.is_empty() {
         rows.iter().find(|row| {
             row.get("record_key")
                 .and_then(Value::as_str)
@@ -3749,10 +3751,15 @@ fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>
                 .map(|value| value.eq_ignore_ascii_case(&email))
                 .unwrap_or(false)
         })
-    };
-    let Some(row) = row else {
-        return Ok(None);
-    };
+    }
+}
+
+fn cached_quota_summary_from_row(
+    env: &Env,
+    resolved: &str,
+    meta: &Metadata,
+    row: &Value,
+) -> CachedQuotaSummary {
     let quota = row.get("quota").cloned().unwrap_or(Value::Null);
     let alerts = row
         .get("alerts")
@@ -3766,9 +3773,8 @@ fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>
         .unwrap_or_default()
         .to_string();
 
-    // Persist plan tracking in metadata
     let now = chrono::Utc::now().to_rfc3339();
-    let meta_path = env.metadata_file(&resolved);
+    let meta_path = env.metadata_file(resolved);
     let _ = update_metadata_map(&meta_path, |object| {
         object.insert(
             "last_known_plan_type".to_string(),
@@ -3816,7 +3822,45 @@ fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>
     } else {
         "OK"
     };
-    Ok(Some(state.to_string()))
+
+    let primary = quota.get("primary_window");
+    let secondary = quota.get("secondary_window");
+    let _ = meta; // keeps signature aligned with account metadata based callers
+    CachedQuotaSummary {
+        state: state.to_string(),
+        five_remaining: parse_remaining_percent(primary),
+        seven_remaining: parse_remaining_percent(secondary),
+    }
+}
+
+fn cached_quota_summary(env: &Env, account: &str) -> Result<Option<CachedQuotaSummary>> {
+    let resolved = resolve_account(env, account)?;
+    let meta = read_metadata(&env.metadata_file(&resolved));
+    if meta.email.is_empty() {
+        return Ok(None);
+    }
+    let Some(cache_path) = quota_cache_file() else {
+        return Ok(None);
+    };
+    let Ok(contents) = fs::read_to_string(cache_path) else {
+        return Ok(None);
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&contents) else {
+        return Ok(None);
+    };
+    let Some(rows) = value.get("accounts").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    let Some(row) = find_cached_quota_row(rows, &meta) else {
+        return Ok(None);
+    };
+    Ok(Some(cached_quota_summary_from_row(
+        env, &resolved, &meta, row,
+    )))
+}
+
+fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>> {
+    Ok(cached_quota_summary(env, account)?.map(|summary| summary.state))
 }
 
 fn quota_cache_file() -> Option<PathBuf> {
@@ -4309,27 +4353,10 @@ fn quota_cache_is_fresh(path: &Path) -> bool {
     age.as_secs() <= max_age
 }
 
-fn ensure_quota_cache_fresh() -> bool {
-    let Some(cache_path) = quota_cache_file() else {
-        return false;
-    };
-    if quota_cache_is_fresh(&cache_path) {
-        return true;
-    }
-    let Some(quota_bin) = quota_tool().filter(|path| path.exists()) else {
-        return false;
-    };
-    let _ = Command::new(quota_bin)
-        .arg("--all")
-        .arg("--json")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    quota_cache_is_fresh(&cache_path)
-}
-
 fn should_use_active_account_for_smart_resume(env: &Env, account: &str) -> Result<bool> {
-    let cache_is_fresh = ensure_quota_cache_fresh();
+    let cache_is_fresh = quota_cache_file()
+        .as_deref()
+        .is_some_and(quota_cache_is_fresh);
     let state = account_cached_quota_state(env, account)?;
     if !cache_is_fresh {
         return Ok(true);
@@ -4338,6 +4365,51 @@ fn should_use_active_account_for_smart_resume(env: &Env, account: &str) -> Resul
         state.as_deref(),
         Some("STOP") | Some("ERR") | Some("FREE")
     ))
+}
+
+fn best_account_for_smart_resume(env: &Env) -> Result<Option<String>> {
+    let cache_is_fresh = quota_cache_file()
+        .as_deref()
+        .is_some_and(quota_cache_is_fresh);
+    if !cache_is_fresh {
+        return Ok(None);
+    }
+
+    let mut best: Option<(String, i32, i64, i64, i32, String)> = None;
+    for account in list_accounts(env)? {
+        let meta = read_metadata(&env.metadata_file(&account));
+        let Some(summary) = cached_quota_summary(env, &account)? else {
+            continue;
+        };
+        let state_rank = match summary.state.as_str() {
+            "OK" => 0,
+            "WARN" => 1,
+            _ => continue,
+        };
+        let label = display_name(env, &account)?;
+        let candidate = (
+            account.clone(),
+            state_rank,
+            -summary.five_remaining.max(-1),
+            -summary.seven_remaining.max(-1),
+            if meta.favorite { 0 } else { 1 },
+            label.to_ascii_lowercase(),
+        );
+        if best.as_ref().is_none_or(|current| {
+            candidate.1 < current.1
+                || (
+                    candidate.1,
+                    candidate.2,
+                    candidate.3,
+                    candidate.4,
+                    &candidate.5,
+                ) < (current.1, current.2, current.3, current.4, &current.5)
+        }) {
+            best = Some(candidate);
+        }
+    }
+
+    Ok(best.map(|candidate| candidate.0))
 }
 
 fn normalize_resume_args(env: &Env, args: &[OsString]) -> Result<(Option<String>, Vec<OsString>)> {
@@ -4388,6 +4460,9 @@ fn run_smart_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
         if should_use_active_account_for_smart_resume(env, &active)? {
             return run_resume(env, &active, args);
         }
+    }
+    if let Some(best) = best_account_for_smart_resume(env)? {
+        return run_resume(env, &best, args);
     }
     fallback_to_legacy(
         env,
@@ -4463,6 +4538,8 @@ fn install(env: &Env) -> Result<()> {
         .join("target")
         .join("release")
         .join(binary_name("codex-account"));
+    let cdx_script = repo_root.join("bin").join(binary_name("cdx"));
+    let cdxr_script = repo_root.join("bin").join(binary_name("cdxr"));
     let codex_auth_bin = repo_root
         .join("target")
         .join("release")
@@ -4484,6 +4561,8 @@ fn install(env: &Env) -> Result<()> {
         &codex_account_bin,
         &bin_dir.join(binary_name("codex-account")),
     )?;
+    link_or_copy(&cdx_script, &bin_dir.join(binary_name("cdx")))?;
+    link_or_copy(&cdxr_script, &bin_dir.join(binary_name("cdxr")))?;
     link_or_copy(&codex_auth_bin, &bin_dir.join(binary_name("codex-auth")))?;
     link_or_copy(
         &codex_session_bin,
@@ -4522,6 +4601,16 @@ fn install(env: &Env) -> Result<()> {
     );
     println!(
         "Linked wrapper: {} -> {}",
+        bin_dir.join(binary_name("cdx")).display(),
+        cdx_script.display()
+    );
+    println!(
+        "Linked wrapper: {} -> {}",
+        bin_dir.join(binary_name("cdxr")).display(),
+        cdxr_script.display()
+    );
+    println!(
+        "Linked wrapper: {} -> {}",
         bin_dir.join(binary_name("codex-auth")).display(),
         codex_auth_bin.display()
     );
@@ -4547,6 +4636,8 @@ fn install(env: &Env) -> Result<()> {
 fn uninstall(env: &Env) -> Result<()> {
     let bin_dir = detect_bin_dir(&env.base_home);
     for name in [
+        "cdx",
+        "cdxr",
         "codex-account",
         "codex-auth",
         "codex-session",
@@ -5237,6 +5328,164 @@ mod tests {
         assert!(
             should_use_active_account_for_smart_resume(&env, "demo")
                 .expect("stale STOP should degrade to allow")
+        );
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+            std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
+        }
+    }
+
+    #[test]
+    fn best_account_for_smart_resume_prefers_ok_then_headroom_then_favorite() {
+        let _guard = env_lock();
+        let env = test_env("smart-resume-best-account");
+        write_test_account(
+            &env,
+            "best",
+            &json!({
+                "label": "best",
+                "email": "best@example.com",
+                "identity_key": "account:best",
+                "lane_key": "plus",
+                "favorite": true
+            }),
+        );
+        write_test_account(
+            &env,
+            "warny",
+            &json!({
+                "label": "warny",
+                "email": "warny@example.com",
+                "identity_key": "account:warny",
+                "lane_key": "plus"
+            }),
+        );
+        write_test_account(
+            &env,
+            "stopped",
+            &json!({
+                "label": "stopped",
+                "email": "stopped@example.com",
+                "identity_key": "account:stopped",
+                "lane_key": "plus"
+            }),
+        );
+
+        let cache_path = env.root.join("snapshot.json");
+        fs::write(
+            &cache_path,
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "email": "best@example.com",
+                        "identity_key": "account:best",
+                        "lane_key": "plus",
+                        "record_key": "account:best::plus",
+                        "quota": {
+                            "plan_type": "plus",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 91},
+                            "secondary_window": {"remaining_percent": 60}
+                        },
+                        "alerts": []
+                    },
+                    {
+                        "email": "warny@example.com",
+                        "identity_key": "account:warny",
+                        "lane_key": "plus",
+                        "record_key": "account:warny::plus",
+                        "quota": {
+                            "plan_type": "plus",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 12},
+                            "secondary_window": {"remaining_percent": 90}
+                        },
+                        "alerts": ["low-primary"]
+                    },
+                    {
+                        "email": "stopped@example.com",
+                        "identity_key": "account:stopped",
+                        "lane_key": "plus",
+                        "record_key": "account:stopped::plus",
+                        "quota": {
+                            "plan_type": "plus",
+                            "allowed": false,
+                            "limit_reached": true,
+                            "primary_window": {"remaining_percent": 0},
+                            "secondary_window": {"remaining_percent": 0}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize cache"),
+        )
+        .expect("write cache");
+
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+            std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "9999");
+        }
+        assert_eq!(
+            best_account_for_smart_resume(&env).expect("best account"),
+            Some("best".to_string())
+        );
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+            std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
+        }
+    }
+
+    #[test]
+    fn best_account_for_smart_resume_ignores_stale_cache() {
+        let _guard = env_lock();
+        let env = test_env("smart-resume-stale-cache");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus"
+            }),
+        );
+
+        let cache_path = env.root.join("snapshot.json");
+        fs::write(
+            &cache_path,
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "email": "demo@example.com",
+                        "identity_key": "account:demo",
+                        "lane_key": "plus",
+                        "record_key": "account:demo::plus",
+                        "quota": {
+                            "plan_type": "plus",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 99},
+                            "secondary_window": {"remaining_percent": 99}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize cache"),
+        )
+        .expect("write cache");
+
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+            std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "0");
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert_eq!(
+            best_account_for_smart_resume(&env).expect("best account"),
+            None
         );
         unsafe {
             std::env::remove_var("CODEX_USAGE_CACHE_FILE");

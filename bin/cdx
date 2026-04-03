@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+if [[ "${EUID:-$(id -u)}" -eq 0 && -z "${CDX_AS_FSOS:-}" ]]; then
+  exec sudo -u fsos -H env CDX_AS_FSOS=1 "$0" "$@"
+fi
+
+CODEX_ACCOUNT_BIN="${CODEX_ACCOUNT_BIN:-$(command -v codex-account 2>/dev/null || true)}"
+if [[ -z "${CODEX_ACCOUNT_BIN}" ]]; then
+  for candidate in \
+    "/home/fsos/.local/bin/codex-account" \
+    "/usr/local/bin/codex-account"
+  do
+    if [[ -x "${candidate}" ]]; then
+      CODEX_ACCOUNT_BIN="${candidate}"
+      break
+    fi
+  done
+fi
+
+if [[ -z "${CODEX_ACCOUNT_BIN}" || ! -x "${CODEX_ACCOUNT_BIN}" ]]; then
+  printf 'cdx: missing codex-account binary\n' >&2
+  exit 127
+fi
+
+if [[ $# -eq 0 ]]; then
+  exec "${CODEX_ACCOUNT_BIN}" pick
+fi
+
+if [[ "$1" == "resume" ]]; then
+  shift
+  exec "${CODEX_ACCOUNT_BIN}" repick-resume "$@"
+fi
+
+exec "${CODEX_ACCOUNT_BIN}" "$@"

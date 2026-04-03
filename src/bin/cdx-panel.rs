@@ -234,25 +234,10 @@ impl App {
         let (snapshot, loaded_at) = self.load_quota_snapshot_from_cache();
         self.quota_snapshot = snapshot;
         self.quota_loaded_at = loaded_at;
-        if self.quota_snapshot.is_none() || !self.cache_is_fresh() {
-            match self.load_quota_snapshot_live() {
-                Ok(snapshot) => {
-                    self.quota_snapshot = Some(snapshot);
-                    self.quota_loaded_at = Some(SystemTime::now());
-                    self.message = "Quota cache refreshed.".to_string();
-                }
-                Err(err) => {
-                    if self.quota_snapshot.is_none() {
-                        self.message = format!(
-                            "Quota cache not ready yet. Panel loaded without quota. ({err})"
-                        );
-                    } else {
-                        self.message =
-                            "Quota cache is stale. Showing stale quota until refresh succeeds."
-                                .to_string();
-                    }
-                }
-            }
+        if self.quota_snapshot.is_none() {
+            self.message = "Quota cache not loaded yet. Press G for live refresh.".to_string();
+        } else if !self.cache_is_fresh() {
+            self.message = "Quota cache is stale. Press G for live refresh.".to_string();
         }
         self.apply_quota();
         self.rebuild_filters();
@@ -570,16 +555,8 @@ impl App {
                 if self.quota_snapshot.is_none() {
                     self.message = "Quota cache not available yet.".to_string();
                 } else if !self.cache_is_fresh() {
-                    match self.load_quota_snapshot_live() {
-                        Ok(snapshot) => {
-                            self.quota_snapshot = Some(snapshot);
-                            self.quota_loaded_at = Some(SystemTime::now());
-                            self.message = "Quota cache refreshed.".to_string();
-                        }
-                        Err(err) => {
-                            self.message = format!("Quota cache stale and refresh failed: {err}");
-                        }
-                    }
+                    self.message =
+                        "Reloaded stale quota cache. Press G for live refresh.".to_string();
                 } else {
                     self.message = "Reloaded quota cache.".to_string();
                 }
@@ -1107,6 +1084,9 @@ impl App {
         if let Some(loaded_at) = self.quota_loaded_at {
             let dt: DateTime<Local> = DateTime::from(loaded_at);
             quota_status = format!("quota cache: {}", dt.format("%H:%M:%S"));
+            if !self.cache_is_fresh() {
+                quota_status.push_str(" (stale)");
+            }
             if let Some(summary) = self.accounts.iter().find_map(|row| {
                 (!row.quota_totals_summary.is_empty()).then_some(row.quota_totals_summary.clone())
             }) {

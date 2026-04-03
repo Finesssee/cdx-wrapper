@@ -76,7 +76,7 @@ unset __CDX_BASE_HOME
 
 cdx() {
   if [[ $# -eq 0 ]]; then
-    codex-account panel
+    codex-account pick
   elif [[ "$1" == "resume" ]]; then
     shift
     codex-account repick-resume "$@"
@@ -147,7 +147,7 @@ cdxshell() {
 
 cdxr() {
   if [[ $# -eq 0 ]]; then
-    codex-account repick-resume
+    codex-account smart-resume
   else
     if codex-account resolve "$1" >/dev/null 2>&1; then
       local account="$1"
@@ -381,7 +381,7 @@ Set-Alias cdxauthbin codex-auth
 
 function cdx {
   param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Args)
-  if ($Args.Count -eq 0) { codex-account panel; return }
+  if ($Args.Count -eq 0) { codex-account pick; return }
   if ($Args[0] -eq "resume") {
     if ($Args.Count -gt 1) { codex-account repick-resume @($Args[1..($Args.Count - 1)]) } else { codex-account repick-resume }
     return
@@ -420,7 +420,7 @@ function cdxlast { codex-account last }
 
 function cdxr {
   param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Args)
-  if ($Args.Count -eq 0) { codex-account repick-resume; return }
+  if ($Args.Count -eq 0) { codex-account smart-resume; return }
   $target = $Args[0]
   codex-account resolve $target *> $null
   if ($LASTEXITCODE -eq 0) {
@@ -473,7 +473,6 @@ function ddx {
   }
   droid-account @Args
 }
-
 function ddxlogin { param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Args) droid-account login @Args }
 function ddxuse { param([string]$Account) droid-account use $Account }
 function ddxactive { droid-account active }
@@ -535,4 +534,35 @@ function droid {
 }
 "#
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_shell_init_uses_picker_first_cdx() {
+        let init = codex_shell_init(ShellKind::Bash);
+        assert!(init.contains("cdx() {\n  if [[ $# -eq 0 ]]; then\n    codex-account pick"));
+    }
+
+    #[test]
+    fn codex_shell_init_uses_smart_resume_for_cdxr() {
+        let init = codex_shell_init(ShellKind::Bash);
+        assert!(
+            init.contains("cdxr() {\n  if [[ $# -eq 0 ]]; then\n    codex-account smart-resume")
+        );
+    }
+
+    #[test]
+    fn codex_powershell_init_uses_picker_first_cdx() {
+        let init = codex_shell_init(ShellKind::PowerShell);
+        assert!(init.contains("if ($Args.Count -eq 0) { codex-account pick; return }"));
+    }
+
+    #[test]
+    fn codex_powershell_init_uses_smart_resume_for_cdxr() {
+        let init = codex_shell_init(ShellKind::PowerShell);
+        assert!(init.contains("if ($Args.Count -eq 0) { codex-account smart-resume; return }"));
+    }
 }

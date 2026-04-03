@@ -3,7 +3,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BASE_HOME="$(cd "$SCRIPT_DIR/../.." && pwd)"
+BASE_HOME="${CODEX_BASE_HOME:-${REAL_HOME:-$HOME}}"
 ROOT="${CODEX_ACCOUNT_ROOT:-$BASE_HOME/.codex-accounts}"
 GLOBAL_CODEX_DIR="$BASE_HOME/.codex"
 GLOBAL_CONFIG_FILE="$GLOBAL_CODEX_DIR/config.toml"
@@ -2781,7 +2781,7 @@ EOF
   if [[ -z "$cache_file" ]]; then
     quota_fresh="0"
     cache_file="/dev/null"
-  elif ! ensure_quota_cache_fresh; then
+  elif ! quota_cache_is_fresh "$cache_file"; then
     quota_fresh="0"
     [[ -f "$cache_file" ]] || cache_file="/dev/null"
   fi

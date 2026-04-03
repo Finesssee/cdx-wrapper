@@ -8,6 +8,10 @@ HOST_HOME="${REAL_HOME:-$HOME}"
 BIN_DIR="${CDX_WRAPPER_BIN_DIR:-${HOST_HOME}/.local/bin}"
 WRAPPER_LINK="${BIN_DIR}/codex-account"
 WRAPPER_RUST_BIN="${REPO_DIR}/target/release/codex-account"
+CDX_LINK="${BIN_DIR}/cdx"
+CDX_SCRIPT="${REPO_DIR}/bin/cdx"
+CDXR_LINK="${BIN_DIR}/cdxr"
+CDXR_SCRIPT="${REPO_DIR}/bin/cdxr"
 AUTH_LINK="${BIN_DIR}/codex-auth"
 AUTH_RUST_BIN="${REPO_DIR}/target/release/codex-auth"
 SESSION_LINK="${BIN_DIR}/codex-session"
@@ -71,6 +75,8 @@ if [[ -x "$WRAPPER_RUST_BIN" ]]; then
 else
   ln -sfn "${REPO_DIR}/bin/codex-account" "$WRAPPER_LINK"
 fi
+ln -sfn "$CDX_SCRIPT" "$CDX_LINK"
+ln -sfn "$CDXR_SCRIPT" "$CDXR_LINK"
 if [[ -x "$AUTH_RUST_BIN" ]]; then
   ln -sfn "$AUTH_RUST_BIN" "$AUTH_LINK"
 else
@@ -122,6 +128,8 @@ if [[ -x "$WRAPPER_RUST_BIN" ]]; then
 else
   printf 'Linked wrapper: %s -> %s\n' "$WRAPPER_LINK" "${REPO_DIR}/bin/codex-account"
 fi
+printf 'Linked wrapper: %s -> %s\n' "$CDX_LINK" "$CDX_SCRIPT"
+printf 'Linked wrapper: %s -> %s\n' "$CDXR_LINK" "$CDXR_SCRIPT"
 if [[ -x "$AUTH_RUST_BIN" ]]; then
   printf 'Linked wrapper: %s -> %s\n' "$AUTH_LINK" "$AUTH_RUST_BIN"
 else
