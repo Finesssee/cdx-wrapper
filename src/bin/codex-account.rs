@@ -3762,20 +3762,36 @@ fn parse_remaining_percent(window: Option<&Value>) -> i64 {
         .unwrap_or(-1)
 }
 
-fn find_cached_quota_row<'a>(rows: &'a [Value], meta: &Metadata) -> Option<&'a Value> {
+fn find_cached_quota_row<'a>(
+    rows: &'a [Value],
+    resolved: &str,
+    meta: &Metadata,
+) -> Option<&'a Value> {
     let email = meta.email.to_ascii_lowercase();
     let record_key = metadata_record_key(meta);
     let identity_key = metadata_identity_key(meta);
     let lane_key = metadata_lane_key(meta);
 
-    if !record_key.is_empty() {
-        rows.iter().find(|row| {
+    if !record_key.is_empty()
+        && let Some(row) = rows.iter().find(|row| {
             row.get("record_key")
                 .and_then(Value::as_str)
                 .is_some_and(|value| value == record_key)
         })
-    } else if !identity_key.is_empty() {
-        rows.iter().find(|row| {
+    {
+        return Some(row);
+    }
+
+    if let Some(row) = rows.iter().find(|row| {
+        row.get("source_account")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value == resolved)
+    }) {
+        return Some(row);
+    }
+
+    if !identity_key.is_empty()
+        && let Some(row) = rows.iter().find(|row| {
             row.get("identity_key")
                 .and_then(Value::as_str)
                 .is_some_and(|value| value == identity_key)
@@ -3784,14 +3800,16 @@ fn find_cached_quota_row<'a>(rows: &'a [Value], meta: &Metadata) -> Option<&'a V
                     .and_then(Value::as_str)
                     .is_some_and(|value| normalize_lane_key(value) == lane_key)
         })
-    } else {
-        rows.iter().find(|row| {
-            row.get("email")
-                .and_then(Value::as_str)
-                .map(|value| value.eq_ignore_ascii_case(&email))
-                .unwrap_or(false)
-        })
+    {
+        return Some(row);
     }
+
+    rows.iter().find(|row| {
+        row.get("email")
+            .and_then(Value::as_str)
+            .map(|value| value.eq_ignore_ascii_case(&email))
+            .unwrap_or(false)
+    })
 }
 
 fn cached_quota_summary_from_row(
@@ -3816,11 +3834,63 @@ fn cached_quota_summary_from_row(
     let now = chrono::Utc::now().to_rfc3339();
     let meta_path = env.metadata_file(resolved);
     let _ = update_metadata_map(&meta_path, |object| {
+        let lane_key = normalize_lane_key(&plan_type);
         object.insert(
             "last_known_plan_type".to_string(),
             Value::String(plan_type.clone()),
         );
+        object.insert(
+            "last_known_plan_tier".to_string(),
+            Value::String(lane_key.clone()),
+        );
+        object.insert("lane_key".to_string(), Value::String(lane_key.clone()));
+        object.insert(
+            "lane_source".to_string(),
+            Value::String("quota_cache".to_string()),
+        );
         object.insert("last_plan_seen_at".to_string(), Value::String(now.clone()));
+        let mut entitlements = object
+            .get("entitlements")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut updated = false;
+        for entitlement in &mut entitlements {
+            let Some(item) = entitlement.as_object_mut() else {
+                continue;
+            };
+            let existing_key = item
+                .get("entitlement_key")
+                .and_then(Value::as_str)
+                .map(normalize_lane_key)
+                .unwrap_or_default();
+            if existing_key == lane_key {
+                item.insert("lane_key".to_string(), Value::String(lane_key.clone()));
+                item.insert(
+                    "lane_source".to_string(),
+                    Value::String("quota_cache".to_string()),
+                );
+                item.insert(
+                    "lane_last_confirmed_at".to_string(),
+                    Value::String(now.clone()),
+                );
+                item.insert(
+                    "last_known_plan_type".to_string(),
+                    Value::String(plan_type.clone()),
+                );
+                updated = true;
+            }
+        }
+        if !updated && !lane_key.is_empty() && lane_key != "unknown" {
+            entitlements.push(json!({
+                "entitlement_key": lane_key,
+                "lane_key": lane_key,
+                "lane_source": "quota_cache",
+                "lane_last_confirmed_at": now,
+                "last_known_plan_type": plan_type,
+            }));
+        }
+        object.insert("entitlements".to_string(), Value::Array(entitlements));
         if plan_type == "free" {
             if object
                 .get("free_plan_since")
@@ -3891,7 +3961,7 @@ fn cached_quota_summary(env: &Env, account: &str) -> Result<Option<CachedQuotaSu
     let Some(rows) = value.get("accounts").and_then(Value::as_array) else {
         return Ok(None);
     };
-    let Some(row) = find_cached_quota_row(rows, &meta) else {
+    let Some(row) = find_cached_quota_row(rows, &resolved, &meta) else {
         return Ok(None);
     };
     Ok(Some(cached_quota_summary_from_row(
@@ -5586,6 +5656,93 @@ mod tests {
         unsafe {
             std::env::remove_var("CODEX_USAGE_CACHE_FILE");
             std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
+        }
+    }
+
+    #[test]
+    fn find_cached_quota_row_falls_back_to_source_account_when_lane_changes() {
+        let rows = vec![json!({
+            "source_account": "demo",
+            "email": "demo@example.com",
+            "identity_key": "account:demo",
+            "lane_key": "free",
+            "record_key": "account:demo::free",
+            "quota": {"plan_type": "free"}
+        })];
+        let meta = Metadata {
+            email: "demo@example.com".to_string(),
+            identity_key: "account:demo".to_string(),
+            lane_key: "plus".to_string(),
+            last_known_plan_type: "plus".to_string(),
+            ..Metadata::default()
+        };
+
+        let row = find_cached_quota_row(&rows, "demo", &meta).expect("matched row");
+        assert_eq!(row.get("lane_key").and_then(Value::as_str), Some("free"));
+    }
+
+    #[test]
+    fn cached_quota_summary_updates_lane_fields_from_live_row() {
+        let _guard = env_lock();
+        let env = test_env("cached-quota-updates-lane-fields");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus",
+                "last_known_plan_type": "plus",
+                "last_known_plan_tier": "plus"
+            }),
+        );
+
+        let cache_path = env.root.join("snapshot.json");
+        fs::write(
+            &cache_path,
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "source_account": "demo",
+                        "email": "demo@example.com",
+                        "identity_key": "account:demo",
+                        "lane_key": "free",
+                        "record_key": "account:demo::free",
+                        "quota": {
+                            "plan_type": "free",
+                            "primary_window": {"remaining_percent": 100}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize cache"),
+        )
+        .expect("write cache");
+
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+        }
+        let summary = cached_quota_summary(&env, "demo")
+            .expect("summary result")
+            .expect("summary exists");
+        assert_eq!(summary.state, "FREE");
+
+        let updated = read_metadata(&env.metadata_file("demo"));
+        assert_eq!(updated.last_known_plan_type, "free");
+        assert_eq!(updated.last_known_plan_tier, "free");
+        assert_eq!(updated.lane_key, "free");
+        assert_eq!(updated.route_blocked_reason, "free_plan");
+        assert!(
+            updated
+                .entitlements
+                .iter()
+                .any(|item| item.lane_key == "free")
+        );
+
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
         }
     }
 

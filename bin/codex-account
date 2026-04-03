@@ -2904,6 +2904,7 @@ def duplicate_alias(email: str, account: str, ordinal: int) -> str:
     return shorten(f"{stem}{suffix}", 12)
 
 quota_index = {}
+quota_source_index = {}
 if cache_path.exists():
     try:
         payload = json.loads(cache_path.read_text() or "{}")
@@ -2911,6 +2912,9 @@ if cache_path.exists():
         payload = {}
     for row in payload.get("accounts") or []:
         email = str(row.get("email") or "").strip().lower()
+        source_account = str(row.get("source_account") or "").strip()
+        if source_account:
+            quota_source_index[source_account] = row
         if email:
             quota_index[email] = row
 
@@ -2937,11 +2941,17 @@ for path in sorted(root.iterdir()):
     five = "-"
     seven = "-"
     detail = ""
-    quota_row = quota_index.get(email.lower(), {})
+    quota_row = quota_source_index.get(path.name) or quota_index.get(email.lower(), {})
     quota = quota_row.get("quota") or {}
     alerts = [str(item) for item in (quota_row.get("alerts") or [])]
     primary = quota.get("primary_window") or {}
     secondary = quota.get("secondary_window") or {}
+    plan_type = str(
+        quota.get("plan_type")
+        or quota_row.get("planType")
+        or quota_row.get("plan_type")
+        or ""
+    ).strip().lower()
     if primary.get("remaining_percent") is not None:
         five = f"{primary.get('remaining_percent')}%"
     if secondary.get("remaining_percent") is not None:
@@ -2950,6 +2960,9 @@ for path in sorted(root.iterdir()):
     if quota.get("error"):
         state = "ERR"
         detail = "quota error"
+    elif plan_type == "free":
+        state = "FREE"
+        detail = "free plan"
     elif "weekly-exhausted" in alerts or quota.get("allowed") is False or quota.get("limit_reached"):
         state = "STOP"
         detail = ",".join(alerts) or "blocked"
