@@ -7246,7 +7246,28 @@ mod tests {
             }),
         );
 
+        let fake_bin_dir = env.base_home.join("fake-bin");
+        fs::create_dir_all(&fake_bin_dir).expect("fake bin dir");
+        let fake_codex = fake_bin_dir.join("codex");
+        fs::write(&fake_codex, "#!/bin/sh\nexit 0\n").expect("write fake codex");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&fake_codex)
+                .expect("fake codex metadata")
+                .permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&fake_codex, perms).expect("chmod fake codex");
+        }
+        let original_path = std::env::var_os("PATH");
+        unsafe {
+            std::env::set_var("PATH", fake_bin_dir.as_os_str());
+        }
         let command = codex_env_command(&env, "demo").expect("command");
+        match original_path {
+            Some(path) => unsafe { std::env::set_var("PATH", path) },
+            None => unsafe { std::env::remove_var("PATH") },
+        }
         let envs = command
             .get_envs()
             .map(|(key, value)| {
