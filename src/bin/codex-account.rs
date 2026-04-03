@@ -338,6 +338,15 @@ struct CliproxyImportRow {
     reason: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct QuotaPrewarmState {
+    started_at: String,
+    #[serde(default)]
+    pid: Option<u32>,
+}
+
+type SmartResumeCandidate = (String, i32, i64, i64, i32, String);
+
 #[derive(Clone, Debug, Default, Deserialize)]
 struct McpReportPayload {
     summary: McpSummary,
@@ -445,7 +454,10 @@ fn run() -> Result<ExitCode> {
             println!("{account}");
             Ok(ExitCode::SUCCESS)
         }
-        Some(Commands::Panel) => run_panel(&env),
+        Some(Commands::Panel) => {
+            let _ = maybe_start_quota_prewarm(&env);
+            run_panel(&env)
+        }
         Some(Commands::Doctor { json }) => {
             if json {
                 println!("{}", serde_json::to_string_pretty(&doctor_json(&env)?)?);
@@ -482,18 +494,24 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Some(Commands::Status { account }) => run_status(&env, &account),
-        Some(Commands::Pick { args }) => fallback_to_legacy(
-            &env,
-            std::iter::once(OsString::from("pick"))
-                .chain(args)
-                .collect(),
-        ),
-        Some(Commands::RepickResume { args }) => fallback_to_legacy(
-            &env,
-            std::iter::once(OsString::from("repick-resume"))
-                .chain(args)
-                .collect(),
-        ),
+        Some(Commands::Pick { args }) => {
+            let _ = maybe_start_quota_prewarm(&env);
+            fallback_to_legacy(
+                &env,
+                std::iter::once(OsString::from("pick"))
+                    .chain(args)
+                    .collect(),
+            )
+        }
+        Some(Commands::RepickResume { args }) => {
+            let _ = maybe_start_quota_prewarm(&env);
+            fallback_to_legacy(
+                &env,
+                std::iter::once(OsString::from("repick-resume"))
+                    .chain(args)
+                    .collect(),
+            )
+        }
         Some(Commands::SmartResume { args }) => run_smart_resume(&env, args),
         Some(Commands::Resume { account, args }) => run_resume(&env, &account, args),
         Some(Commands::Sessions { account }) => run_sessions(&env, account.as_deref()),
@@ -4361,6 +4379,13 @@ fn quota_cache_max_age_seconds() -> u64 {
         .unwrap_or(75)
 }
 
+fn quota_prewarm_cooldown_seconds() -> i64 {
+    env::var("CODEX_QUOTA_PREWARM_COOLDOWN_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(20)
+}
+
 fn quota_cache_is_fresh(path: &Path) -> bool {
     let max_age = quota_cache_max_age_seconds();
     let Ok(metadata) = fs::metadata(path) else {
@@ -4375,10 +4400,81 @@ fn quota_cache_is_fresh(path: &Path) -> bool {
     age.as_secs() <= max_age
 }
 
-fn should_use_active_account_for_smart_resume(env: &Env, account: &str) -> Result<bool> {
-    let cache_is_fresh = quota_cache_file()
+fn smart_resume_cache_is_fresh() -> bool {
+    quota_cache_file()
         .as_deref()
-        .is_some_and(quota_cache_is_fresh);
+        .is_some_and(quota_cache_is_fresh)
+}
+
+fn quota_prewarm_state_path(env: &Env) -> PathBuf {
+    env.global_cache_dir.join("quota-prewarm.json")
+}
+
+fn load_quota_prewarm_state(path: &Path) -> Option<QuotaPrewarmState> {
+    let contents = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&contents).ok()
+}
+
+fn quota_prewarm_recent(path: &Path) -> bool {
+    let Some(state) = load_quota_prewarm_state(path) else {
+        return false;
+    };
+    let Some(started_at) = parse_rfc3339_utc(&state.started_at) else {
+        return false;
+    };
+    Utc::now()
+        .signed_duration_since(started_at)
+        .num_seconds()
+        .max(0)
+        < quota_prewarm_cooldown_seconds()
+}
+
+fn maybe_start_quota_prewarm(env: &Env) -> Result<bool> {
+    let Some(quota_bin) = quota_tool() else {
+        return Ok(false);
+    };
+    if !quota_bin.exists() {
+        return Ok(false);
+    }
+    let Some(cache_path) = quota_cache_file() else {
+        return Ok(false);
+    };
+    if quota_cache_is_fresh(&cache_path) {
+        return Ok(false);
+    }
+
+    let state_path = quota_prewarm_state_path(env);
+    if quota_prewarm_recent(&state_path) {
+        return Ok(false);
+    }
+    if let Some(parent) = state_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut command = Command::new(&quota_bin);
+    command
+        .arg("--all")
+        .arg("--json")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let Ok(child) = command.spawn() else {
+        return Ok(false);
+    };
+    let state = QuotaPrewarmState {
+        started_at: now_rfc3339(),
+        pid: Some(child.id()),
+    };
+    fs::write(
+        &state_path,
+        format!("{}\n", serde_json::to_string_pretty(&state)?),
+    )?;
+    Ok(true)
+}
+
+fn should_use_active_account_for_smart_resume(env: &Env, account: &str) -> Result<bool> {
+    let cache_is_fresh = smart_resume_cache_is_fresh();
     let state = account_cached_quota_state(env, account)?;
     if !cache_is_fresh {
         return Ok(true);
@@ -4389,34 +4485,36 @@ fn should_use_active_account_for_smart_resume(env: &Env, account: &str) -> Resul
     ))
 }
 
-fn best_account_for_smart_resume(env: &Env) -> Result<Option<String>> {
-    let cache_is_fresh = quota_cache_file()
-        .as_deref()
-        .is_some_and(quota_cache_is_fresh);
-    if !cache_is_fresh {
+fn smart_resume_candidate(env: &Env, account: &str) -> Result<Option<SmartResumeCandidate>> {
+    let meta = read_metadata(&env.metadata_file(account));
+    let Some(summary) = cached_quota_summary(env, account)? else {
         return Ok(None);
-    }
+    };
+    let state_rank = match summary.state.as_str() {
+        "OK" => 0,
+        "WARN" => 1,
+        _ => return Ok(None),
+    };
+    let label = display_name(env, account)?;
+    Ok(Some((
+        account.to_string(),
+        state_rank,
+        -summary.five_remaining.max(-1),
+        -summary.seven_remaining.max(-1),
+        if meta.favorite { 0 } else { 1 },
+        label.to_ascii_lowercase(),
+    )))
+}
 
-    let mut best: Option<(String, i32, i64, i64, i32, String)> = None;
-    for account in list_accounts(env)? {
-        let meta = read_metadata(&env.metadata_file(&account));
-        let Some(summary) = cached_quota_summary(env, &account)? else {
+fn pick_best_smart_resume_candidate<I>(env: &Env, accounts: I) -> Result<Option<String>>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut best: Option<SmartResumeCandidate> = None;
+    for account in accounts {
+        let Some(candidate) = smart_resume_candidate(env, &account)? else {
             continue;
         };
-        let state_rank = match summary.state.as_str() {
-            "OK" => 0,
-            "WARN" => 1,
-            _ => continue,
-        };
-        let label = display_name(env, &account)?;
-        let candidate = (
-            account.clone(),
-            state_rank,
-            -summary.five_remaining.max(-1),
-            -summary.seven_remaining.max(-1),
-            if meta.favorite { 0 } else { 1 },
-            label.to_ascii_lowercase(),
-        );
         if best.as_ref().is_none_or(|current| {
             candidate.1 < current.1
                 || (
@@ -4430,8 +4528,38 @@ fn best_account_for_smart_resume(env: &Env) -> Result<Option<String>> {
             best = Some(candidate);
         }
     }
-
     Ok(best.map(|candidate| candidate.0))
+}
+
+fn best_sibling_lane_for_smart_resume(env: &Env, account: &str) -> Result<Option<String>> {
+    if !smart_resume_cache_is_fresh() {
+        return Ok(None);
+    }
+    let resolved = resolve_account(env, account)?;
+    let meta = read_metadata(&env.metadata_file(&resolved));
+    let identity_key = metadata_identity_key(&meta);
+    let lane_key = metadata_lane_key(&meta);
+    if identity_key.is_empty() {
+        return Ok(None);
+    }
+
+    let sibling_accounts = list_accounts(env)?
+        .into_iter()
+        .filter(|candidate| candidate != &resolved)
+        .filter(|candidate| {
+            let candidate_meta = read_metadata(&env.metadata_file(candidate));
+            metadata_identity_key(&candidate_meta) == identity_key
+                && metadata_lane_key(&candidate_meta) != lane_key
+        })
+        .collect::<Vec<_>>();
+    pick_best_smart_resume_candidate(env, sibling_accounts)
+}
+
+fn best_account_for_smart_resume(env: &Env) -> Result<Option<String>> {
+    if !smart_resume_cache_is_fresh() {
+        return Ok(None);
+    }
+    pick_best_smart_resume_candidate(env, list_accounts(env)?)
 }
 
 fn normalize_resume_args(env: &Env, args: &[OsString]) -> Result<(Option<String>, Vec<OsString>)> {
@@ -4468,6 +4596,7 @@ fn run_resume(env: &Env, account: &str, args: Vec<OsString>) -> Result<ExitCode>
 }
 
 fn run_smart_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
+    let _ = maybe_start_quota_prewarm(env);
     if let Some(first) = args.first() {
         let target = first.to_string_lossy().to_string();
         if !target.starts_with('-')
@@ -4482,6 +4611,11 @@ fn run_smart_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
         && should_use_active_account_for_smart_resume(env, &active)?
     {
         return run_resume(env, &active, args);
+    }
+    if let Some(active) = active_account(env)
+        && let Some(sibling_lane) = best_sibling_lane_for_smart_resume(env, &active)?
+    {
+        return run_resume(env, &sibling_lane, args);
     }
     if let Some(best) = best_account_for_smart_resume(env)? {
         return run_resume(env, &best, args);
@@ -5505,6 +5639,166 @@ mod tests {
             None
         );
         unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+            std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
+        }
+    }
+
+    #[test]
+    fn best_sibling_lane_for_smart_resume_prefers_same_identity_before_global_fallback() {
+        let _guard = env_lock();
+        let env = test_env("smart-resume-sibling-lane");
+        write_test_account(
+            &env,
+            "demo-plus",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus"
+            }),
+        );
+        write_test_account(
+            &env,
+            "demo-team",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+        write_test_account(
+            &env,
+            "other-plus",
+            &json!({
+                "label": "other",
+                "email": "other@example.com",
+                "identity_key": "account:other",
+                "lane_key": "plus"
+            }),
+        );
+
+        let cache_path = env.root.join("snapshot.json");
+        fs::write(
+            &cache_path,
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "email": "demo@example.com",
+                        "identity_key": "account:demo",
+                        "lane_key": "plus",
+                        "record_key": "account:demo::plus",
+                        "quota": {
+                            "plan_type": "plus",
+                            "allowed": false,
+                            "limit_reached": true,
+                            "primary_window": {"remaining_percent": 0},
+                            "secondary_window": {"remaining_percent": 10}
+                        },
+                        "alerts": ["weekly-exhausted"]
+                    },
+                    {
+                        "email": "demo@example.com",
+                        "identity_key": "account:demo",
+                        "lane_key": "team",
+                        "record_key": "account:demo::team",
+                        "quota": {
+                            "plan_type": "team",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 35},
+                            "secondary_window": {"remaining_percent": 80}
+                        },
+                        "alerts": ["low-primary"]
+                    },
+                    {
+                        "email": "other@example.com",
+                        "identity_key": "account:other",
+                        "lane_key": "plus",
+                        "record_key": "account:other::plus",
+                        "quota": {
+                            "plan_type": "plus",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 99},
+                            "secondary_window": {"remaining_percent": 99}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize cache"),
+        )
+        .expect("write cache");
+
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+            std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "9999");
+        }
+        assert_eq!(
+            best_sibling_lane_for_smart_resume(&env, "demo-plus").expect("sibling lane"),
+            Some("demo-team".to_string())
+        );
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+            std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
+        }
+    }
+
+    #[test]
+    fn quota_prewarm_starts_for_stale_cache_and_throttles_repeats() {
+        let _guard = env_lock();
+        let env = test_env("quota-prewarm");
+        let quota_bin = env.base_home.join("quota-tool.sh");
+        let marker = env.base_home.join("quota-prewarm.log");
+        fs::write(
+            &quota_bin,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                marker.display()
+            ),
+        )
+        .expect("write quota tool");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&quota_bin)
+                .expect("quota tool meta")
+                .permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&quota_bin, perms).expect("set quota tool perms");
+        }
+
+        let cache_path = env.base_home.join("codex-usage.latest.json");
+        fs::write(&cache_path, "{}\n").expect("write cache");
+
+        unsafe {
+            std::env::set_var("CODEX_QUOTA_TOOL", &quota_bin);
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+            std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "0");
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert!(
+            maybe_start_quota_prewarm(&env).expect("start prewarm"),
+            "stale cache should trigger background warm"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let first = fs::read_to_string(&marker).expect("read prewarm marker");
+        assert!(
+            first.contains("--all --json"),
+            "unexpected prewarm args: {first}"
+        );
+
+        assert!(
+            !maybe_start_quota_prewarm(&env).expect("throttled prewarm"),
+            "repeat call should throttle while the recent attempt is still warm"
+        );
+        let second = fs::read_to_string(&marker).expect("read throttled marker");
+        assert_eq!(first, second, "throttled call should not spawn again");
+
+        unsafe {
+            std::env::remove_var("CODEX_QUOTA_TOOL");
             std::env::remove_var("CODEX_USAGE_CACHE_FILE");
             std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
         }
