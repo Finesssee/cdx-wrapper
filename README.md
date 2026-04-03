@@ -101,7 +101,7 @@ Repo layout:
 - `scripts/install.sh`: Unix bootstrap wrapper around `codex-account install`
 - `scripts/install.ps1`: native PowerShell bootstrap wrapper around `codex-account install`
 - `scripts/launch-agent-helper.sh`: macOS LaunchAgent helper for periodic background maintenance
-- `shell/cdx.zsh`: Codex shell aliases/functions
+- `shell/cdx.zsh`: thin Codex shell wrapper for plain `codex`
 - `shell/ddx.zsh`: Droid shell aliases/functions
 
 Current machine paths:
@@ -112,11 +112,11 @@ Current machine paths:
 
 Shell support:
 
-- `shell/cdx.zsh` is intended for `zsh` and works fine in typical Linux/macOS shells.
-- `shell/ddx.zsh` is sourced from `cdx.zsh`, so one shell block enables both wrappers.
+- `shell/cdx.zsh` is intentionally thin now: it only wraps plain `codex`, while the `cdx*` helper surface is installed as real launchers in your bin dir.
+- `shell/ddx.zsh` is still sourced from `cdx.zsh`, so one shell block enables both wrappers.
 - `codex-account install` now owns shell-profile wiring directly and supports `bash`, `zsh`, and native PowerShell.
 - `scripts/install.sh` auto-detects `~/.zshrc` or `~/.bashrc`, and `scripts/install.ps1` bootstraps the same install flow for PowerShell.
-- Installed `cdx` / `cdxr` launchers are now generated from Rust instead of symlinking the repo Bash scripts, so they travel better across machines.
+- Installed `cdx*` launchers are now generated from Rust instead of relying on shell helper functions or symlinking the repo Bash scripts, so they travel better across machines and do not get stuck behind stale in-memory shell functions.
 - You can override installer targets with `--shell`, `--bin-dir`, `--profile`, and `--no-profile`, or with env vars such as `CDX_WRAPPER_BIN_DIR` and `CDX_WRAPPER_RC_FILE`.
 - On macOS, install also wires a periodic `cdx-wrapper.mcp-janitor` LaunchAgent unless you set `CDX_WRAPPER_DISABLE_MCP_JANITOR=1`.
 - If you need a custom LaunchAgent PATH, set `CDX_WRAPPER_LAUNCH_AGENT_PATH` before running `scripts/install.sh`.
@@ -188,10 +188,10 @@ cdx
 
 Notes:
 
-- `scripts/install.sh` links `cdx`, `cdxr`, `codex-account`, `codex-auth`, `codex-session`, `droid-account`, and `cdx-panel` into your bin dir so the wrapper commands and panel launcher stay together.
+- `scripts/install.sh` links the Rust binaries plus generated `cdx*` helper launchers into your bin dir, so the wrapper commands live as real executables instead of shell functions.
 - The machine-specific pieces are the shell rc file and bin dir, which `scripts/install.sh` now detects or lets you override.
 - Codex quota is explicit now: set `CODEX_QUOTA_TOOL` for `cdxquota` / `codex-account quota`, and set `CODEX_USAGE_CACHE_FILE` if you want cached quota-aware picker and panel state.
-- Rust-generated `shell-init bash|zsh` now auto-detects split `cli-proxy-plus` layouts too: it uses `~/Developer/cli-proxy-plus` for the quota/usage executables and `~/cli-proxy-plus` for `logs/` and `auths/` when those live in different places, then exports `CODEX_QUOTA_TOOL`, `CODEX_USAGE_CACHE_FILE`, `AI_USAGE_TOOL`, and `AI_USAGE_LIVE_TOOL` when you have not set them yourself.
+- Split `cli-proxy-plus` autodetect now lives in the Rust wrapper itself instead of shell init, so the installed `cdx*` launchers can find quota and usage tooling even when the current shell was never re-sourced.
 - Codex usage boards are explicit too: set `AI_USAGE_TOOL` for `cdxusage` / `aiusage`, and `AI_USAGE_LIVE_TOOL` for `cdxlive` / `aiu`.
 - Droid usage is explicit too: set `DROID_USAGE_TOOL` for `ddxusage`, `DROID_USAGE_CACHE_FILE` for Droid audit/picker quota snapshots, and `DROID_USAGE_LIVE_TOOL` if you want `ddxlive`. `AI_USAGE_LIVE_TOOL` is still accepted as a fallback for `ddxlive` if you already use it.
 - `cdxuse <account>` is the explicit "make this the global active Codex account" switch. `cdxr` and other wrapped launches already update the active account when they repick or auto-pick, but `cdxuse` gives you a simple machine-wide override without needing to launch or resume anything.

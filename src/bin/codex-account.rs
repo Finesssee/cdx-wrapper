@@ -251,6 +251,173 @@ struct InstallTarget {
     profile: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy)]
+enum FrontdoorBinary {
+    CodexAccount,
+    CodexAuth,
+}
+
+struct SimpleFrontdoorShim {
+    name: &'static str,
+    binary: FrontdoorBinary,
+    pre_args: &'static [&'static str],
+}
+
+const SIMPLE_FRONTDOOR_SHIMS: &[SimpleFrontdoorShim] = &[
+    SimpleFrontdoorShim {
+        name: "cdxaccount",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &[],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxauthbin",
+        binary: FrontdoorBinary::CodexAuth,
+        pre_args: &[],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxstatus",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["status"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxquota",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["quota"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxauth",
+        binary: FrontdoorBinary::CodexAuth,
+        pre_args: &[],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxmirror",
+        binary: FrontdoorBinary::CodexAuth,
+        pre_args: &["mirror-base"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxhot",
+        binary: FrontdoorBinary::CodexAuth,
+        pre_args: &["hot"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxowner",
+        binary: FrontdoorBinary::CodexAuth,
+        pre_args: &["owner"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxbootstrap",
+        binary: FrontdoorBinary::CodexAuth,
+        pre_args: &["bootstrap-import"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxq",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["quota"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxusage",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["usage"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxu",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["usage"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxlive",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["usage", "--live"],
+    },
+    SimpleFrontdoorShim {
+        name: "aiusage",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["usage"],
+    },
+    SimpleFrontdoorShim {
+        name: "aiu",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["usage", "--live"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxlogin",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["login"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxshell",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["shell"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxsessions",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["sessions"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxdoctor",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["doctor"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxactive",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["active"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxuse",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["use"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxtouched",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["touched"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxaudit",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["audit"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxpanel",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["panel"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxfav",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["favorite"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxclone",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["clone"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxexport",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["export"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdximport",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["import"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxremove",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["remove"],
+    },
+    SimpleFrontdoorShim {
+        name: "cdxlast",
+        binary: FrontdoorBinary::CodexAccount,
+        pre_args: &["last"],
+    },
+];
+
+const SPECIAL_FRONTDOOR_SHIMS: &[&str] = &["cdx", "cdxr", "cdxresume", "cdxp"];
+
 #[derive(Clone, Debug)]
 enum AppServerWsAuth {
     None,
@@ -6025,7 +6192,8 @@ fn install(env: &Env, args: &InstallArgs) -> Result<()> {
     )?;
 
     let installed_codex_account = bin_dir.join(binary_name("codex-account"));
-    install_frontdoor_shims(&bin_dir, &installed_codex_account)?;
+    let installed_codex_auth = bin_dir.join(binary_name("codex-auth"));
+    install_frontdoor_shims(&bin_dir, &installed_codex_account, &installed_codex_auth)?;
 
     if let Some(rc_file) = &target.profile {
         if let Some(parent) = rc_file.parent() {
@@ -6092,8 +6260,6 @@ fn uninstall(env: &Env, args: &InstallArgs) -> Result<()> {
     let target = resolve_install_target(env, args)?;
     let bin_dir = target.bin_dir;
     for name in [
-        "cdx",
-        "cdxr",
         "codex-account",
         "codex-auth",
         "codex-session",
@@ -6102,7 +6268,7 @@ fn uninstall(env: &Env, args: &InstallArgs) -> Result<()> {
     ] {
         remove_path_if_exists(&bin_dir.join(binary_name(name)))?;
     }
-    for launcher in additional_frontdoor_launcher_paths(&bin_dir) {
+    for launcher in frontdoor_launcher_paths(&bin_dir) {
         remove_path_if_exists(&launcher)?;
     }
     if let Some(rc_file) = target.profile
@@ -6137,80 +6303,198 @@ fn resolve_install_target(env: &Env, args: &InstallArgs) -> Result<InstallTarget
     })
 }
 
-fn install_frontdoor_shims(bin_dir: &Path, codex_account_bin: &Path) -> Result<()> {
+fn install_frontdoor_shims(
+    bin_dir: &Path,
+    codex_account_bin: &Path,
+    codex_auth_bin: &Path,
+) -> Result<()> {
     #[cfg(windows)]
     {
-        write_text_file(
-            &bin_dir.join("cdx.cmd"),
-            &render_cmd_launcher("cdx", codex_account_bin),
-        )?;
-        write_text_file(
-            &bin_dir.join("cdxr.cmd"),
-            &render_cmd_launcher("cdxr", codex_account_bin),
-        )?;
-        write_text_file(
-            &bin_dir.join("cdx.ps1"),
-            &render_powershell_launcher("cdx", codex_account_bin),
-        )?;
-        write_text_file(
-            &bin_dir.join("cdxr.ps1"),
-            &render_powershell_launcher("cdxr", codex_account_bin),
-        )?;
+        for name in all_frontdoor_shim_names() {
+            write_text_file(
+                &bin_dir.join(format!("{name}.cmd")),
+                &render_cmd_launcher(name, codex_account_bin, codex_auth_bin),
+            )?;
+            write_text_file(
+                &bin_dir.join(format!("{name}.ps1")),
+                &render_powershell_launcher(name, codex_account_bin, codex_auth_bin),
+            )?;
+        }
     }
 
     #[cfg(not(windows))]
     {
-        write_text_file(
-            &bin_dir.join("cdx"),
-            &render_posix_launcher("cdx", codex_account_bin),
-        )?;
-        write_text_file(
-            &bin_dir.join("cdxr"),
-            &render_posix_launcher("cdxr", codex_account_bin),
-        )?;
+        for name in all_frontdoor_shim_names() {
+            write_text_file(
+                &bin_dir.join(name),
+                &render_posix_launcher(name, codex_account_bin, codex_auth_bin),
+            )?;
+        }
     }
 
     Ok(())
 }
 
-fn render_posix_launcher(name: &str, codex_account_bin: &Path) -> String {
+fn render_posix_launcher(name: &str, codex_account_bin: &Path, codex_auth_bin: &Path) -> String {
     let codex_account = shell_double_quote(codex_account_bin);
     match name {
         "cdx" => format!(
             "#!/usr/bin/env sh\nset -eu\nCODEX_ACCOUNT_BIN=${{CODEX_ACCOUNT_BIN:-{codex_account}}}\nif [ \"$#\" -eq 0 ]; then\n  exec \"$CODEX_ACCOUNT_BIN\" pick\nfi\nif [ \"$1\" = \"resume\" ]; then\n  shift\n  exec \"$CODEX_ACCOUNT_BIN\" repick-resume \"$@\"\nfi\nexec \"$CODEX_ACCOUNT_BIN\" \"$@\"\n"
         ),
-        "cdxr" => format!(
+        "cdxr" | "cdxresume" => format!(
             "#!/usr/bin/env sh\nset -eu\nCODEX_ACCOUNT_BIN=${{CODEX_ACCOUNT_BIN:-{codex_account}}}\nif [ \"$#\" -eq 0 ]; then\n  exec \"$CODEX_ACCOUNT_BIN\" smart-resume\nfi\nif \"$CODEX_ACCOUNT_BIN\" resolve \"$1\" >/dev/null 2>&1; then\n  account=\"$1\"\n  shift\n  exec \"$CODEX_ACCOUNT_BIN\" resume \"$account\" \"$@\"\nfi\nexec \"$CODEX_ACCOUNT_BIN\" smart-resume \"$@\"\n"
         ),
-        other => panic!("unsupported launcher {other}"),
+        "cdxp" => format!(
+            "#!/usr/bin/env sh\nset -eu\nCODEX_ACCOUNT_BIN=${{CODEX_ACCOUNT_BIN:-{codex_account}}}\nif [ \"$#\" -eq 0 ]; then\n  exec \"$CODEX_ACCOUNT_BIN\" pick resume\nfi\naccount=\"$1\"\nshift\nexec \"$CODEX_ACCOUNT_BIN\" \"$account\" resume \"$@\"\n"
+        ),
+        _ => {
+            let spec = simple_frontdoor_shim(name)
+                .unwrap_or_else(|| panic!("unsupported launcher {name}"));
+            render_simple_posix_launcher(
+                spec,
+                frontdoor_binary_path(spec.binary, codex_account_bin, codex_auth_bin),
+            )
+        }
     }
 }
 
 #[cfg(any(test, windows))]
-fn render_cmd_launcher(name: &str, codex_account_bin: &Path) -> String {
+fn render_cmd_launcher(name: &str, codex_account_bin: &Path, codex_auth_bin: &Path) -> String {
     let codex_account = codex_account_bin.display();
     match name {
         "cdx" => format!(
             "@echo off\r\nsetlocal\r\nif defined CODEX_ACCOUNT_BIN (\r\n  set \"CODEX_ACCOUNT_BIN=%CODEX_ACCOUNT_BIN%\"\r\n) else (\r\n  set \"CODEX_ACCOUNT_BIN={codex_account}\"\r\n)\r\nif \"%~1\"==\"\" (\r\n  \"%CODEX_ACCOUNT_BIN%\" pick\r\n  exit /b %errorlevel%\r\n)\r\nif /I \"%~1\"==\"resume\" (\r\n  shift\r\n  \"%CODEX_ACCOUNT_BIN%\" repick-resume %*\r\n  exit /b %errorlevel%\r\n)\r\n\"%CODEX_ACCOUNT_BIN%\" %*\r\n"
         ),
-        "cdxr" => format!(
+        "cdxr" | "cdxresume" => format!(
             "@echo off\r\nsetlocal\r\nif defined CODEX_ACCOUNT_BIN (\r\n  set \"CODEX_ACCOUNT_BIN=%CODEX_ACCOUNT_BIN%\"\r\n) else (\r\n  set \"CODEX_ACCOUNT_BIN={codex_account}\"\r\n)\r\nif \"%~1\"==\"\" (\r\n  \"%CODEX_ACCOUNT_BIN%\" smart-resume\r\n  exit /b %errorlevel%\r\n)\r\n\"%CODEX_ACCOUNT_BIN%\" resolve \"%~1\" >nul 2>&1\r\nif not errorlevel 1 (\r\n  set \"account=%~1\"\r\n  shift\r\n  \"%CODEX_ACCOUNT_BIN%\" resume \"%account%\" %*\r\n  exit /b %errorlevel%\r\n)\r\n\"%CODEX_ACCOUNT_BIN%\" smart-resume %*\r\n"
         ),
-        other => panic!("unsupported launcher {other}"),
+        "cdxp" => format!(
+            "@echo off\r\nsetlocal\r\nif defined CODEX_ACCOUNT_BIN (\r\n  set \"CODEX_ACCOUNT_BIN=%CODEX_ACCOUNT_BIN%\"\r\n) else (\r\n  set \"CODEX_ACCOUNT_BIN={codex_account}\"\r\n)\r\nif \"%~1\"==\"\" (\r\n  \"%CODEX_ACCOUNT_BIN%\" pick resume\r\n  exit /b %errorlevel%\r\n)\r\nset \"account=%~1\"\r\nshift\r\n\"%CODEX_ACCOUNT_BIN%\" \"%account%\" resume %*\r\n"
+        ),
+        _ => {
+            let spec = simple_frontdoor_shim(name)
+                .unwrap_or_else(|| panic!("unsupported launcher {name}"));
+            render_simple_cmd_launcher(
+                spec,
+                frontdoor_binary_path(spec.binary, codex_account_bin, codex_auth_bin),
+            )
+        }
     }
 }
 
 #[cfg(any(test, windows))]
-fn render_powershell_launcher(name: &str, codex_account_bin: &Path) -> String {
+fn render_powershell_launcher(
+    name: &str,
+    codex_account_bin: &Path,
+    codex_auth_bin: &Path,
+) -> String {
     let codex_account = powershell_quote(codex_account_bin);
     match name {
         "cdx" => format!(
             "$ErrorActionPreference = 'Stop'\n$codexAccountBin = if ($env:CODEX_ACCOUNT_BIN) {{ $env:CODEX_ACCOUNT_BIN }} else {{ {codex_account} }}\nif ($Args.Count -eq 0) {{\n  & $codexAccountBin pick\n  exit $LASTEXITCODE\n}}\nif ($Args[0] -eq 'resume') {{\n  if ($Args.Count -gt 1) {{\n    & $codexAccountBin repick-resume @($Args[1..($Args.Count - 1)])\n  }} else {{\n    & $codexAccountBin repick-resume\n  }}\n  exit $LASTEXITCODE\n}}\n& $codexAccountBin @Args\nexit $LASTEXITCODE\n"
         ),
-        "cdxr" => format!(
+        "cdxr" | "cdxresume" => format!(
             "$ErrorActionPreference = 'Stop'\n$codexAccountBin = if ($env:CODEX_ACCOUNT_BIN) {{ $env:CODEX_ACCOUNT_BIN }} else {{ {codex_account} }}\nif ($Args.Count -eq 0) {{\n  & $codexAccountBin smart-resume\n  exit $LASTEXITCODE\n}}\n$account = $Args[0]\n& $codexAccountBin resolve $account *> $null\nif ($LASTEXITCODE -eq 0) {{\n  if ($Args.Count -gt 1) {{\n    & $codexAccountBin resume $account @Args[1..($Args.Count - 1)]\n  }} else {{\n    & $codexAccountBin resume $account\n  }}\n  exit $LASTEXITCODE\n}}\n& $codexAccountBin smart-resume @Args\nexit $LASTEXITCODE\n"
         ),
-        other => panic!("unsupported launcher {other}"),
+        "cdxp" => format!(
+            "$ErrorActionPreference = 'Stop'\n$codexAccountBin = if ($env:CODEX_ACCOUNT_BIN) {{ $env:CODEX_ACCOUNT_BIN }} else {{ {codex_account} }}\nif ($Args.Count -eq 0) {{\n  & $codexAccountBin pick resume\n  exit $LASTEXITCODE\n}}\n$account = $Args[0]\nif ($Args.Count -gt 1) {{\n  & $codexAccountBin $account resume @($Args[1..($Args.Count - 1)])\n}} else {{\n  & $codexAccountBin $account resume\n}}\nexit $LASTEXITCODE\n"
+        ),
+        _ => {
+            let spec = simple_frontdoor_shim(name)
+                .unwrap_or_else(|| panic!("unsupported launcher {name}"));
+            render_simple_powershell_launcher(
+                spec,
+                frontdoor_binary_path(spec.binary, codex_account_bin, codex_auth_bin),
+            )
+        }
+    }
+}
+
+fn all_frontdoor_shim_names() -> Vec<&'static str> {
+    SPECIAL_FRONTDOOR_SHIMS
+        .iter()
+        .copied()
+        .chain(SIMPLE_FRONTDOOR_SHIMS.iter().map(|shim| shim.name))
+        .collect()
+}
+
+fn simple_frontdoor_shim(name: &str) -> Option<&'static SimpleFrontdoorShim> {
+    SIMPLE_FRONTDOOR_SHIMS.iter().find(|shim| shim.name == name)
+}
+
+fn frontdoor_binary_path<'a>(
+    binary: FrontdoorBinary,
+    codex_account_bin: &'a Path,
+    codex_auth_bin: &'a Path,
+) -> &'a Path {
+    match binary {
+        FrontdoorBinary::CodexAccount => codex_account_bin,
+        FrontdoorBinary::CodexAuth => codex_auth_bin,
+    }
+}
+
+fn frontdoor_binary_env_var(binary: FrontdoorBinary) -> &'static str {
+    match binary {
+        FrontdoorBinary::CodexAccount => "CODEX_ACCOUNT_BIN",
+        FrontdoorBinary::CodexAuth => "CODEX_AUTH_BIN",
+    }
+}
+
+fn render_simple_posix_launcher(spec: &SimpleFrontdoorShim, binary_path: &Path) -> String {
+    let env_var = frontdoor_binary_env_var(spec.binary);
+    let default_bin = shell_double_quote(binary_path);
+    let prefix = render_posix_static_args(spec.pre_args);
+    format!(
+        "#!/usr/bin/env sh\nset -eu\n{env_var}=${{{env_var}:-{default_bin}}}\nexec \"${env_var}\"{prefix} \"$@\"\n"
+    )
+}
+
+#[cfg(any(test, windows))]
+fn render_simple_cmd_launcher(spec: &SimpleFrontdoorShim, binary_path: &Path) -> String {
+    let env_var = frontdoor_binary_env_var(spec.binary);
+    let default_bin = binary_path.display();
+    let prefix = render_cmd_static_args(spec.pre_args);
+    format!(
+        "@echo off\r\nsetlocal\r\nif defined {env_var} (\r\n  set \"{env_var}=%{env_var}%\"\r\n) else (\r\n  set \"{env_var}={default_bin}\"\r\n)\r\n\"%{env_var}%\"{prefix} %*\r\n"
+    )
+}
+
+#[cfg(any(test, windows))]
+fn render_simple_powershell_launcher(spec: &SimpleFrontdoorShim, binary_path: &Path) -> String {
+    let env_var = frontdoor_binary_env_var(spec.binary);
+    let default_bin = powershell_quote(binary_path);
+    let binary_var = if matches!(spec.binary, FrontdoorBinary::CodexAccount) {
+        "$codexAccountBin"
+    } else {
+        "$codexAuthBin"
+    };
+    let prefix = render_powershell_static_args(spec.pre_args);
+    format!(
+        "$ErrorActionPreference = 'Stop'\n{binary_var} = if ($env:{env_var}) {{ $env:{env_var} }} else {{ {default_bin} }}\n& {binary_var}{prefix} @Args\nexit $LASTEXITCODE\n"
+    )
+}
+
+fn render_posix_static_args(args: &[&str]) -> String {
+    args.iter()
+        .map(|arg| format!(" \"{arg}\""))
+        .collect::<String>()
+}
+
+#[cfg(any(test, windows))]
+fn render_cmd_static_args(args: &[&str]) -> String {
+    if args.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", args.join(" "))
+    }
+}
+
+#[cfg(any(test, windows))]
+fn render_powershell_static_args(args: &[&str]) -> String {
+    if args.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", args.join(" "))
     }
 }
 
@@ -6230,13 +6514,20 @@ fn write_text_file(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
-fn additional_frontdoor_launcher_paths(bin_dir: &Path) -> Vec<PathBuf> {
-    vec![
-        bin_dir.join("cdx.cmd"),
-        bin_dir.join("cdxr.cmd"),
-        bin_dir.join("cdx.ps1"),
-        bin_dir.join("cdxr.ps1"),
-    ]
+fn frontdoor_launcher_paths(bin_dir: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for name in all_frontdoor_shim_names() {
+        #[cfg(windows)]
+        {
+            paths.push(bin_dir.join(format!("{name}.cmd")));
+            paths.push(bin_dir.join(format!("{name}.ps1")));
+        }
+        #[cfg(not(windows))]
+        {
+            paths.push(bin_dir.join(name));
+        }
+    }
+    paths
 }
 
 fn frontdoor_launcher_name(name: &str) -> String {
@@ -7588,10 +7879,8 @@ mod tests {
         assert_eq!(
             quota_cache_file().as_deref(),
             Some(
-                canonicalize_for_assert(
-                    repo_home.join("logs").join("codex-usage.latest.json")
-                )
-                .as_path()
+                canonicalize_for_assert(repo_home.join("logs").join("codex-usage.latest.json"))
+                    .as_path()
             )
         );
 
@@ -7635,29 +7924,60 @@ mod tests {
 
     #[test]
     fn render_posix_launcher_shims_use_rust_front_door() {
-        let launcher = render_posix_launcher("cdx", Path::new("/tmp/codex-account"));
+        let launcher = render_posix_launcher(
+            "cdx",
+            Path::new("/tmp/codex-account"),
+            Path::new("/tmp/codex-auth"),
+        );
         assert!(
             launcher.contains("CODEX_ACCOUNT_BIN=${CODEX_ACCOUNT_BIN:-\"/tmp/codex-account\"}")
         );
         assert!(launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" pick"));
         assert!(launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" repick-resume \"$@\""));
 
-        let resume_launcher = render_posix_launcher("cdxr", Path::new("/tmp/codex-account"));
+        let resume_launcher = render_posix_launcher(
+            "cdxr",
+            Path::new("/tmp/codex-account"),
+            Path::new("/tmp/codex-auth"),
+        );
         assert!(resume_launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" smart-resume"));
         assert!(resume_launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" resume \"$account\" \"$@\""));
+
+        let quota_launcher = render_posix_launcher(
+            "cdxquota",
+            Path::new("/tmp/codex-account"),
+            Path::new("/tmp/codex-auth"),
+        );
+        assert!(quota_launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" \"quota\" \"$@\""));
     }
 
     #[test]
     fn render_windows_launchers_use_rust_front_door() {
-        let cmd = render_cmd_launcher("cdx", Path::new(r"C:\bin\codex-account.exe"));
+        let cmd = render_cmd_launcher(
+            "cdx",
+            Path::new(r"C:\bin\codex-account.exe"),
+            Path::new(r"C:\bin\codex-auth.exe"),
+        );
         assert!(cmd.contains("set \"CODEX_ACCOUNT_BIN=C:\\bin\\codex-account.exe\""));
         assert!(cmd.contains("\"%CODEX_ACCOUNT_BIN%\" pick"));
         assert!(cmd.contains("\"%CODEX_ACCOUNT_BIN%\" repick-resume %*"));
 
-        let ps1 = render_powershell_launcher("cdxr", Path::new(r"C:\bin\codex-account.exe"));
+        let ps1 = render_powershell_launcher(
+            "cdxr",
+            Path::new(r"C:\bin\codex-account.exe"),
+            Path::new(r"C:\bin\codex-auth.exe"),
+        );
         assert!(ps1.contains("$codexAccountBin = if ($env:CODEX_ACCOUNT_BIN)"));
         assert!(ps1.contains("& $codexAccountBin smart-resume"));
         assert!(ps1.contains("& $codexAccountBin resume $account"));
+
+        let auth_ps1 = render_powershell_launcher(
+            "cdxmirror",
+            Path::new(r"C:\bin\codex-account.exe"),
+            Path::new(r"C:\bin\codex-auth.exe"),
+        );
+        assert!(auth_ps1.contains("$codexAuthBin = if ($env:CODEX_AUTH_BIN)"));
+        assert!(auth_ps1.contains("& $codexAuthBin mirror-base @Args"));
     }
 
     #[test]
@@ -8338,7 +8658,9 @@ mod tests {
             "free canonical should not spawn lane shadow: {accounts:?}"
         );
         assert!(
-            !accounts.iter().any(|account| account == "unknown-demo--plus"),
+            !accounts
+                .iter()
+                .any(|account| account == "unknown-demo--plus"),
             "unknown canonical should not spawn lane shadow: {accounts:?}"
         );
     }
