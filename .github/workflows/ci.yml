@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  rust:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust with clippy
+        shell: bash
+        run: |
+          rustup toolchain install stable --component clippy
+          rustup default stable
+
+      - name: Run tests
+        shell: bash
+        run: cargo test --manifest-path Cargo.toml
+
+      - name: Run clippy
+        shell: bash
+        run: cargo clippy --manifest-path Cargo.toml --all-targets --all-features -- -D warnings
+
+      - name: Build release binaries
+        shell: bash
+        run: cargo build --manifest-path Cargo.toml --release --bin codex-account --bin codex-auth --bin codex-session --bin cdx-panel --bin droid-account
+
+      - name: Smoke Unix installer
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          tmpdir="$(mktemp -d)"
+          chmod +x ./scripts/install.sh
+          ./scripts/install.sh --shell bash --bin-dir "$tmpdir/bin" --profile "$tmpdir/.bashrc"
+          test -x "$tmpdir/bin/cdx"
+          test -x "$tmpdir/bin/cdxr"
+          test -x "$tmpdir/bin/codex-account"
+          grep -q 'cdx-wrapper' "$tmpdir/.bashrc"
+
+      - name: Smoke PowerShell installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tmpRoot = Join-Path $env:RUNNER_TEMP "cdx-wrapper-smoke"
+          if (Test-Path $tmpRoot) {
+            Remove-Item -Recurse -Force $tmpRoot
+          }
+          New-Item -ItemType Directory -Path $tmpRoot | Out-Null
+          $binDir = Join-Path $tmpRoot "bin"
+          $profilePath = Join-Path $tmpRoot "Microsoft.PowerShell_profile.ps1"
+          ./scripts/install.ps1 --shell powershell --bin-dir $binDir --profile $profilePath
+          if (-not (Test-Path (Join-Path $binDir "cdx.cmd"))) { throw "missing cdx.cmd" }
+          if (-not (Test-Path (Join-Path $binDir "cdxr.cmd"))) { throw "missing cdxr.cmd" }
+          if (-not (Test-Path (Join-Path $binDir "cdx.ps1"))) { throw "missing cdx.ps1" }
+          if (-not (Test-Path (Join-Path $binDir "codex-account.exe"))) { throw "missing codex-account.exe" }
+          if (-not (Select-String -Path $profilePath -Pattern 'cdx-wrapper' -Quiet)) { throw "missing profile block" }
