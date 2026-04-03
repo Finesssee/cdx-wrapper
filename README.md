@@ -173,6 +173,7 @@ Notes:
 - Codex usage boards are explicit too: set `AI_USAGE_TOOL` for `cdxusage` / `aiusage`, and `AI_USAGE_LIVE_TOOL` for `cdxlive` / `aiu`.
 - Droid usage is explicit too: set `DROID_USAGE_TOOL` for `ddxusage`, `DROID_USAGE_CACHE_FILE` for Droid audit/picker quota snapshots, and `DROID_USAGE_LIVE_TOOL` if you want `ddxlive`. `AI_USAGE_LIVE_TOOL` is still accepted as a fallback for `ddxlive` if you already use it.
 - `cdxuse <account>` is the explicit "make this the global active Codex account" switch. `cdxr` and other wrapped launches already update the active account when they repick, but `cdxuse` gives you a simple machine-wide override without needing to launch or resume anything.
+- Plain `codex resume ...` stays native now. The quota-aware account picker lives on `cdxr`, `cdxresume`, and explicit wrapper picker commands like `codex-account repick-resume`.
 - `ddxuse <account>` is the matching Droid override. Plain `droid` in a wrapped shell follows the active Droid account in the same way plain `codex` follows the active Codex account.
 - `cdx-wrapper` is lane-aware now. Saved Codex accounts are keyed as `identity + lane`, where identity is `account_id` when available and email otherwise, and lane is one of `business`, `team`, `pro`, `plus`, or `free`.
 - A fresh `cdxlogin` now replaces only the same `identity + lane` record. If the same OpenAI identity has a different lane, it is kept as a separate saved account instead of getting merged away.

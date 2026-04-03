@@ -226,11 +226,6 @@ codex() {
 
   if [[ -n "$selected_account" ]]; then
     case "$cmd" in
-      resume)
-        shift
-        codex-account smart-resume "$@"
-        return
-        ;;
       ""|exec|review|login|logout|fork|cloud|app-server)
         codex-account "$selected_account" "$@"
         return
@@ -440,10 +435,6 @@ function codex {
   }
 
   if ($selected) {
-    if ($cmd -eq "resume") {
-      if ($Args.Count -gt 1) { codex-account smart-resume @($Args[1..($Args.Count - 1)]) } else { codex-account smart-resume }
-      return
-    }
     if ($cmd -eq "" -or $cmd -eq "exec" -or $cmd -eq "review" -or $cmd -eq "login" -or $cmd -eq "logout" -or $cmd -eq "fork" -or $cmd -eq "cloud" -or $cmd -eq "app-server" -or $cmd.StartsWith("-")) {
       codex-account $selected @Args
       return

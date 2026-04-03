@@ -190,11 +190,6 @@ codex() {
 
   if [[ -n "$selected_account" ]]; then
     case "$cmd" in
-      resume)
-        shift
-        codex-account smart-resume "$@"
-        return
-        ;;
       ""|exec|review|login|logout|fork|cloud|app-server)
         codex-account "$selected_account" "$@"
         return
