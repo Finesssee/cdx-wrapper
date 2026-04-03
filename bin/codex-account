@@ -3063,6 +3063,24 @@ PY
   [[ ${#rows[@]} -gt 0 ]] || die "no saved accounts yet"
 
   local row account label email note state five seven detail
+  local free_hidden=0
+  local visible_rows=()
+  local free_rows=()
+  for row in "${rows[@]}"; do
+    IFS="$picker_sep" read -r account label email note state five seven detail <<< "$row"
+    if [[ "$state" == "FREE" ]]; then
+      free_hidden=$((free_hidden + 1))
+      free_rows+=("$row")
+    else
+      visible_rows+=("$row")
+    fi
+  done
+  if [[ ${#visible_rows[@]} -gt 0 ]]; then
+    rows=("${visible_rows[@]}")
+  else
+    free_hidden=0
+  fi
+
   for row in "${rows[@]}"; do
     IFS="$picker_sep" read -r account label email note state five seven detail <<< "$row"
     accounts+=("$account")
@@ -3081,6 +3099,9 @@ PY
       printf '  %sSTOP%s asks for confirmation before use.\n' "$(picker_color red)" "$(picker_color reset)" >&2
     else
       printf '  %sQuota cache is stale%s — showing unverified account states.\n' "$(picker_color yellow)" "$(picker_color reset)" >&2
+    fi
+    if (( free_hidden > 0 )); then
+      printf '  %sFREE%s hidden: %s\n' "$(picker_color dim)" "$(picker_color reset)" "$free_hidden" >&2
     fi
     printf '\n' >&2
     printf '  %-3s %-12s %-6s %-5s %-5s %s\n' "#" "acct" "st" "5h" "7d" "tag" >&2
