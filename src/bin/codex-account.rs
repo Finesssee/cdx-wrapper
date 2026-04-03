@@ -230,6 +230,7 @@ struct Metadata {
     lane_key: String,
     lane_source: String,
     lane_last_confirmed_at: String,
+    entitlements: Vec<MetadataEntitlement>,
     last_known_plan_tier: String,
     note: String,
     favorite: bool,
@@ -239,6 +240,15 @@ struct Metadata {
     last_plan_seen_at: String,
     free_plan_since: String,
     route_blocked_reason: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct MetadataEntitlement {
+    entitlement_key: String,
+    lane_key: String,
+    lane_source: String,
+    lane_last_confirmed_at: String,
+    last_known_plan_type: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -610,7 +620,7 @@ fn read_metadata(path: &Path) -> Metadata {
     let Ok(value) = serde_json::from_str::<Value>(&contents) else {
         return Metadata::default();
     };
-    Metadata {
+    let mut metadata = Metadata {
         label: value
             .get("label")
             .and_then(Value::as_str)
@@ -646,6 +656,7 @@ fn read_metadata(path: &Path) -> Metadata {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
+        entitlements: read_metadata_entitlements(&value),
         last_known_plan_tier: value
             .get("last_known_plan_tier")
             .and_then(Value::as_str)
@@ -696,7 +707,62 @@ fn read_metadata(path: &Path) -> Metadata {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
-    }
+    };
+    metadata.entitlements = normalized_metadata_entitlements(&metadata);
+    metadata
+}
+
+fn read_metadata_entitlements(value: &Value) -> Vec<MetadataEntitlement> {
+    value
+        .get("entitlements")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let object = item.as_object()?;
+            let lane_key = normalize_lane_key(
+                object
+                    .get("lane_key")
+                    .and_then(Value::as_str)
+                    .or_else(|| object.get("entitlement_key").and_then(Value::as_str))
+                    .unwrap_or_default(),
+            );
+            if lane_key == "unknown"
+                && object
+                    .get("last_known_plan_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty()
+            {
+                return None;
+            }
+            Some(MetadataEntitlement {
+                entitlement_key: object
+                    .get("entitlement_key")
+                    .and_then(Value::as_str)
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| lane_key.clone()),
+                lane_key,
+                lane_source: object
+                    .get("lane_source")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                lane_last_confirmed_at: object
+                    .get("lane_last_confirmed_at")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                last_known_plan_type: object
+                    .get("last_known_plan_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+        })
+        .collect()
 }
 
 fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
@@ -709,6 +775,7 @@ fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
     let object = root
         .as_object_mut()
         .ok_or_else(|| anyhow!("metadata file is not a JSON object: {}", path.display()))?;
+    let entitlements = normalized_metadata_entitlements(metadata);
     object.insert("label".to_string(), Value::String(metadata.label.clone()));
     object.insert("email".to_string(), Value::String(metadata.email.clone()));
     upsert_metadata_string(object, "account_id", &metadata.account_id);
@@ -724,6 +791,23 @@ fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
         object,
         "last_known_plan_tier",
         &metadata.last_known_plan_tier,
+    );
+    object.insert(
+        "entitlements".to_string(),
+        Value::Array(
+            entitlements
+                .iter()
+                .map(|entitlement| {
+                    json!({
+                        "entitlement_key": entitlement.entitlement_key,
+                        "lane_key": entitlement.lane_key,
+                        "lane_source": entitlement.lane_source,
+                        "lane_last_confirmed_at": entitlement.lane_last_confirmed_at,
+                        "last_known_plan_type": entitlement.last_known_plan_type,
+                    })
+                })
+                .collect(),
+        ),
     );
     object.insert("note".to_string(), Value::String(metadata.note.clone()));
     object.insert(
@@ -798,6 +882,91 @@ fn normalize_lane_key(value: &str) -> String {
     }
 }
 
+fn normalized_metadata_entitlements(meta: &Metadata) -> Vec<MetadataEntitlement> {
+    let mut by_key = std::collections::BTreeMap::<String, MetadataEntitlement>::new();
+    for entitlement in &meta.entitlements {
+        let lane_key = normalize_lane_key(&entitlement.lane_key);
+        let entitlement_key = if entitlement.entitlement_key.trim().is_empty() {
+            lane_key.clone()
+        } else {
+            entitlement.entitlement_key.trim().to_string()
+        };
+        if lane_key == "unknown"
+            && entitlement.last_known_plan_type.trim().is_empty()
+            && entitlement.lane_last_confirmed_at.trim().is_empty()
+        {
+            continue;
+        }
+        by_key.insert(
+            entitlement_key.clone(),
+            MetadataEntitlement {
+                entitlement_key,
+                lane_key,
+                lane_source: entitlement.lane_source.trim().to_string(),
+                lane_last_confirmed_at: entitlement.lane_last_confirmed_at.trim().to_string(),
+                last_known_plan_type: entitlement.last_known_plan_type.trim().to_string(),
+            },
+        );
+    }
+    let bootstrap_lane = if !meta.lane_key.trim().is_empty() {
+        normalize_lane_key(&meta.lane_key)
+    } else if !meta.last_known_plan_tier.trim().is_empty() {
+        normalize_lane_key(&meta.last_known_plan_tier)
+    } else if !meta.last_known_plan_type.trim().is_empty() {
+        normalize_lane_key(&meta.last_known_plan_type)
+    } else {
+        "unknown".to_string()
+    };
+    if bootstrap_lane != "unknown"
+        || !meta.last_known_plan_type.trim().is_empty()
+        || !meta.lane_last_confirmed_at.trim().is_empty()
+    {
+        by_key.entry(bootstrap_lane.clone()).or_insert_with(|| MetadataEntitlement {
+            entitlement_key: bootstrap_lane.clone(),
+            lane_key: bootstrap_lane,
+            lane_source: meta.lane_source.trim().to_string(),
+            lane_last_confirmed_at: meta.lane_last_confirmed_at.trim().to_string(),
+            last_known_plan_type: meta.last_known_plan_type.trim().to_string(),
+        });
+    }
+    by_key.into_values().collect()
+}
+
+fn upsert_metadata_entitlement(
+    meta: &mut Metadata,
+    lane_key: &str,
+    lane_source: &str,
+    lane_last_confirmed_at: &str,
+    last_known_plan_type: &str,
+) {
+    let normalized_lane = normalize_lane_key(lane_key);
+    let mut entitlements = normalized_metadata_entitlements(meta);
+    if let Some(existing) = entitlements
+        .iter_mut()
+        .find(|entitlement| entitlement.entitlement_key == normalized_lane)
+    {
+        existing.lane_key = normalized_lane.clone();
+        if !lane_source.trim().is_empty() {
+            existing.lane_source = lane_source.trim().to_string();
+        }
+        if !lane_last_confirmed_at.trim().is_empty() {
+            existing.lane_last_confirmed_at = lane_last_confirmed_at.trim().to_string();
+        }
+        if !last_known_plan_type.trim().is_empty() {
+            existing.last_known_plan_type = last_known_plan_type.trim().to_string();
+        }
+    } else {
+        entitlements.push(MetadataEntitlement {
+            entitlement_key: normalized_lane.clone(),
+            lane_key: normalized_lane,
+            lane_source: lane_source.trim().to_string(),
+            lane_last_confirmed_at: lane_last_confirmed_at.trim().to_string(),
+            last_known_plan_type: last_known_plan_type.trim().to_string(),
+        });
+    }
+    meta.entitlements = entitlements;
+}
+
 fn metadata_identity_key(meta: &Metadata) -> String {
     if !meta.identity_key.trim().is_empty() {
         meta.identity_key.trim().to_string()
@@ -813,6 +982,15 @@ fn metadata_identity_key(meta: &Metadata) -> String {
 fn metadata_lane_key(meta: &Metadata) -> String {
     if !meta.lane_key.trim().is_empty() {
         normalize_lane_key(&meta.lane_key)
+    } else if let Some(entitlement) = normalized_metadata_entitlements(meta)
+        .into_iter()
+        .max_by(|left, right| {
+            left.lane_last_confirmed_at
+                .cmp(&right.lane_last_confirmed_at)
+                .then(left.entitlement_key.cmp(&right.entitlement_key))
+        })
+    {
+        entitlement.lane_key
     } else if !meta.last_known_plan_tier.trim().is_empty() {
         normalize_lane_key(&meta.last_known_plan_tier)
     } else if !meta.last_known_plan_type.trim().is_empty() {
@@ -2756,6 +2934,13 @@ fn update_metadata_from_probe(
             next.lane_source = "app_server".to_string();
             next.lane_last_confirmed_at = probe.fetched_at.clone();
             next.last_plan_seen_at = probe.fetched_at.clone();
+            upsert_metadata_entitlement(
+                &mut next,
+                plan_type,
+                "app_server",
+                &probe.fetched_at,
+                plan_type,
+            );
         }
     } else if let Some(rate_limits) = &probe.rate_limits
         && let Some(plan_type) = &rate_limits.plan_type
@@ -2766,10 +2951,18 @@ fn update_metadata_from_probe(
         next.lane_source = "app_server".to_string();
         next.lane_last_confirmed_at = probe.fetched_at.clone();
         next.last_plan_seen_at = probe.fetched_at.clone();
+        upsert_metadata_entitlement(
+            &mut next,
+            plan_type,
+            "app_server",
+            &probe.fetched_at,
+            plan_type,
+        );
     }
     if next.identity_key.is_empty() {
         next.identity_key = metadata_identity_key(&next);
     }
+    next.entitlements = normalized_metadata_entitlements(&next);
     write_metadata(&env.metadata_file(account), &next)
 }
 
@@ -4148,6 +4341,85 @@ mod tests {
             std::env::remove_var("CODEX_USAGE_CACHE_FILE");
         }
         assert_eq!(state.as_deref(), Some("STOP"));
+    }
+
+    #[test]
+    fn read_metadata_bootstraps_entitlements_from_legacy_lane_fields() {
+        let env = test_env("metadata-entitlements-bootstrap");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus",
+                "lane_source": "app_server",
+                "lane_last_confirmed_at": "2026-04-03T05:00:00Z",
+                "last_known_plan_type": "plus"
+            }),
+        );
+
+        let metadata = read_metadata(&env.metadata_file("demo"));
+        assert_eq!(metadata.entitlements.len(), 1);
+        assert_eq!(metadata.entitlements[0].entitlement_key, "plus");
+        assert_eq!(metadata.entitlements[0].lane_key, "plus");
+    }
+
+    #[test]
+    fn update_metadata_from_probe_preserves_existing_other_entitlements() {
+        let env = test_env("metadata-entitlements-preserve");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus",
+                "lane_source": "app_server",
+                "lane_last_confirmed_at": "2026-04-03T05:00:00Z",
+                "last_known_plan_type": "plus",
+                "entitlements": [
+                    {
+                        "entitlement_key": "plus",
+                        "lane_key": "plus",
+                        "lane_source": "app_server",
+                        "lane_last_confirmed_at": "2026-04-03T05:00:00Z",
+                        "last_known_plan_type": "plus"
+                    },
+                    {
+                        "entitlement_key": "team",
+                        "lane_key": "team",
+                        "lane_source": "manual_seed",
+                        "lane_last_confirmed_at": "2026-04-02T05:00:00Z",
+                        "last_known_plan_type": "team"
+                    }
+                ]
+            }),
+        );
+
+        let existing = read_metadata(&env.metadata_file("demo"));
+        let probe = AppServerProbeRecord {
+            fetched_at: "2026-04-03T06:00:00Z".to_string(),
+            account: Some(AppServerAccountSnapshot {
+                email: Some("demo@example.com".to_string()),
+                plan_type: Some("plus".to_string()),
+                ..AppServerAccountSnapshot::default()
+            }),
+            ..AppServerProbeRecord::default()
+        };
+
+        update_metadata_from_probe(&env, "demo", &existing, &probe).expect("probe update");
+        let updated = read_metadata(&env.metadata_file("demo"));
+        let lanes = updated
+            .entitlements
+            .iter()
+            .map(|entitlement| entitlement.lane_key.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert!(lanes.contains("plus"));
+        assert!(lanes.contains("team"));
+        assert_eq!(updated.lane_key, "plus");
     }
 
     #[test]

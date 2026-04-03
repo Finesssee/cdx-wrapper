@@ -1380,6 +1380,41 @@ print(sorted(matches)[0])
 PY
 }
 
+find_existing_account_by_identity() {
+  local identity_key="$1"
+  [[ -n "$identity_key" ]] || return 1
+  python3 - "$ROOT" "$identity_key" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+identity_key = sys.argv[2].strip()
+
+def load_meta(path: pathlib.Path) -> dict:
+    try:
+        return json.loads(path.read_text() or "{}")
+    except Exception:
+        return {}
+
+matches = []
+for path in sorted(root.iterdir()) if root.exists() else []:
+    if not path.is_dir() or path.name.startswith(".pending."):
+        continue
+    if not (path / ".codex" / "auth.json").exists():
+        continue
+    meta = load_meta(path / ".codex-account.json")
+    if str(meta.get("identity_key") or "").strip() != identity_key:
+        continue
+    matches.append(path.name)
+
+if not matches:
+    raise SystemExit(1)
+
+print(sorted(matches)[0])
+PY
+}
+
 identity_has_other_lanes() {
   local identity_key="$1"
   local lane_key="$2"
@@ -1466,6 +1501,66 @@ if path.exists():
     except json.JSONDecodeError:
         existing = {}
 
+def normalize_lane(raw: str) -> str:
+    value = (raw or "").strip().lower()
+    if "business" in value:
+        return "business"
+    if "team" in value:
+        return "team"
+    if value == "pro" or " pro" in value or value.startswith("pro-") or value.endswith("-pro"):
+        return "pro"
+    if "plus" in value:
+        return "plus"
+    if "free" in value:
+        return "free"
+    return "unknown"
+
+def normalize_entitlements(payload: dict) -> list[dict]:
+    entitlements = []
+    for item in payload.get("entitlements") or []:
+        if not isinstance(item, dict):
+            continue
+        lane = normalize_lane(item.get("lane_key") or item.get("entitlement_key"))
+        if lane == "unknown" and not str(item.get("last_known_plan_type") or "").strip():
+            continue
+        entitlements.append(
+            {
+                "entitlement_key": str(item.get("entitlement_key") or lane).strip() or lane,
+                "lane_key": lane,
+                "lane_source": str(item.get("lane_source") or "").strip(),
+                "lane_last_confirmed_at": str(item.get("lane_last_confirmed_at") or "").strip(),
+                "last_known_plan_type": str(item.get("last_known_plan_type") or "").strip(),
+            }
+        )
+    legacy_lane = normalize_lane(payload.get("lane_key") or payload.get("last_known_plan_tier") or payload.get("last_known_plan_type") or payload.get("plan"))
+    if legacy_lane != "unknown" or str(payload.get("last_known_plan_type") or payload.get("plan") or "").strip():
+        entitlements.append(
+            {
+                "entitlement_key": legacy_lane,
+                "lane_key": legacy_lane,
+                "lane_source": str(payload.get("lane_source") or "").strip(),
+                "lane_last_confirmed_at": str(payload.get("lane_last_confirmed_at") or "").strip(),
+                "last_known_plan_type": str(payload.get("last_known_plan_type") or payload.get("plan") or "").strip(),
+            }
+        )
+    current_lane = normalize_lane(lane_key)
+    if current_lane != "unknown" or str(plan).strip():
+        entitlements.append(
+            {
+                "entitlement_key": current_lane,
+                "lane_key": current_lane,
+                "lane_source": str(payload.get("lane_source") or "auth_claim").strip() or "auth_claim",
+                "lane_last_confirmed_at": str(payload.get("lane_last_confirmed_at") or "").strip(),
+                "last_known_plan_type": str(plan).strip(),
+            }
+        )
+    deduped = {}
+    for item in entitlements:
+        deduped[item["entitlement_key"]] = item
+    return sorted(deduped.values(), key=lambda item: item["entitlement_key"])
+
+entitlements = normalize_entitlements(existing)
+
 existing.update({
     "label": existing.get("label") or label,
     "email": existing.get("email") or email,
@@ -1490,6 +1585,7 @@ existing.update({
     "auth_access_fingerprint": existing.get("auth_access_fingerprint") or "",
     "auth_source": existing.get("auth_source") or "unknown",
     "metadata_machine": machine,
+    "entitlements": entitlements,
 })
 
 path.write_text(json.dumps(existing, indent=2) + "\n")
@@ -1906,7 +2002,7 @@ auto_login() {
   email="$(auth_field "$auth_json" email)"
   identity_key="$(auth_identity_key "$auth_json")"
   lane_key="$(auth_lane_key "$auth_json")"
-  existing_account="$(find_existing_account_by_identity_and_lane "$identity_key" "$lane_key" || true)"
+  existing_account="$(find_existing_account_by_identity "$identity_key" || true)"
 
   if [[ -n "$existing_account" ]]; then
     final_label="$existing_account"
@@ -1916,11 +2012,7 @@ auto_login() {
     mv "$auth_json" "$final_auth_json"
     rm -rf "$tmp_home"
   else
-    if [[ "$(identity_has_other_lanes "$identity_key" "$lane_key" || true)" == "yes" ]]; then
-      final_label="$(unique_label "${label}-${lane_key}")"
-    else
-      final_label="$(unique_label "$label")"
-    fi
+    final_label="$(unique_label "$label")"
     final_home="$(account_home "$final_label")"
     mv "$tmp_home" "$final_home"
   fi
