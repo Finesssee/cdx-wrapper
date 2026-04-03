@@ -95,7 +95,9 @@ pub fn default_cache_dir(base_home: &Path) -> PathBuf {
         return PathBuf::from(value);
     }
     if let Ok(value) = std::env::var("XDG_CACHE_HOME") {
-        return PathBuf::from(value).join("codex-account-tracking").join("app-server");
+        return PathBuf::from(value)
+            .join("codex-account-tracking")
+            .join("app-server");
     }
     base_home
         .join(".cache")
@@ -125,10 +127,9 @@ pub fn now_rfc3339() -> String {
 
 pub fn load_probe(path: &Path) -> Result<Option<AppServerProbeRecord>> {
     match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(
-            serde_json::from_str(&text)
-                .with_context(|| format!("failed to parse probe {}", path.display()))?,
-        )),
+        Ok(text) => Ok(Some(serde_json::from_str(&text).with_context(|| {
+            format!("failed to parse probe {}", path.display())
+        })?)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err).with_context(|| format!("failed to read {}", path.display())),
     }
