@@ -560,11 +560,10 @@ fn referenced_arg0_dirs(processes: &BTreeMap<i32, ProcessSnapshot>) -> BTreeSet<
     refs
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     fn unique_temp_dir(label: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
             "cdx-wrapper-runtime-health-{label}-{}",
@@ -574,7 +573,6 @@ mod tests {
         path
     }
 
-    #[cfg(unix)]
     #[test]
     fn helper_dir_state_flags_missing_helper_targets() {
         use std::os::unix::fs::symlink;
