@@ -2786,7 +2786,7 @@ EOF
     [[ -f "$cache_file" ]] || cache_file="/dev/null"
   fi
 
-  local -a rows accounts states five_left seven_left
+  local -a rows accounts labels emails notes states five_left seven_left
   local picker_sep=$'\x1f'
   while IFS= read -r row; do
     rows+=("$row")
@@ -2952,7 +2952,7 @@ for row in records:
     if note_key == "main":
         flags.append("main")
     if "imported from cli-proxy-plus" in note_key:
-        flags.append("import")
+        flags.append("ext")
     if row["favorite"]:
         flags.append("fav")
 
@@ -2995,6 +2995,9 @@ PY
   for row in "${rows[@]}"; do
     IFS="$picker_sep" read -r account label email note state five seven detail <<< "$row"
     accounts+=("$account")
+    labels+=("$label")
+    emails+=("$email")
+    notes+=("$note")
     states+=("$state")
     five_left+=("$five")
     seven_left+=("$seven")
@@ -3009,7 +3012,7 @@ PY
       printf '  %sQuota cache is stale%s — showing unverified account states.\n' "$(picker_color yellow)" "$(picker_color reset)" >&2
     fi
     printf '\n' >&2
-    printf '  %-3s %-12s %-6s %-5s %-5s %s\n' "#" "acct" "st" "5h" "7d" "flags" >&2
+    printf '  %-3s %-12s %-6s %-5s %-5s %s\n' "#" "acct" "st" "5h" "7d" "tag" >&2
     printf '  %-3s %-12s %-6s %-5s %-5s %s\n' "---" "------------" "------" "-----" "-----" "------------" >&2
     local i=1
     for row in "${rows[@]}"; do
@@ -3027,23 +3030,36 @@ PY
     done
     printf '\nEnter number: ' >&2
 
-    local choice selected_state selected_five selected_seven
+    local choice selected_account selected_label selected_email selected_note selected_state selected_five selected_seven
     IFS= read -r choice
     [[ "$choice" =~ ^[0-9]+$ ]] || die "please enter a number"
     (( choice >= 1 && choice <= ${#accounts[@]} )) || die "choice out of range"
 
+    selected_account="${accounts[$((choice - 1))]}"
+    selected_label="${labels[$((choice - 1))]}"
+    selected_email="${emails[$((choice - 1))]}"
+    selected_note="${notes[$((choice - 1))]}"
     selected_state="${states[$((choice - 1))]}"
     selected_five="${five_left[$((choice - 1))]}"
     selected_seven="${seven_left[$((choice - 1))]}"
+    printf '  %sselected:%s %s | %s' \
+      "$(picker_color dim)" \
+      "$(picker_color reset)" \
+      "${selected_label:-$selected_account}" \
+      "${selected_email:--}" >&2
+    if [[ -n "${selected_note:-}" && "${selected_note:-}" != "-" ]]; then
+      printf ' | %s' "$selected_note" >&2
+    fi
+    printf '\n' >&2
     if [[ "$quota_fresh" == "1" && "$selected_state" == "STOP" ]]; then
       if confirm_action "That account is STOP (5h ${selected_five:-'-'} / 7d ${selected_seven:-'-'}). Use it anyway?"; then
-        printf '%s\n' "${accounts[$((choice - 1))]}"
+        printf '%s\n' "$selected_account"
         return 0
       fi
       continue
     fi
 
-    printf '%s\n' "${accounts[$((choice - 1))]}"
+    printf '%s\n' "$selected_account"
     return 0
   done
 }
