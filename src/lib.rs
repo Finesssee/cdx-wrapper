@@ -98,14 +98,7 @@ unset __CDX_CLIPROXY_REPO_DIR
 unset __CDX_BASE_HOME
 
 cdx() {
-  if [[ $# -eq 0 ]]; then
-    codex-account pick
-  elif [[ "$1" == "resume" ]]; then
-    shift
-    codex-account repick-resume "$@"
-  else
-    codex-account "$@"
-  fi
+  command cdx "$@"
 }
 
 cdxstatus() {
@@ -169,25 +162,11 @@ cdxshell() {
 }
 
 cdxr() {
-  if [[ $# -eq 0 ]]; then
-    codex-account smart-resume
-  else
-    if codex-account resolve "$1" >/dev/null 2>&1; then
-      local account="$1"
-      shift
-      if [[ $# -eq 0 ]]; then
-        codex-account resume "$account"
-      else
-        codex-account resume "$account" "$@"
-      fi
-    else
-      codex-account smart-resume "$@"
-    fi
-  fi
+  command cdxr "$@"
 }
 
 cdxresume() {
-  cdxr "$@"
+  command cdxr "$@"
 }
 
 cdxp() {
@@ -566,15 +545,13 @@ mod tests {
     #[test]
     fn codex_shell_init_uses_picker_first_cdx() {
         let init = codex_shell_init(ShellKind::Bash);
-        assert!(init.contains("cdx() {\n  if [[ $# -eq 0 ]]; then\n    codex-account pick"));
+        assert!(init.contains("cdx() {\n  command cdx \"$@\"\n}"));
     }
 
     #[test]
     fn codex_shell_init_uses_smart_resume_for_cdxr() {
         let init = codex_shell_init(ShellKind::Bash);
-        assert!(
-            init.contains("cdxr() {\n  if [[ $# -eq 0 ]]; then\n    codex-account smart-resume")
-        );
+        assert!(init.contains("cdxr() {\n  command cdxr \"$@\"\n}"));
     }
 
     #[test]

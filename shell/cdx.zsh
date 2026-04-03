@@ -36,14 +36,7 @@ if [[ -z "${__DDX_WRAPPER_LOADED:-}" ]]; then
 fi
 
 cdx() {
-  if [[ $# -eq 0 ]]; then
-    codex-account pick
-  elif [[ "$1" == "resume" ]]; then
-    shift
-    codex-account repick-resume "$@"
-  else
-    codex-account "$@"
-  fi
+  command cdx "$@"
 }
 
 cdxstatus() {
@@ -107,25 +100,11 @@ cdxshell() {
 }
 
 cdxr() {
-  if [[ $# -eq 0 ]]; then
-    codex-account smart-resume
-  else
-    if codex-account resolve "$1" >/dev/null 2>&1; then
-      local account="$1"
-      shift
-      if [[ $# -eq 0 ]]; then
-        codex-account resume "$account"
-      else
-        codex-account resume "$account" "$@"
-      fi
-    else
-      codex-account smart-resume "$@"
-    fi
-  fi
+  command cdxr "$@"
 }
 
 cdxresume() {
-  cdxr "$@"
+  command cdxr "$@"
 }
 
 cdxp() {
