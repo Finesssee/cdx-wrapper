@@ -1312,15 +1312,35 @@ fn find_command(name: &str) -> Result<PathBuf> {
     which::which(name).with_context(|| format!("failed to locate {name}"))
 }
 
+fn detected_cliproxy_home() -> Option<PathBuf> {
+    let base_home = default_base_home();
+    let path = env::var("CLIPROXY_HOME")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| base_home.join("cli-proxy-plus"));
+    path.join("codex-usage")
+        .exists()
+        .then_some(path.canonicalize().unwrap_or(path))
+}
+
 fn quota_tool() -> Option<PathBuf> {
-    env::var("CODEX_QUOTA_TOOL").ok().map(PathBuf::from)
+    env::var("CODEX_QUOTA_TOOL")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| detected_cliproxy_home().map(|path| path.join("codex-usage")))
 }
 
 fn usage_tool(live: bool) -> Option<PathBuf> {
     if live {
-        env::var("AI_USAGE_LIVE_TOOL").ok().map(PathBuf::from)
+        env::var("AI_USAGE_LIVE_TOOL")
+            .ok()
+            .map(PathBuf::from)
+            .or_else(|| detected_cliproxy_home().map(|path| path.join("ai-usage-live")))
     } else {
-        env::var("AI_USAGE_TOOL").ok().map(PathBuf::from)
+        env::var("AI_USAGE_TOOL")
+            .ok()
+            .map(PathBuf::from)
+            .or_else(|| detected_cliproxy_home().map(|path| path.join("ai-usage")))
     }
 }
 
@@ -3525,7 +3545,7 @@ fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>
     if meta.email.is_empty() {
         return Ok(None);
     }
-    let Ok(cache_path) = env::var("CODEX_USAGE_CACHE_FILE").map(PathBuf::from) else {
+    let Some(cache_path) = quota_cache_file() else {
         return Ok(None);
     };
     let Ok(contents) = fs::read_to_string(cache_path) else {
@@ -3635,7 +3655,12 @@ fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>
 }
 
 fn quota_cache_file() -> Option<PathBuf> {
-    env::var("CODEX_USAGE_CACHE_FILE").ok().map(PathBuf::from)
+    env::var("CODEX_USAGE_CACHE_FILE")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| {
+            detected_cliproxy_home().map(|path| path.join("logs").join("codex-usage.latest.json"))
+        })
 }
 
 fn quota_cache_max_age_seconds() -> u64 {
@@ -3918,10 +3943,33 @@ fn uninstall(env: &Env) -> Result<()> {
     Ok(())
 }
 
-fn fallback_to_legacy(_env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
+fn fallback_to_legacy(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
     let legacy = legacy_wrapper_path()?
         .ok_or_else(|| anyhow!("legacy codex-account script not found for fallback"))?;
-    let status = Command::new(legacy).args(args).status()?;
+    let mut command = Command::new(legacy);
+    command.args(args);
+    command.env("REAL_HOME", &env.base_home);
+    if env::var_os("CODEX_QUOTA_TOOL").is_none() {
+        if let Some(path) = quota_tool() {
+            command.env("CODEX_QUOTA_TOOL", path);
+        }
+    }
+    if env::var_os("CODEX_USAGE_CACHE_FILE").is_none() {
+        if let Some(path) = quota_cache_file() {
+            command.env("CODEX_USAGE_CACHE_FILE", path);
+        }
+    }
+    if env::var_os("AI_USAGE_TOOL").is_none() {
+        if let Some(path) = usage_tool(false) {
+            command.env("AI_USAGE_TOOL", path);
+        }
+    }
+    if env::var_os("AI_USAGE_LIVE_TOOL").is_none() {
+        if let Some(path) = usage_tool(true) {
+            command.env("AI_USAGE_LIVE_TOOL", path);
+        }
+    }
+    let status = command.status()?;
     Ok(exit_code(status.code()))
 }
 
@@ -4209,7 +4257,16 @@ fn exit_code(code: Option<i32>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, OnceLock};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        ENV_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .expect("lock env mutex")
+    }
 
     fn temp_test_dir(name: &str) -> PathBuf {
         let unique = SystemTime::now()
@@ -4358,6 +4415,7 @@ mod tests {
 
     #[test]
     fn cached_quota_state_prefers_record_key_over_same_email_row() {
+        let _guard = env_lock();
         let env = test_env("quota-record-key");
         write_test_account(
             &env,
@@ -4488,6 +4546,7 @@ mod tests {
 
     #[test]
     fn smart_resume_active_account_blocks_only_on_fresh_hard_stop_states() {
+        let _guard = env_lock();
         let env = test_env("smart-resume-active-gate");
         write_test_account(
             &env,
@@ -4568,6 +4627,40 @@ mod tests {
             !probe_is_fresh(&cached_error, 60),
             "error probes should stop being treated as fresh after the short retry window"
         );
+    }
+
+    #[test]
+    fn autodetects_cliproxy_tools_without_shell_env() {
+        let _guard = env_lock();
+        let env = test_env("cliproxy-autodetect");
+        let cliproxy = env.root.join("cli-proxy-plus");
+        fs::create_dir_all(cliproxy.join("logs")).expect("create logs dir");
+        fs::write(cliproxy.join("codex-usage"), "#!/bin/sh\n").expect("write codex-usage");
+        fs::write(cliproxy.join("ai-usage"), "#!/bin/sh\n").expect("write ai-usage");
+        fs::write(cliproxy.join("ai-usage-live"), "#!/bin/sh\n").expect("write ai-usage-live");
+
+        unsafe {
+            std::env::set_var("CLIPROXY_HOME", &cliproxy);
+            std::env::remove_var("CODEX_QUOTA_TOOL");
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+            std::env::remove_var("AI_USAGE_TOOL");
+            std::env::remove_var("AI_USAGE_LIVE_TOOL");
+        }
+
+        assert_eq!(quota_tool().as_deref(), Some(cliproxy.join("codex-usage").as_path()));
+        assert_eq!(usage_tool(false).as_deref(), Some(cliproxy.join("ai-usage").as_path()));
+        assert_eq!(
+            usage_tool(true).as_deref(),
+            Some(cliproxy.join("ai-usage-live").as_path())
+        );
+        assert_eq!(
+            quota_cache_file().as_deref(),
+            Some(cliproxy.join("logs").join("codex-usage.latest.json").as_path())
+        );
+
+        unsafe {
+            std::env::remove_var("CLIPROXY_HOME");
+        }
     }
 
     #[test]
