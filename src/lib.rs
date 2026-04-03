@@ -59,6 +59,21 @@ fn codex_posix_shell_init() -> String {
 alias cdxaccount='codex-account'
 alias cdxauthbin='codex-auth'
 
+__CDX_BASE_HOME="${CODEX_BASE_HOME:-${REAL_HOME:-$HOME}}"
+
+# Auto-detect cli-proxy-plus quota/usage tools if not already set
+if [[ -z "${CODEX_QUOTA_TOOL:-}" ]]; then
+  __CDX_CLIPROXY_DIR="${CLIPROXY_HOME:-${__CDX_BASE_HOME}/cli-proxy-plus}"
+  if [[ -x "${__CDX_CLIPROXY_DIR}/codex-usage" ]]; then
+    export CODEX_QUOTA_TOOL="${__CDX_CLIPROXY_DIR}/codex-usage"
+    export CODEX_USAGE_CACHE_FILE="${CODEX_USAGE_CACHE_FILE:-${__CDX_CLIPROXY_DIR}/logs/codex-usage.latest.json}"
+    [[ -n "${AI_USAGE_TOOL:-}" ]] || export AI_USAGE_TOOL="${__CDX_CLIPROXY_DIR}/ai-usage"
+    [[ -n "${AI_USAGE_LIVE_TOOL:-}" ]] || export AI_USAGE_LIVE_TOOL="${__CDX_CLIPROXY_DIR}/ai-usage-live"
+  fi
+  unset __CDX_CLIPROXY_DIR
+fi
+unset __CDX_BASE_HOME
+
 cdx() {
   if [[ $# -eq 0 ]]; then
     codex-account panel
