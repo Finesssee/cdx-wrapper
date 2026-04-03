@@ -1,13 +1,21 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::ffi::OsStr;
-use std::fs;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde::Serialize;
 
+#[cfg(target_os = "linux")]
+use std::collections::{BTreeMap, VecDeque};
+#[cfg(target_os = "linux")]
+use std::ffi::OsStr;
+#[cfg(target_os = "linux")]
+use std::fs;
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "linux")]
 const LEGACY_RUNTIME_MARKER: &str = "/usr/lib/node_modules/@openai/codex";
+#[cfg(target_os = "linux")]
 const REQUIRED_HELPERS: &[&str] = &[
     "apply_patch",
     "applypatch",
@@ -61,6 +69,7 @@ impl RuntimeHealthReport {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Clone, Debug)]
 struct ProcessSnapshot {
     pid: i32,
@@ -70,17 +79,20 @@ struct ProcessSnapshot {
     stale: bool,
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Clone, Debug, Default)]
 struct HelperDirState {
     broken_helpers: Vec<String>,
 }
 
+#[cfg(target_os = "linux")]
 impl HelperDirState {
     fn is_broken(&self) -> bool {
         !self.broken_helpers.is_empty()
     }
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Clone, Debug, Default)]
 struct PathClassification {
     has_legacy_runtime_path: bool,
