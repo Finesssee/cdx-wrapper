@@ -1820,6 +1820,7 @@ fn picker_state_rank(state: &str) -> i32 {
     match state {
         "OK" => 0,
         "WARN" => 1,
+        "SAVED" => 2,
         "-" => 2,
         "STOP" => 3,
         _ => 4,
@@ -1878,7 +1879,7 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
                 summary.seven_remaining.max(-1),
             )
         } else {
-            ("-".to_string(), -1, -1)
+            ("SAVED".to_string(), -1, -1)
         };
         let five = if five_remaining >= 0 {
             format!("{five_remaining}%")
@@ -2018,7 +2019,7 @@ fn pick_account_interactive(env: &Env) -> Result<String> {
         if state.quota_fresh {
             eprintln!("  STOP asks for confirmation before use.");
         } else {
-            eprintln!("  Quota cache is stale — showing unverified account states.");
+            eprintln!("  Quota cache is stale — showing saved or unverified account states.");
         }
         if state.free_hidden > 0 {
             eprintln!("  FREE hidden: {}", state.free_hidden);
@@ -5033,10 +5034,26 @@ fn cached_quota_summary_from_row(
         }
     });
 
+    let has_live_quota = quota
+        .get("fetched_at")
+        .is_some_and(|value| !value.is_null())
+        || quota
+            .get("primary_window")
+            .is_some_and(|value| value.is_object())
+        || quota
+            .get("secondary_window")
+            .is_some_and(|value| value.is_object())
+        || quota.get("allowed").is_some_and(|value| !value.is_null())
+        || quota
+            .get("limit_reached")
+            .is_some_and(|value| !value.is_null());
+
     let state = if plan_type == "free" {
         "FREE"
     } else if quota.get("error").is_some_and(|value| !value.is_null()) {
         "ERR"
+    } else if !has_live_quota {
+        "SAVED"
     } else if alerts
         .iter()
         .any(|item| item.as_str() == Some("weekly-exhausted"))
@@ -7366,6 +7383,53 @@ mod tests {
     }
 
     #[test]
+    fn account_cached_quota_state_marks_unverified_rows_as_saved() {
+        let _guard = env_lock();
+        let env = test_env("account-cached-state-saved");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+
+        let cache_path = env.base_home.join("codex-usage.json");
+        fs::write(
+            &cache_path,
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "source_account": "demo",
+                        "email": "demo@example.com",
+                        "identity_key": "account:demo",
+                        "lane_key": "team",
+                        "record_key": "account:demo::team",
+                        "quota": {
+                            "plan_type": "team"
+                        },
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize cache"),
+        )
+        .expect("write cache");
+
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+        }
+        let state = account_cached_quota_state(&env, "demo").expect("state");
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+        }
+        assert_eq!(state.as_deref(), Some("SAVED"));
+    }
+
+    #[test]
     fn update_metadata_from_probe_preserves_existing_other_entitlements() {
         let env = test_env("metadata-entitlements-preserve");
         write_test_account(
@@ -8276,6 +8340,29 @@ mod tests {
         assert!(state.rows[0].tag.contains("dup"));
         assert!(state.rows[1].tag.contains("dup"));
         assert_ne!(state.rows[0].acct, state.rows[1].acct);
+    }
+
+    #[test]
+    fn picker_state_marks_accounts_without_live_quota_as_saved() {
+        let _guard = env_lock();
+        let env = test_env("picker-state-saved");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+
+        let state = build_picker_state(&env).expect("picker state");
+        assert_eq!(state.rows.len(), 1);
+        assert_eq!(state.rows[0].account, "demo");
+        assert_eq!(state.rows[0].state, "SAVED");
+        assert_eq!(state.rows[0].five, "-");
+        assert_eq!(state.rows[0].seven, "-");
     }
 
     #[test]
