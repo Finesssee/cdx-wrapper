@@ -7,6 +7,9 @@ if [[ -z "${__DDX_WRAPPER_LOADED:-}" ]]; then
   fi
 fi
 
+unset -f cdx cdxr cdxresume cdxp cdxstatus cdxquota cdxq cdxusage cdxu cdxlive aiusage aiu cdxlogin cdxshell cdxsessions cdxdoctor cdxactive cdxuse cdxtouched cdxaudit cdxpanel cdxfav cdxclone cdxexport cdximport cdxremove cdxlast cdxauth cdxmirror cdxhot cdxowner cdxbootstrap cdxaccount cdxauthbin 2>/dev/null || true
+unalias cdx cdxr cdxresume cdxp cdxstatus cdxquota cdxq cdxusage cdxu cdxlive aiusage aiu cdxlogin cdxshell cdxsessions cdxdoctor cdxactive cdxuse cdxtouched cdxaudit cdxpanel cdxfav cdxclone cdxexport cdximport cdxremove cdxlast cdxauth cdxmirror cdxhot cdxowner cdxbootstrap cdxaccount cdxauthbin 2>/dev/null || true
+
 codex() {
   local cmd="${1:-}"
   local selected_account
