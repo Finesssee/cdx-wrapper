@@ -1,36 +1,17 @@
-#!/usr/bin/env bash
+#!/usr/bin/env sh
+set -eu
 
-set -euo pipefail
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+NATIVE_CDX_BIN=${CDX_BIN:-"$REPO_ROOT/target/release/cdx"}
 
-if [[ "${EUID:-$(id -u)}" -eq 0 && -z "${CDX_AS_FSOS:-}" ]]; then
-  exec sudo -u fsos -H env CDX_AS_FSOS=1 "$0" "$@"
+if [ -x "$NATIVE_CDX_BIN" ]; then
+  exec "$NATIVE_CDX_BIN" "$@"
 fi
 
-CODEX_ACCOUNT_BIN="${CODEX_ACCOUNT_BIN:-$(command -v codex-account 2>/dev/null || true)}"
-if [[ -z "${CODEX_ACCOUNT_BIN}" ]]; then
-  for candidate in \
-    "/home/fsos/.local/bin/codex-account" \
-    "/usr/local/bin/codex-account"
-  do
-    if [[ -x "${candidate}" ]]; then
-      CODEX_ACCOUNT_BIN="${candidate}"
-      break
-    fi
-  done
+if [ -x "/home/fsos/.local/bin/cdx" ] && [ "$(readlink -f "/home/fsos/.local/bin/cdx" 2>/dev/null || true)" != "$0" ]; then
+  exec "/home/fsos/.local/bin/cdx" "$@"
 fi
 
-if [[ -z "${CODEX_ACCOUNT_BIN}" || ! -x "${CODEX_ACCOUNT_BIN}" ]]; then
-  printf 'cdx: missing codex-account binary\n' >&2
-  exit 127
-fi
-
-if [[ $# -eq 0 ]]; then
-  exec "${CODEX_ACCOUNT_BIN}" pick
-fi
-
-if [[ "$1" == "resume" ]]; then
-  shift
-  exec "${CODEX_ACCOUNT_BIN}" repick-resume "$@"
-fi
-
-exec "${CODEX_ACCOUNT_BIN}" "$@"
+printf 'cdx: native Rust binary not found (expected %s)\n' "$NATIVE_CDX_BIN" >&2
+exit 127
