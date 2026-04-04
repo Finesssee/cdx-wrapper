@@ -437,6 +437,8 @@ struct Metadata {
     email: String,
     account_id: String,
     identity_key: String,
+    workspace_key: String,
+    workspace_title: String,
     lane_key: String,
     lane_source: String,
     lane_last_confirmed_at: String,
@@ -456,6 +458,8 @@ struct Metadata {
 struct MetadataEntitlement {
     entitlement_key: String,
     lane_key: String,
+    workspace_key: String,
+    workspace_title: String,
     lane_source: String,
     lane_last_confirmed_at: String,
     last_known_plan_type: String,
@@ -540,6 +544,12 @@ struct CliproxyImportRow {
     existing_account: Option<String>,
     imported_account: Option<String>,
     reason: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct WorkspaceHint {
+    key: String,
+    title: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -885,7 +895,7 @@ fn maybe_auto_import_cliproxy(env: &Env, command: Option<&Commands>) -> Result<(
     if !should_auto_import_cliproxy(command) {
         return Ok(());
     }
-    if cliproxy_auth_dir().is_none() {
+    if cliproxy_auth_dir().is_none() && cli_proxy_api_auth_dir().is_none() {
         return Ok(());
     }
     auto_import_cliproxy_new_accounts(env, Vec::new())?;
@@ -1013,6 +1023,16 @@ fn read_metadata(path: &Path) -> Metadata {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
+        workspace_key: value
+            .get("workspace_key")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        workspace_title: value
+            .get("workspace_title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
         lane_key: value
             .get("lane_key")
             .and_then(Value::as_str)
@@ -1117,6 +1137,16 @@ fn read_metadata_entitlements(value: &Value) -> Vec<MetadataEntitlement> {
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| lane_key.clone()),
                 lane_key,
+                workspace_key: object
+                    .get("workspace_key")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                workspace_title: object
+                    .get("workspace_title")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
                 lane_source: object
                     .get("lane_source")
                     .and_then(Value::as_str)
@@ -1152,6 +1182,8 @@ fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
     object.insert("email".to_string(), Value::String(metadata.email.clone()));
     upsert_metadata_string(object, "account_id", &metadata.account_id);
     upsert_metadata_string(object, "identity_key", &metadata.identity_key);
+    upsert_metadata_string(object, "workspace_key", &metadata.workspace_key);
+    upsert_metadata_string(object, "workspace_title", &metadata.workspace_title);
     upsert_metadata_string(object, "lane_key", &metadata.lane_key);
     upsert_metadata_string(object, "lane_source", &metadata.lane_source);
     upsert_metadata_string(
@@ -1173,6 +1205,8 @@ fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
                     json!({
                         "entitlement_key": entitlement.entitlement_key,
                         "lane_key": entitlement.lane_key,
+                        "workspace_key": entitlement.workspace_key,
+                        "workspace_title": entitlement.workspace_title,
                         "lane_source": entitlement.lane_source,
                         "lane_last_confirmed_at": entitlement.lane_last_confirmed_at,
                         "last_known_plan_type": entitlement.last_known_plan_type,
@@ -1274,6 +1308,8 @@ fn normalized_metadata_entitlements(meta: &Metadata) -> Vec<MetadataEntitlement>
             MetadataEntitlement {
                 entitlement_key,
                 lane_key,
+                workspace_key: entitlement.workspace_key.trim().to_string(),
+                workspace_title: entitlement.workspace_title.trim().to_string(),
                 lane_source: entitlement.lane_source.trim().to_string(),
                 lane_last_confirmed_at: entitlement.lane_last_confirmed_at.trim().to_string(),
                 last_known_plan_type: entitlement.last_known_plan_type.trim().to_string(),
@@ -1298,6 +1334,8 @@ fn normalized_metadata_entitlements(meta: &Metadata) -> Vec<MetadataEntitlement>
             .or_insert_with(|| MetadataEntitlement {
                 entitlement_key: bootstrap_lane.clone(),
                 lane_key: bootstrap_lane,
+                workspace_key: meta.workspace_key.trim().to_string(),
+                workspace_title: meta.workspace_title.trim().to_string(),
                 lane_source: meta.lane_source.trim().to_string(),
                 lane_last_confirmed_at: meta.lane_last_confirmed_at.trim().to_string(),
                 last_known_plan_type: meta.last_known_plan_type.trim().to_string(),
@@ -1309,17 +1347,23 @@ fn normalized_metadata_entitlements(meta: &Metadata) -> Vec<MetadataEntitlement>
 fn upsert_metadata_entitlement(
     meta: &mut Metadata,
     lane_key: &str,
+    workspace: &WorkspaceHint,
     lane_source: &str,
     lane_last_confirmed_at: &str,
     last_known_plan_type: &str,
 ) {
     let normalized_lane = normalize_lane_key(lane_key);
     let mut entitlements = normalized_metadata_entitlements(meta);
-    if let Some(existing) = entitlements
-        .iter_mut()
-        .find(|entitlement| entitlement.entitlement_key == normalized_lane)
-    {
+    if let Some(existing) = entitlements.iter_mut().find(|entitlement| {
+        entitlement.entitlement_key == normalized_lane && entitlement.workspace_key == workspace.key
+    }) {
         existing.lane_key = normalized_lane.clone();
+        if !workspace.key.trim().is_empty() {
+            existing.workspace_key = workspace.key.trim().to_string();
+        }
+        if !workspace.title.trim().is_empty() {
+            existing.workspace_title = workspace.title.trim().to_string();
+        }
         if !lane_source.trim().is_empty() {
             existing.lane_source = lane_source.trim().to_string();
         }
@@ -1333,12 +1377,22 @@ fn upsert_metadata_entitlement(
         entitlements.push(MetadataEntitlement {
             entitlement_key: normalized_lane.clone(),
             lane_key: normalized_lane,
+            workspace_key: workspace.key.trim().to_string(),
+            workspace_title: workspace.title.trim().to_string(),
             lane_source: lane_source.trim().to_string(),
             lane_last_confirmed_at: lane_last_confirmed_at.trim().to_string(),
             last_known_plan_type: last_known_plan_type.trim().to_string(),
         });
     }
     meta.entitlements = entitlements;
+}
+
+fn metadata_workspace_key(meta: &Metadata) -> String {
+    meta.workspace_key.trim().to_string()
+}
+
+fn metadata_workspace_title(meta: &Metadata) -> String {
+    meta.workspace_title.trim().to_string()
 }
 
 fn metadata_identity_key(meta: &Metadata) -> String {
@@ -1378,11 +1432,14 @@ fn metadata_lane_key(meta: &Metadata) -> String {
 
 fn metadata_record_key(meta: &Metadata) -> String {
     let identity_key = metadata_identity_key(meta);
+    let workspace_key = metadata_workspace_key(meta);
     let lane_key = metadata_lane_key(meta);
     if identity_key.is_empty() {
         String::new()
-    } else {
+    } else if workspace_key.is_empty() {
         format!("{identity_key}::{lane_key}")
+    } else {
+        format!("{identity_key}::{workspace_key}::{lane_key}")
     }
 }
 
@@ -1453,7 +1510,7 @@ fn dedupe_visible_account_metas(rows: Vec<ResolvedAccountMeta>) -> Vec<ResolvedA
 
     visible.extend(grouped.into_values().map(choose_visible_account_meta));
     visible.sort_by(|left, right| left.account.cmp(&right.account));
-    visible
+    prune_unscoped_visible_accounts(visible)
 }
 
 fn update_metadata_map<F>(path: &Path, apply: F) -> Result<()>
@@ -1557,14 +1614,30 @@ fn rendered_display_name(
         return base;
     }
     let lane_key = metadata_lane_key(meta);
-    let multi_lane = all_accounts
+    let same_identity = all_accounts
         .iter()
         .filter(|row| metadata_identity_key(&row.metadata) == identity_key)
+        .collect::<Vec<_>>();
+    let multi_lane = same_identity
+        .iter()
         .map(|row| metadata_lane_key(&row.metadata))
         .collect::<std::collections::BTreeSet<_>>()
         .len()
         > 1;
-    if multi_lane {
+    let same_lane_workspace_count = same_identity
+        .iter()
+        .filter(|row| metadata_lane_key(&row.metadata) == lane_key)
+        .map(|row| metadata_workspace_key(&row.metadata))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    if same_lane_workspace_count > 1 {
+        let workspace = metadata_workspace_title(meta);
+        if workspace.is_empty() {
+            format!("{base} [{lane_key}]")
+        } else {
+            format!("{base} [{lane_key} @ {workspace}]")
+        }
+    } else if multi_lane {
         format!("{base} [{lane_key}]")
     } else {
         base
@@ -4255,9 +4328,14 @@ fn update_metadata_from_probe(
             next.lane_source = "app_server".to_string();
             next.lane_last_confirmed_at = probe.fetched_at.clone();
             next.last_plan_seen_at = probe.fetched_at.clone();
+            let workspace = WorkspaceHint {
+                key: next.workspace_key.clone(),
+                title: next.workspace_title.clone(),
+            };
             upsert_metadata_entitlement(
                 &mut next,
                 plan_type,
+                &workspace,
                 "app_server",
                 &probe.fetched_at,
                 plan_type,
@@ -4272,9 +4350,14 @@ fn update_metadata_from_probe(
         next.lane_source = "app_server".to_string();
         next.lane_last_confirmed_at = probe.fetched_at.clone();
         next.last_plan_seen_at = probe.fetched_at.clone();
+        let workspace = WorkspaceHint {
+            key: next.workspace_key.clone(),
+            title: next.workspace_title.clone(),
+        };
         upsert_metadata_entitlement(
             &mut next,
             plan_type,
+            &workspace,
             "app_server",
             &probe.fetched_at,
             plan_type,
@@ -5199,6 +5282,20 @@ fn cliproxy_auth_dir() -> Option<PathBuf> {
     cliproxy_auth_home().map(|path| path.join("auths"))
 }
 
+fn cli_proxy_api_auth_dir() -> Option<PathBuf> {
+    let candidates = [
+        env::var("CLIPROXY_API_HOME").ok().map(PathBuf::from),
+        env::var("CLI_PROXY_API_HOME").ok().map(PathBuf::from),
+        Some(default_base_home().join(".cli-proxy-api")),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        if candidate.exists() {
+            return Some(candidate.canonicalize().unwrap_or(candidate));
+        }
+    }
+    None
+}
+
 fn cliproxy_snapshot_dir() -> Option<PathBuf> {
     cliproxy_auth_dir().map(|path| path.join("codex-snapshots"))
 }
@@ -5213,6 +5310,142 @@ fn decode_jwt_claims(token: &str) -> Option<Value> {
 
 fn cliproxy_export_claims(export: &CliproxyCodexExport) -> Option<Value> {
     decode_jwt_claims(&export.id_token).or_else(|| decode_jwt_claims(&export.access_token))
+}
+
+fn cliproxy_export_auth_claims(export: &CliproxyCodexExport) -> Option<Value> {
+    cliproxy_export_claims(export)
+        .and_then(|claims| claims.get("https://api.openai.com/auth").cloned())
+}
+
+fn workspace_key_from_parts(id: &str, title: &str) -> String {
+    let trimmed_id = id.trim();
+    if !trimmed_id.is_empty() {
+        format!("org:{trimmed_id}")
+    } else {
+        let trimmed_title = title.trim().to_ascii_lowercase();
+        if trimmed_title.is_empty() {
+            String::new()
+        } else {
+            format!("org-title:{trimmed_title}")
+        }
+    }
+}
+
+fn cliproxy_export_workspace_hint(export: &CliproxyCodexExport) -> WorkspaceHint {
+    let Some(auth) = cliproxy_export_auth_claims(export) else {
+        return WorkspaceHint::default();
+    };
+    let Some(orgs) = auth.get("organizations").and_then(Value::as_array) else {
+        return WorkspaceHint::default();
+    };
+    let selected = orgs
+        .iter()
+        .find(|org| org.get("is_default").and_then(Value::as_bool) == Some(true))
+        .or_else(|| orgs.first());
+    let Some(selected) = selected else {
+        return WorkspaceHint::default();
+    };
+    let id = selected
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let title = selected
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    WorkspaceHint {
+        key: workspace_key_from_parts(&id, &title),
+        title,
+    }
+}
+
+fn cliproxy_export_user_id(export: &CliproxyCodexExport) -> String {
+    cliproxy_export_auth_claims(export)
+        .and_then(|auth| {
+            auth.get("chatgpt_user_id")
+                .or_else(|| auth.get("user_id"))
+                .and_then(Value::as_str)
+                .map(|value| value.trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
+fn account_name_fragment(value: &str) -> String {
+    let mut out = String::new();
+    for ch in value.trim().chars() {
+        let fragment = match ch {
+            'a'..='z' | '0'..='9' => ch.to_string(),
+            'A'..='Z' => ch.to_ascii_lowercase().to_string(),
+            '@' => "-at-".to_string(),
+            '.' => "-dot-".to_string(),
+            '+' => "-plus-".to_string(),
+            '_' | ' ' | '/' | ':' => "-".to_string(),
+            _ => "-".to_string(),
+        };
+        out.push_str(&fragment);
+    }
+    let compact = out
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    compact.trim_matches('-').to_string()
+}
+
+fn short_workspace_suffix(workspace: &WorkspaceHint) -> String {
+    let title = account_name_fragment(&workspace.title);
+    let id_suffix = workspace
+        .key
+        .strip_prefix("org:")
+        .map(|value| value.chars().take(8).collect::<String>())
+        .unwrap_or_default();
+    if !title.is_empty() && !id_suffix.is_empty() {
+        format!("{title}-{id_suffix}")
+    } else if !title.is_empty() {
+        title
+    } else {
+        id_suffix
+    }
+}
+
+fn derived_cliproxy_source_account(export: &CliproxyCodexExport, file_name: &str) -> String {
+    if !export.source_account.trim().is_empty() {
+        return export.source_account.trim().to_string();
+    }
+    let email = cliproxy_export_email(export);
+    let lane_key = cliproxy_export_lane_key(export);
+    let workspace = cliproxy_export_workspace_hint(export);
+    let file_stem = file_name
+        .strip_suffix(".json")
+        .unwrap_or(file_name)
+        .strip_prefix("codex-")
+        .unwrap_or(file_name);
+    let mut parts = Vec::new();
+    let base = if !email.is_empty() {
+        account_name_fragment(&email)
+    } else {
+        account_name_fragment(file_stem)
+    };
+    if !base.is_empty() {
+        parts.push(base);
+    }
+    if !lane_key.is_empty() && lane_key != "unknown" {
+        parts.push(lane_key);
+    }
+    let workspace_suffix = short_workspace_suffix(&workspace);
+    if !workspace_suffix.is_empty() {
+        parts.push(workspace_suffix);
+    }
+    let derived = parts.join("--");
+    if derived.is_empty() {
+        account_name_fragment(file_stem)
+    } else {
+        derived
+    }
 }
 
 fn cliproxy_export_email(export: &CliproxyCodexExport) -> String {
@@ -5260,12 +5493,17 @@ fn cliproxy_export_plan_type(export: &CliproxyCodexExport) -> String {
 }
 
 fn cliproxy_export_identity_key(export: &CliproxyCodexExport, email: &str) -> String {
-    if !export.identity_key.trim().is_empty() {
+    let explicit = export.identity_key.trim();
+    if explicit.starts_with("user:") || explicit.starts_with("email:") {
+        explicit.to_string()
+    } else if !cliproxy_export_user_id(export).is_empty() {
+        format!("user:{}", cliproxy_export_user_id(export))
+    } else if !explicit.is_empty() {
         export.identity_key.trim().to_string()
-    } else if !export.account_id.trim().is_empty() {
-        format!("account:{}", export.account_id.trim())
     } else if !email.trim().is_empty() {
         format!("email:{}", email.trim().to_ascii_lowercase())
+    } else if !export.account_id.trim().is_empty() {
+        format!("account:{}", export.account_id.trim())
     } else {
         String::new()
     }
@@ -5300,11 +5538,18 @@ fn read_cliproxy_export_file(path: &Path) -> Result<CliproxyCodexExport> {
     )?)
 }
 
-fn collect_cliproxy_lane_candidates(auth_dir: &Path) -> Result<Vec<CliproxyCodexExport>> {
-    let mut exports = Vec::new();
+fn collect_cliproxy_export_paths() -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
 
-    if auth_dir.exists() {
-        for entry in fs::read_dir(auth_dir)? {
+    for auth_dir in [cliproxy_auth_dir(), cli_proxy_api_auth_dir()]
+        .into_iter()
+        .flatten()
+    {
+        if !auth_dir.exists() {
+            continue;
+        }
+        for entry in fs::read_dir(&auth_dir)? {
             let entry = entry?;
             if !entry.file_type()?.is_file() {
                 continue;
@@ -5313,8 +5558,9 @@ fn collect_cliproxy_lane_candidates(auth_dir: &Path) -> Result<Vec<CliproxyCodex
             if !file_name.starts_with("codex-") || !file_name.ends_with(".json") {
                 continue;
             }
-            if let Ok(export) = read_cliproxy_export_file(&entry.path()) {
-                exports.push(export);
+            let path = entry.path().canonicalize().unwrap_or_else(|_| entry.path());
+            if seen.insert(path.clone()) {
+                paths.push(path);
             }
         }
     }
@@ -5335,13 +5581,25 @@ fn collect_cliproxy_lane_candidates(auth_dir: &Path) -> Result<Vec<CliproxyCodex
                 if entry.path().extension().and_then(|ext| ext.to_str()) != Some("json") {
                     continue;
                 }
-                if let Ok(export) = read_cliproxy_export_file(&entry.path()) {
-                    exports.push(export);
+                let path = entry.path().canonicalize().unwrap_or_else(|_| entry.path());
+                if seen.insert(path.clone()) {
+                    paths.push(path);
                 }
             }
         }
     }
 
+    paths.sort();
+    Ok(paths)
+}
+
+fn collect_cliproxy_lane_candidates() -> Result<Vec<(PathBuf, CliproxyCodexExport)>> {
+    let mut exports = Vec::new();
+    for path in collect_cliproxy_export_paths()? {
+        if let Ok(export) = read_cliproxy_export_file(&path) {
+            exports.push((path, export));
+        }
+    }
     Ok(exports)
 }
 
@@ -5357,6 +5615,49 @@ fn next_lane_shadow_account_name(env: &Env, canonical_account: &str, lane_key: &
         }
     }
     unreachable!("ordinal loop should always find an unused lane shadow account name")
+}
+
+fn prune_unscoped_visible_accounts(rows: Vec<ResolvedAccountMeta>) -> Vec<ResolvedAccountMeta> {
+    let mut scoped_identity_groups = std::collections::BTreeMap::<(String, String), bool>::new();
+    let mut scoped_email_groups = std::collections::BTreeMap::<(String, String), bool>::new();
+    for row in &rows {
+        let identity_key = metadata_identity_key(&row.metadata);
+        let lane_key = metadata_lane_key(&row.metadata);
+        let email = row.metadata.email.trim().to_ascii_lowercase();
+        if identity_key.is_empty() || lane_key.is_empty() {
+            continue;
+        }
+        let has_scope = !metadata_workspace_key(&row.metadata).is_empty();
+        scoped_identity_groups
+            .entry((identity_key, lane_key))
+            .and_modify(|value| *value |= has_scope)
+            .or_insert(has_scope);
+        if !email.is_empty() {
+            scoped_email_groups
+                .entry((email, metadata_lane_key(&row.metadata)))
+                .and_modify(|value| *value |= has_scope)
+                .or_insert(has_scope);
+        }
+    }
+    rows.into_iter()
+        .filter(|row| {
+            let identity_key = metadata_identity_key(&row.metadata);
+            let lane_key = metadata_lane_key(&row.metadata);
+            let email = row.metadata.email.trim().to_ascii_lowercase();
+            if identity_key.is_empty() || lane_key.is_empty() {
+                return true;
+            }
+            let keep_only_scoped = scoped_identity_groups
+                .get(&(identity_key, lane_key))
+                .copied()
+                .unwrap_or(false)
+                || scoped_email_groups
+                    .get(&(email, metadata_lane_key(&row.metadata)))
+                    .copied()
+                    .unwrap_or(false);
+            !keep_only_scoped || !metadata_workspace_key(&row.metadata).is_empty()
+        })
+        .collect()
 }
 
 fn import_cliproxy_lane_shadow_root(
@@ -5390,6 +5691,7 @@ fn import_cliproxy_lane_shadow_root(
     let lane_key = cliproxy_export_lane_key(export);
     let plan_type = cliproxy_export_plan_type(export);
     let confirmed_at = cliproxy_export_confirmed_at(export);
+    let workspace = cliproxy_export_workspace_hint(export);
     let label = if canonical_meta.label.trim().is_empty() {
         cliproxy_account_label(export)
     } else {
@@ -5410,6 +5712,8 @@ fn import_cliproxy_lane_shadow_root(
         email,
         account_id: export.account_id.trim().to_string(),
         identity_key,
+        workspace_key: workspace.key.clone(),
+        workspace_title: workspace.title.clone(),
         lane_key: lane_key.clone(),
         lane_source: lane_source.clone(),
         lane_last_confirmed_at: confirmed_at.clone(),
@@ -5427,6 +5731,7 @@ fn import_cliproxy_lane_shadow_root(
     upsert_metadata_entitlement(
         &mut metadata,
         &lane_key,
+        &workspace,
         &lane_source,
         &confirmed_at,
         &plan_type,
@@ -5454,19 +5759,31 @@ fn import_cliproxy_lane_shadow_root(
             "source_account".to_string(),
             Value::String(canonical_account.to_string()),
         );
+        if !workspace.key.is_empty() {
+            object.insert(
+                "workspace_key".to_string(),
+                Value::String(workspace.key.clone()),
+            );
+        }
+        if !workspace.title.is_empty() {
+            object.insert(
+                "workspace_title".to_string(),
+                Value::String(workspace.title.clone()),
+            );
+        }
     })?;
     Ok(())
 }
 
 fn materialize_cliproxy_lane_roots(env: &Env) -> Result<Vec<String>> {
-    let Some(auth_dir) = cliproxy_auth_dir() else {
+    if cliproxy_auth_dir().is_none() && cli_proxy_api_auth_dir().is_none() {
         return Ok(Vec::new());
-    };
-    let exports = collect_cliproxy_lane_candidates(&auth_dir)?;
+    }
+    let exports = collect_cliproxy_lane_candidates()?;
     let mut existing = existing_accounts_by_identity(env)?;
     let mut imported = Vec::new();
 
-    for export in exports {
+    for (path, export) in exports {
         if !cliproxy_export_has_required_auth(&export) {
             continue;
         }
@@ -5479,13 +5796,31 @@ fn materialize_cliproxy_lane_roots(env: &Env) -> Result<Vec<String>> {
             continue;
         }
 
-        let canonical = if env.auth_file(export.source_account.trim()).exists() {
-            Some(export.source_account.trim().to_string())
+        let file_name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("codex-export.json");
+        let source_account = derived_cliproxy_source_account(&export, file_name);
+        let workspace = cliproxy_export_workspace_hint(&export);
+        let canonical = if env.auth_file(&source_account).exists() {
+            Some(source_account.clone())
         } else {
             existing
                 .iter()
-                .find(|(_, meta)| meta.email.eq_ignore_ascii_case(&email))
+                .find(|(_, meta)| {
+                    meta.email.eq_ignore_ascii_case(&email)
+                        && metadata_workspace_key(meta) == workspace.key
+                })
                 .map(|(account, _)| account.clone())
+                .or_else(|| {
+                    existing
+                        .iter()
+                        .find(|(_, meta)| {
+                            meta.email.eq_ignore_ascii_case(&email)
+                                && metadata_workspace_key(meta).is_empty()
+                        })
+                        .map(|(account, _)| account.clone())
+                })
         };
         let Some(canonical_account) = canonical else {
             continue;
@@ -5509,7 +5844,9 @@ fn materialize_cliproxy_lane_roots(env: &Env) -> Result<Vec<String>> {
             continue;
         }
         if existing.iter().any(|(_, meta)| {
-            metadata_identity_key(meta) == identity_key && metadata_lane_key(meta) == lane_key
+            metadata_identity_key(meta) == identity_key
+                && metadata_lane_key(meta) == lane_key
+                && metadata_workspace_key(meta) == workspace.key
         }) {
             continue;
         }
@@ -5537,7 +5874,11 @@ fn cliproxy_matches_filters(export: &CliproxyCodexExport, filters: &[String]) ->
         return true;
     }
     let email = cliproxy_export_email(export);
-    let source_account = export.source_account.to_ascii_lowercase();
+    let source_account = if export.source_account.trim().is_empty() {
+        String::new()
+    } else {
+        export.source_account.to_ascii_lowercase()
+    };
     filters.iter().all(|filter| {
         let needle = filter.trim().to_ascii_lowercase();
         !needle.is_empty()
@@ -5590,6 +5931,19 @@ fn existing_accounts_by_identity(env: &Env) -> Result<Vec<(String, Metadata)>> {
     Ok(rows)
 }
 
+fn cliproxy_export_record_key(export: &CliproxyCodexExport, email: &str) -> String {
+    let identity_key = cliproxy_export_identity_key(export, email);
+    let lane_key = cliproxy_export_lane_key(export);
+    let workspace = cliproxy_export_workspace_hint(export);
+    if identity_key.is_empty() {
+        String::new()
+    } else if workspace.key.is_empty() {
+        format!("{identity_key}::{lane_key}")
+    } else {
+        format!("{identity_key}::{}::{lane_key}", workspace.key)
+    }
+}
+
 fn classify_cliproxy_export(
     env: &Env,
     existing: &[(String, Metadata)],
@@ -5597,8 +5951,10 @@ fn classify_cliproxy_export(
     file_name: &str,
 ) -> CliproxyImportRow {
     let email = cliproxy_export_email(export);
-    let source_account = export.source_account.trim().to_string();
+    let source_account = derived_cliproxy_source_account(export, file_name);
     let identity_key = cliproxy_export_identity_key(export, &email);
+    let record_key = cliproxy_export_record_key(export, &email);
+    let workspace = cliproxy_export_workspace_hint(export);
 
     if export.disabled
         || export.access_token.trim().is_empty()
@@ -5620,10 +5976,15 @@ fn classify_cliproxy_export(
     if env.auth_file(&source_account).exists() {
         let existing_meta = read_metadata(&env.metadata_file(&source_account));
         let existing_identity = metadata_identity_key(&existing_meta);
-        if (!identity_key.is_empty() && existing_identity == identity_key)
-            || (!export.account_id.trim().is_empty()
-                && existing_meta.account_id.trim() == export.account_id.trim())
-            || (!email.is_empty() && existing_meta.email.eq_ignore_ascii_case(&email))
+        if (!record_key.is_empty() && metadata_record_key(&existing_meta) == record_key)
+            || (!identity_key.is_empty()
+                && existing_identity == identity_key
+                && metadata_workspace_key(&existing_meta) == workspace.key
+                && metadata_lane_key(&existing_meta) == cliproxy_export_lane_key(export))
+            || (!email.is_empty()
+                && existing_meta.email.eq_ignore_ascii_case(&email)
+                && metadata_workspace_key(&existing_meta) == workspace.key
+                && metadata_lane_key(&existing_meta) == cliproxy_export_lane_key(export))
         {
             return CliproxyImportRow {
                 file: file_name.to_string(),
@@ -5646,9 +6007,11 @@ fn classify_cliproxy_export(
         };
     }
 
-    if let Some((account, _)) = existing.iter().find(|(_, meta)| {
-        !export.account_id.trim().is_empty() && meta.account_id.trim() == export.account_id.trim()
-    }) {
+    if !record_key.is_empty()
+        && let Some((account, _)) = existing
+            .iter()
+            .find(|(_, meta)| metadata_record_key(meta) == record_key)
+    {
         return CliproxyImportRow {
             file: file_name.to_string(),
             source_account,
@@ -5656,14 +6019,16 @@ fn classify_cliproxy_export(
             disposition: CliproxyImportDisposition::Managed,
             existing_account: Some(account.clone()),
             imported_account: None,
-            reason: "matching account_id already managed by cdx".to_string(),
+            reason: "matching identity, workspace, and lane already managed by cdx".to_string(),
         };
     }
 
     if !identity_key.is_empty()
-        && let Some((account, _)) = existing
-            .iter()
-            .find(|(_, meta)| metadata_identity_key(meta) == identity_key)
+        && let Some((account, _)) = existing.iter().find(|(_, meta)| {
+            metadata_identity_key(meta) == identity_key
+                && metadata_workspace_key(meta) == workspace.key
+                && metadata_lane_key(meta) == cliproxy_export_lane_key(export)
+        })
     {
         return CliproxyImportRow {
             file: file_name.to_string(),
@@ -5672,39 +6037,45 @@ fn classify_cliproxy_export(
             disposition: CliproxyImportDisposition::Managed,
             existing_account: Some(account.clone()),
             imported_account: None,
-            reason: "matching identity_key already managed by cdx".to_string(),
+            reason: "matching identity/workspace lane already managed by cdx".to_string(),
         };
     }
 
     if !email.is_empty()
-        && let Some((account, meta)) = existing
-            .iter()
-            .find(|(_, meta)| meta.email.eq_ignore_ascii_case(&email))
+        && let Some((account, meta)) = existing.iter().find(|(_, meta)| {
+            meta.email.eq_ignore_ascii_case(&email)
+                && metadata_workspace_key(meta) == workspace.key
+                && metadata_lane_key(meta) == cliproxy_export_lane_key(export)
+        })
     {
-        let same_account_id = !export.account_id.trim().is_empty()
-            && meta.account_id.trim() == export.account_id.trim();
-        if same_account_id
-            || meta.account_id.trim().is_empty()
-            || export.account_id.trim().is_empty()
-        {
+        let conflicting_account_id = !export.account_id.trim().is_empty()
+            && !meta.account_id.trim().is_empty()
+            && meta.account_id.trim() != export.account_id.trim()
+            && !identity_key.starts_with("user:")
+            && workspace.key.is_empty();
+        if conflicting_account_id {
             return CliproxyImportRow {
                 file: file_name.to_string(),
                 source_account,
                 email,
-                disposition: CliproxyImportDisposition::Managed,
+                disposition: CliproxyImportDisposition::Conflict,
                 existing_account: Some(account.clone()),
                 imported_account: None,
-                reason: "matching email already managed by cdx".to_string(),
+                reason: "matching email/lane has different account_id in cdx".to_string(),
             };
         }
         return CliproxyImportRow {
             file: file_name.to_string(),
             source_account,
             email,
-            disposition: CliproxyImportDisposition::Conflict,
+            disposition: CliproxyImportDisposition::Managed,
             existing_account: Some(account.clone()),
             imported_account: None,
-            reason: "matching email has different account_id in cdx".to_string(),
+            reason: if metadata_record_key(meta) == record_key {
+                "matching email already managed by cdx".to_string()
+            } else {
+                "matching email/workspace lane already managed by cdx".to_string()
+            },
         };
     }
 
@@ -5740,12 +6111,15 @@ fn import_cliproxy_export(env: &Env, export: &CliproxyCodexExport, account: &str
     let plan_type = cliproxy_export_plan_type(export);
     let lane_key = cliproxy_export_lane_key(export);
     let identity_key = cliproxy_export_identity_key(export, &email);
+    let workspace = cliproxy_export_workspace_hint(export);
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let mut metadata = Metadata {
         label: cliproxy_account_label(export),
         email,
         account_id: export.account_id.trim().to_string(),
         identity_key,
+        workspace_key: workspace.key.clone(),
+        workspace_title: workspace.title.clone(),
         lane_key: lane_key.clone(),
         lane_source: if export.lane_source.trim().is_empty() {
             "cliproxy_import".to_string()
@@ -5774,6 +6148,7 @@ fn import_cliproxy_export(env: &Env, export: &CliproxyCodexExport, account: &str
         upsert_metadata_entitlement(
             &mut metadata,
             &lane_key,
+            &workspace,
             &lane_source,
             &lane_last_confirmed_at,
             &plan_type,
@@ -5801,7 +6176,7 @@ fn import_cliproxy_export(env: &Env, export: &CliproxyCodexExport, account: &str
         );
         object.insert(
             "source_account".to_string(),
-            Value::String(export.source_account.trim().to_string()),
+            Value::String(account.to_string()),
         );
         object.insert(
             "import_source".to_string(),
@@ -5811,6 +6186,18 @@ fn import_cliproxy_export(env: &Env, export: &CliproxyCodexExport, account: &str
             "import_source_path".to_string(),
             Value::String(export.source_path.trim().to_string()),
         );
+        if !workspace.key.is_empty() {
+            object.insert(
+                "workspace_key".to_string(),
+                Value::String(workspace.key.clone()),
+            );
+        }
+        if !workspace.title.is_empty() {
+            object.insert(
+                "workspace_title".to_string(),
+                Value::String(workspace.title.clone()),
+            );
+        }
     })?;
     Ok(())
 }
@@ -5821,14 +6208,14 @@ fn run_import_cliproxy(
     json_output: bool,
     account_filters: Vec<String>,
 ) -> Result<ExitCode> {
-    let (auth_dir, rows) = collect_cliproxy_import_rows(env, apply, &account_filters)?;
+    let (auth_dirs, rows) = collect_cliproxy_import_rows(env, apply, &account_filters)?;
 
     if json_output {
         println!(
             "{}",
             serde_json::to_string_pretty(&json!({
                 "apply": apply,
-                "auth_dir": auth_dir,
+                "auth_dirs": auth_dirs,
                 "rows": rows,
             }))?
         );
@@ -5836,13 +6223,17 @@ fn run_import_cliproxy(
     }
 
     println!(
-        "{} cli-proxy-plus auths from {}",
+        "{} Codex auth exports from {}",
         if apply {
             "Imported/reconciled"
         } else {
             "Scanned"
         },
-        auth_dir.display()
+        auth_dirs
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     for row in &rows {
         let target = row
@@ -5869,22 +6260,28 @@ fn collect_cliproxy_import_rows(
     env: &Env,
     apply: bool,
     account_filters: &[String],
-) -> Result<(PathBuf, Vec<CliproxyImportRow>)> {
-    let auth_dir = cliproxy_auth_dir()
-        .ok_or_else(|| anyhow!("cli-proxy-plus auth dir not found; set CLIPROXY_HOME if needed"))?;
+) -> Result<(Vec<PathBuf>, Vec<CliproxyImportRow>)> {
+    let mut auth_dirs = Vec::new();
+    if let Some(path) = cliproxy_auth_dir() {
+        auth_dirs.push(path);
+    }
+    if let Some(path) = cli_proxy_api_auth_dir() {
+        auth_dirs.push(path);
+    }
+    if auth_dirs.is_empty() {
+        bail!(
+            "Codex auth export dirs not found; set CLIPROXY_HOME or ensure ~/.cli-proxy-api exists"
+        );
+    }
     let mut rows = Vec::new();
     let mut existing = existing_accounts_by_identity(env)?;
 
-    for entry in fs::read_dir(&auth_dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        let file_name = entry.file_name().to_string_lossy().to_string();
-        if !file_name.starts_with("codex-") || !file_name.ends_with(".json") {
-            continue;
-        }
-        let path = entry.path();
+    for path in collect_cliproxy_export_paths()? {
+        let file_name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("codex-export.json")
+            .to_string();
         let export = match serde_json::from_str::<CliproxyCodexExport>(&fs::read_to_string(&path)?)
         {
             Ok(export) => export,
@@ -5922,7 +6319,7 @@ fn collect_cliproxy_import_rows(
             .then_with(|| left.file.cmp(&right.file))
     });
 
-    Ok((auth_dir, rows))
+    Ok((auth_dirs, rows))
 }
 
 fn auto_import_cliproxy_new_accounts(
@@ -7178,6 +7575,12 @@ mod tests {
             ),
         )
         .expect("write export");
+    }
+
+    fn fake_jwt(claims: &Value) -> String {
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(claims).expect("serialize claims"));
+        format!("header.{payload}.sig")
     }
 
     fn read_metadata_value(value: &Value) -> Metadata {
@@ -8782,6 +9185,7 @@ mod tests {
             source_account: "foreign-existing".to_string(),
             email: "existing@example.com".to_string(),
             account_id: "acct-existing".to_string(),
+            lane_key: "plus".to_string(),
             access_token: "access".to_string(),
             refresh_token: "refresh".to_string(),
             id_token: "header.payload.sig".to_string(),
@@ -8816,6 +9220,7 @@ mod tests {
             source_account: "foreign-conflict".to_string(),
             email: "shared@example.com".to_string(),
             account_id: "acct-other".to_string(),
+            lane_key: "plus".to_string(),
             access_token: "access".to_string(),
             refresh_token: "refresh".to_string(),
             id_token: "header.payload.sig".to_string(),
@@ -8829,6 +9234,150 @@ mod tests {
         );
         assert_eq!(row.disposition, CliproxyImportDisposition::Conflict);
         assert_eq!(row.existing_account.as_deref(), Some("existing"));
+    }
+
+    #[test]
+    fn resolved_accounts_hide_unscoped_lane_when_workspace_scoped_rows_exist() {
+        let _guard = env_lock();
+        let env = test_env("workspace-scope-dedupe");
+        write_test_account(
+            &env,
+            "pweter-generic",
+            &json!({
+                "label": "pweter",
+                "email": "pweter@example.com",
+                "identity_key": "user:user-pweter",
+                "lane_key": "team"
+            }),
+        );
+        write_test_account(
+            &env,
+            "pweter-personal",
+            &json!({
+                "label": "pweter",
+                "email": "pweter@example.com",
+                "identity_key": "user:user-pweter",
+                "workspace_key": "org:personal",
+                "workspace_title": "Personal",
+                "lane_key": "team"
+            }),
+        );
+        write_test_account(
+            &env,
+            "pweter-styx",
+            &json!({
+                "label": "pweter",
+                "email": "pweter@example.com",
+                "identity_key": "user:user-pweter",
+                "workspace_key": "org:styx",
+                "workspace_title": "Styx",
+                "lane_key": "team"
+            }),
+        );
+
+        let visible = resolved_account_metas(&env).expect("resolved accounts");
+        let accounts = visible
+            .iter()
+            .map(|row| row.account.as_str())
+            .collect::<Vec<_>>();
+        let rendered = visible
+            .iter()
+            .map(|row| rendered_display_name(&row.account, &row.metadata, &visible))
+            .collect::<Vec<_>>();
+
+        assert!(!accounts.contains(&"pweter-generic"));
+        assert!(accounts.contains(&"pweter-personal"));
+        assert!(accounts.contains(&"pweter-styx"));
+        assert!(rendered.contains(&"pweter [team @ Personal]".to_string()));
+        assert!(rendered.contains(&"pweter [team @ Styx]".to_string()));
+    }
+
+    #[test]
+    fn auto_import_cliproxy_api_preserves_distinct_users_with_shared_account_id() {
+        let _guard = env_lock();
+        let env = test_env("cliproxy-api-shared-account-id");
+        let cliproxy_api = env.base_home.join(".cli-proxy-api");
+        fs::create_dir_all(&cliproxy_api).expect("create cli-proxy-api dir");
+        let isolated_cliproxy = env.base_home.join("isolated-cliproxy");
+        fs::create_dir_all(isolated_cliproxy.join("auths")).expect("create isolated auth dir");
+        unsafe {
+            std::env::set_var("CLIPROXY_API_HOME", &cliproxy_api);
+            std::env::set_var("CLIPROXY_HOME", &isolated_cliproxy);
+            std::env::set_var("CLIPROXY_AUTH_HOME", &isolated_cliproxy);
+            std::env::set_var("CLIPROXY_REPO_HOME", &isolated_cliproxy);
+            std::env::set_var("CLIPROXY_STATE_HOME", &isolated_cliproxy);
+        }
+
+        let first_token = fake_jwt(&json!({
+            "email": "pweter.aideco@gmail.com",
+            "https://api.openai.com/auth": {
+                "chatgpt_plan_type": "team",
+                "chatgpt_user_id": "user-pweter",
+                "user_id": "user-pweter",
+                "organizations": [
+                    {"id": "org-personal-one", "title": "Personal", "is_default": true, "role": "owner"}
+                ]
+            }
+        }));
+        let second_token = fake_jwt(&json!({
+            "email": "truongnamphong2025@gmail.com",
+            "https://api.openai.com/auth": {
+                "chatgpt_plan_type": "team",
+                "chatgpt_user_id": "user-truong",
+                "user_id": "user-truong",
+                "organizations": [
+                    {"id": "org-personal-two", "title": "Personal", "is_default": true, "role": "owner"}
+                ]
+            }
+        }));
+        write_cliproxy_export(
+            &cliproxy_api.join("codex-pweter-team.json"),
+            &json!({
+                "email": "pweter.aideco@gmail.com",
+                "account_id": "acct-shared",
+                "access_token": "access-one",
+                "refresh_token": "refresh-one",
+                "id_token": first_token
+            }),
+        );
+        write_cliproxy_export(
+            &cliproxy_api.join("codex-truong-team.json"),
+            &json!({
+                "email": "truongnamphong2025@gmail.com",
+                "account_id": "acct-shared",
+                "access_token": "access-two",
+                "refresh_token": "refresh-two",
+                "id_token": second_token
+            }),
+        );
+
+        maybe_auto_import_cliproxy(&env, Some(&Commands::List { json: false }))
+            .expect("auto import succeeds");
+
+        let visible = resolved_account_metas(&env).expect("resolved accounts");
+        let rendered = visible
+            .iter()
+            .map(|row| rendered_display_name(&row.account, &row.metadata, &visible))
+            .collect::<Vec<_>>();
+        let identities = visible
+            .iter()
+            .map(|row| metadata_identity_key(&row.metadata))
+            .collect::<std::collections::BTreeSet<_>>();
+
+        assert_eq!(identities.len(), 2);
+        assert!(rendered.iter().any(|value| value.contains("pweter")));
+        assert!(
+            rendered
+                .iter()
+                .any(|value| value.contains("truongnamphong2025"))
+        );
+        unsafe {
+            std::env::remove_var("CLIPROXY_API_HOME");
+            std::env::remove_var("CLIPROXY_HOME");
+            std::env::remove_var("CLIPROXY_AUTH_HOME");
+            std::env::remove_var("CLIPROXY_REPO_HOME");
+            std::env::remove_var("CLIPROXY_STATE_HOME");
+        }
     }
 
     #[test]
