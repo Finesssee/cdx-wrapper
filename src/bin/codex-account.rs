@@ -1353,8 +1353,9 @@ fn metadata_identity_key(meta: &Metadata) -> String {
 }
 
 fn metadata_lane_key(meta: &Metadata) -> String {
-    if !meta.lane_key.trim().is_empty() {
-        normalize_lane_key(&meta.lane_key)
+    let explicit_lane = normalize_lane_key(&meta.lane_key);
+    if !meta.lane_key.trim().is_empty() && explicit_lane != "unknown" {
+        explicit_lane
     } else if let Some(entitlement) =
         normalized_metadata_entitlements(meta)
             .into_iter()
@@ -1382,6 +1383,76 @@ fn metadata_record_key(meta: &Metadata) -> String {
     } else {
         format!("{identity_key}::{lane_key}")
     }
+}
+
+fn account_is_lane_shadow(account: &str) -> bool {
+    account.contains("--")
+}
+
+fn metadata_lane_authority_rank(meta: &Metadata) -> i32 {
+    let explicit_lane = normalize_lane_key(&meta.lane_key);
+    if !meta.lane_key.trim().is_empty() && explicit_lane != "unknown" {
+        3
+    } else if normalized_metadata_entitlements(meta)
+        .iter()
+        .any(|entitlement| entitlement.lane_key != "unknown")
+    {
+        2
+    } else if !meta.last_known_plan_tier.trim().is_empty()
+        || !meta.last_known_plan_type.trim().is_empty()
+    {
+        1
+    } else {
+        0
+    }
+}
+
+fn choose_visible_account_meta(group: Vec<ResolvedAccountMeta>) -> ResolvedAccountMeta {
+    group
+        .into_iter()
+        .max_by(|left, right| {
+            (
+                metadata_lane_authority_rank(&left.metadata),
+                !account_is_lane_shadow(&left.account),
+                !left.metadata.email.trim().is_empty(),
+                !left.metadata.last_used_at.trim().is_empty(),
+                left.metadata.lane_last_confirmed_at.as_str(),
+                left.metadata.last_plan_seen_at.as_str(),
+                left.metadata.last_used_at.as_str(),
+                std::cmp::Reverse(left.account.len()),
+                std::cmp::Reverse(left.account.as_str()),
+            )
+                .cmp(&(
+                    metadata_lane_authority_rank(&right.metadata),
+                    !account_is_lane_shadow(&right.account),
+                    !right.metadata.email.trim().is_empty(),
+                    !right.metadata.last_used_at.trim().is_empty(),
+                    right.metadata.lane_last_confirmed_at.as_str(),
+                    right.metadata.last_plan_seen_at.as_str(),
+                    right.metadata.last_used_at.as_str(),
+                    std::cmp::Reverse(right.account.len()),
+                    std::cmp::Reverse(right.account.as_str()),
+                ))
+        })
+        .expect("visible account group should not be empty")
+}
+
+fn dedupe_visible_account_metas(rows: Vec<ResolvedAccountMeta>) -> Vec<ResolvedAccountMeta> {
+    let mut grouped = std::collections::BTreeMap::<String, Vec<ResolvedAccountMeta>>::new();
+    let mut visible = Vec::new();
+
+    for row in rows {
+        let key = metadata_record_key(&row.metadata);
+        if key.is_empty() {
+            visible.push(row);
+        } else {
+            grouped.entry(key).or_default().push(row);
+        }
+    }
+
+    visible.extend(grouped.into_values().map(choose_visible_account_meta));
+    visible.sort_by(|left, right| left.account.cmp(&right.account));
+    visible
 }
 
 fn update_metadata_map<F>(path: &Path, apply: F) -> Result<()>
@@ -1448,7 +1519,7 @@ fn list_accounts(env: &Env) -> Result<Vec<String>> {
     Ok(accounts)
 }
 
-fn resolved_account_metas(env: &Env) -> Result<Vec<ResolvedAccountMeta>> {
+fn physical_account_metas(env: &Env) -> Result<Vec<ResolvedAccountMeta>> {
     let mut rows = Vec::new();
     for account in list_accounts(env)? {
         rows.push(ResolvedAccountMeta {
@@ -1457,6 +1528,17 @@ fn resolved_account_metas(env: &Env) -> Result<Vec<ResolvedAccountMeta>> {
         });
     }
     Ok(rows)
+}
+
+fn resolved_account_metas(env: &Env) -> Result<Vec<ResolvedAccountMeta>> {
+    Ok(dedupe_visible_account_metas(physical_account_metas(env)?))
+}
+
+fn visible_account_names(env: &Env) -> Result<Vec<String>> {
+    Ok(resolved_account_metas(env)?
+        .into_iter()
+        .map(|row| row.account)
+        .collect())
 }
 
 fn rendered_display_name(
@@ -1489,10 +1571,11 @@ fn rendered_display_name(
 }
 
 fn resolve_account(env: &Env, query: &str) -> Result<String> {
-    let accounts = resolved_account_metas(env)?;
-    if let Some(exact) = accounts.iter().find(|row| row.account == query) {
+    let physical_accounts = physical_account_metas(env)?;
+    if let Some(exact) = physical_accounts.iter().find(|row| row.account == query) {
         return Ok(exact.account.clone());
     }
+    let accounts = dedupe_visible_account_metas(physical_accounts);
 
     let mut candidates = Vec::new();
     for row in &accounts {
@@ -1589,8 +1672,9 @@ fn account_records(env: &Env) -> Result<Vec<AccountRecord>> {
     let touched = touched_account(env).unwrap_or_default();
     let (sessions, last_session) = session_summary(env)?;
     let mut rows = Vec::new();
-    for account in list_accounts(env)? {
-        let meta = read_metadata(&env.metadata_file(&account));
+    for row in resolved_account_metas(env)? {
+        let account = row.account;
+        let meta = row.metadata;
         rows.push(AccountRecord {
             account: account.clone(),
             label: display_name(env, &account)?,
@@ -5912,7 +5996,7 @@ fn best_sibling_lane_for_smart_resume(env: &Env, account: &str) -> Result<Option
         return Ok(None);
     }
 
-    let sibling_accounts = list_accounts(env)?
+    let sibling_accounts = visible_account_names(env)?
         .into_iter()
         .filter(|candidate| candidate != &resolved)
         .filter(|candidate| {
@@ -5925,7 +6009,7 @@ fn best_sibling_lane_for_smart_resume(env: &Env, account: &str) -> Result<Option
 }
 
 fn best_account_for_smart_resume(env: &Env) -> Result<Option<String>> {
-    pick_best_smart_resume_candidate(env, list_accounts(env)?)
+    pick_best_smart_resume_candidate(env, visible_account_names(env)?)
 }
 
 fn normalize_resume_args(env: &Env, args: &[OsString]) -> Result<(Option<String>, Vec<OsString>)> {
@@ -6992,6 +7076,20 @@ mod tests {
         .expect("write export");
     }
 
+    fn read_metadata_value(value: &Value) -> Metadata {
+        let dir = temp_test_dir("metadata-value");
+        let path = dir.join(".codex-account.json");
+        fs::write(
+            &path,
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(value).expect("serialize metadata value")
+            ),
+        )
+        .expect("write metadata value");
+        read_metadata(&path)
+    }
+
     #[test]
     fn scrub_provider_env_removes_host_openai_overrides() {
         let mut command = Command::new("true");
@@ -7086,6 +7184,110 @@ mod tests {
             "demo [team]"
         );
         assert_eq!(display_name(&env, "solo-plus").expect("display"), "solo");
+    }
+
+    #[test]
+    fn metadata_lane_key_prefers_confirmed_entitlement_over_unknown_lane() {
+        let meta = read_metadata_value(&json!({
+            "label": "pweter",
+            "email": "pweter@example.com",
+            "identity_key": "email:pweter@example.com",
+            "lane_key": "unknown",
+            "entitlements": [
+                {
+                    "entitlement_key": "team",
+                    "lane_key": "team",
+                    "lane_last_confirmed_at": "2026-04-04T09:50:32Z",
+                    "last_known_plan_type": "team"
+                }
+            ]
+        }));
+
+        assert_eq!(metadata_lane_key(&meta), "team");
+    }
+
+    #[test]
+    fn resolved_account_metas_collapse_same_lane_duplicates_but_keep_real_lanes() {
+        let env = test_env("visible-account-dedupe");
+        write_test_account(
+            &env,
+            "pweter",
+            &json!({
+                "label": "pweter",
+                "email": "pweter@example.com",
+                "identity_key": "email:pweter@example.com",
+                "lane_key": "plus",
+                "lane_last_confirmed_at": "2026-04-04T09:45:42Z",
+                "last_known_plan_type": "plus"
+            }),
+        );
+        write_test_account(
+            &env,
+            "pweter--plus",
+            &json!({
+                "label": "pweter",
+                "email": "pweter@example.com",
+                "identity_key": "email:pweter@example.com",
+                "lane_key": "plus",
+                "lane_last_confirmed_at": "2026-04-04T09:45:44Z",
+                "last_known_plan_type": "plus"
+            }),
+        );
+        write_test_account(
+            &env,
+            "pweter--team",
+            &json!({
+                "label": "pweter",
+                "email": "pweter@example.com",
+                "identity_key": "email:pweter@example.com",
+                "lane_key": "unknown",
+                "lane_last_confirmed_at": "2026-04-03T14:50:56Z",
+                "entitlements": [
+                    {
+                        "entitlement_key": "team",
+                        "lane_key": "team",
+                        "lane_last_confirmed_at": "2026-04-04T09:50:32Z",
+                        "last_known_plan_type": "team"
+                    }
+                ]
+            }),
+        );
+        write_test_account(
+            &env,
+            "pweter--team-2",
+            &json!({
+                "label": "pweter",
+                "email": "pweter@example.com",
+                "identity_key": "email:pweter@example.com",
+                "lane_key": "team",
+                "lane_last_confirmed_at": "2026-04-04T09:50:32Z",
+                "last_known_plan_type": "team"
+            }),
+        );
+
+        let visible = resolved_account_metas(&env).expect("visible account metas");
+        let labels = visible
+            .iter()
+            .map(|row| rendered_display_name(&row.account, &row.metadata, &visible))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            vec!["pweter [plus]".to_string(), "pweter [team]".to_string()]
+        );
+        assert_eq!(
+            resolve_account(&env, "pweter [team]").expect("resolve team lane"),
+            "pweter--team-2"
+        );
+
+        let records = account_records(&env).expect("account records");
+        let visible_accounts = records
+            .iter()
+            .map(|row| row.account.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            visible_accounts,
+            vec!["pweter".to_string(), "pweter--team-2".to_string()]
+        );
     }
 
     #[test]
