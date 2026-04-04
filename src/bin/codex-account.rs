@@ -602,6 +602,7 @@ struct PickerRow {
     five_remaining: i64,
     seven_remaining: i64,
     state_rank: i32,
+    evidence_rank: i32,
 }
 
 #[derive(Clone, Debug)]
@@ -1872,15 +1873,18 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
 
         let rendered_label = rendered_display_name(account, meta, &accounts);
         let summary = cached_quota_summary(env, account)?;
-        let (state, five_remaining, seven_remaining) = if let Some(summary) = summary {
-            (
-                summary.state,
-                summary.five_remaining.max(-1),
-                summary.seven_remaining.max(-1),
-            )
-        } else {
-            ("SAVED".to_string(), -1, -1)
-        };
+        let (state, five_remaining, seven_remaining, evidence_level, _verified_at) =
+            if let Some(summary) = summary {
+                (
+                    summary.state,
+                    summary.five_remaining.max(-1),
+                    summary.seven_remaining.max(-1),
+                    summary.evidence_level,
+                    summary.verified_at,
+                )
+            } else {
+                ("SAVED".to_string(), -1, -1, "saved_only".to_string(), None)
+            };
         let five = if five_remaining >= 0 {
             format!("{five_remaining}%")
         } else {
@@ -1902,6 +1906,9 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
         }
         if meta.favorite {
             tags.push("fav".to_string());
+        }
+        if let Some(tag) = evidence_tag(&evidence_level) {
+            tags.push(tag.to_string());
         }
 
         let acct = if multi_lane_identities.contains(&metadata_identity_key(meta)) {
@@ -1927,6 +1934,7 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
             five_remaining,
             seven_remaining,
             state_rank: picker_state_rank(&state),
+            evidence_rank: evidence_rank(&evidence_level),
         });
     }
 
@@ -1960,6 +1968,7 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
     rows.sort_by(|left, right| {
         (
             left.state_rank,
+            left.evidence_rank,
             -left.five_remaining,
             -left.seven_remaining,
             !left.favorite,
@@ -1968,6 +1977,7 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
         )
             .cmp(&(
                 right.state_rank,
+                right.evidence_rank,
                 -right.five_remaining,
                 -right.seven_remaining,
                 !right.favorite,
@@ -4852,6 +4862,45 @@ struct CachedQuotaSummary {
     state: String,
     five_remaining: i64,
     seven_remaining: i64,
+    evidence_level: String,
+    verified_at: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CachedQuotaMatchKind {
+    RecordKey,
+    IdentityLane,
+    SourceAccount,
+    EmailLane,
+    EmailOnly,
+}
+
+fn evidence_rank(level: &str) -> i32 {
+    match level {
+        "live_verified" => 0,
+        "fallback_verified" => 1,
+        "weak_cached" => 2,
+        "saved_only" => 3,
+        "probe_error" => 4,
+        _ => 5,
+    }
+}
+
+fn evidence_tag(level: &str) -> Option<&'static str> {
+    match level {
+        "fallback_verified" => Some("fb"),
+        "weak_cached" => Some("weak"),
+        _ => None,
+    }
+}
+
+fn match_kind_is_verified(kind: CachedQuotaMatchKind) -> bool {
+    matches!(
+        kind,
+        CachedQuotaMatchKind::RecordKey
+            | CachedQuotaMatchKind::IdentityLane
+            | CachedQuotaMatchKind::EmailLane
+    )
 }
 
 fn parse_remaining_percent(window: Option<&Value>) -> i64 {
@@ -4869,7 +4918,7 @@ fn find_cached_quota_row<'a>(
     rows: &'a [Value],
     resolved: &str,
     meta: &Metadata,
-) -> Option<&'a Value> {
+) -> Option<(&'a Value, CachedQuotaMatchKind)> {
     let email = meta.email.to_ascii_lowercase();
     let record_key = metadata_record_key(meta);
     let identity_key = metadata_identity_key(meta);
@@ -4882,7 +4931,7 @@ fn find_cached_quota_row<'a>(
                 .is_some_and(|value| value == record_key)
         })
     {
-        return Some(row);
+        return Some((row, CachedQuotaMatchKind::RecordKey));
     }
 
     if !identity_key.is_empty()
@@ -4896,7 +4945,7 @@ fn find_cached_quota_row<'a>(
                     .is_some_and(|value| normalize_lane_key(value) == lane_key)
         })
     {
-        return Some(row);
+        return Some((row, CachedQuotaMatchKind::IdentityLane));
     }
 
     if let Some(row) = rows.iter().find(|row| {
@@ -4904,7 +4953,7 @@ fn find_cached_quota_row<'a>(
             .and_then(Value::as_str)
             .is_some_and(|value| value == resolved)
     }) {
-        return Some(row);
+        return Some((row, CachedQuotaMatchKind::SourceAccount));
     }
 
     if !email.is_empty()
@@ -4920,7 +4969,7 @@ fn find_cached_quota_row<'a>(
                     .is_some_and(|value| normalize_lane_key(value) == lane_key)
         })
     {
-        return Some(row);
+        return Some((row, CachedQuotaMatchKind::EmailLane));
     }
 
     let pinned_lane_root = meta.lane_source.starts_with("cliproxy_");
@@ -4928,12 +4977,14 @@ fn find_cached_quota_row<'a>(
         return None;
     }
 
-    rows.iter().find(|row| {
-        row.get("email")
-            .and_then(Value::as_str)
-            .map(|value| value.eq_ignore_ascii_case(&email))
-            .unwrap_or(false)
-    })
+    rows.iter()
+        .find(|row| {
+            row.get("email")
+                .and_then(Value::as_str)
+                .map(|value| value.eq_ignore_ascii_case(&email))
+                .unwrap_or(false)
+        })
+        .map(|row| (row, CachedQuotaMatchKind::EmailOnly))
 }
 
 fn cached_quota_summary_from_row(
@@ -4941,6 +4992,7 @@ fn cached_quota_summary_from_row(
     resolved: &str,
     meta: &Metadata,
     row: &Value,
+    match_kind: CachedQuotaMatchKind,
 ) -> CachedQuotaSummary {
     let quota = row.get("quota").cloned().unwrap_or(Value::Null);
     let alerts = row
@@ -5048,6 +5100,23 @@ fn cached_quota_summary_from_row(
             .get("limit_reached")
             .is_some_and(|value| !value.is_null());
 
+    let evidence_level = if quota.get("error").is_some_and(|value| !value.is_null()) {
+        "probe_error"
+    } else if !has_live_quota {
+        "saved_only"
+    } else if quota
+        .get("source")
+        .and_then(Value::as_str)
+        .is_some_and(|value| value == "legacy_wham")
+        && match_kind_is_verified(match_kind)
+    {
+        "fallback_verified"
+    } else if match_kind_is_verified(match_kind) {
+        "live_verified"
+    } else {
+        "weak_cached"
+    };
+
     let state = if plan_type == "free" {
         "FREE"
     } else if quota.get("error").is_some_and(|value| !value.is_null()) {
@@ -5080,6 +5149,11 @@ fn cached_quota_summary_from_row(
         state: state.to_string(),
         five_remaining: parse_remaining_percent(primary),
         seven_remaining: parse_remaining_percent(secondary),
+        evidence_level: evidence_level.to_string(),
+        verified_at: quota
+            .get("fetched_at")
+            .and_then(Value::as_str)
+            .map(|value| value.to_string()),
     }
 }
 
@@ -5101,14 +5175,15 @@ fn cached_quota_summary(env: &Env, account: &str) -> Result<Option<CachedQuotaSu
     let Some(rows) = value.get("accounts").and_then(Value::as_array) else {
         return Ok(None);
     };
-    let Some(row) = find_cached_quota_row(rows, &resolved, &meta) else {
+    let Some((row, match_kind)) = find_cached_quota_row(rows, &resolved, &meta) else {
         return Ok(None);
     };
     Ok(Some(cached_quota_summary_from_row(
-        env, &resolved, &meta, row,
+        env, &resolved, &meta, row, match_kind,
     )))
 }
 
+#[cfg(test)]
 fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>> {
     Ok(cached_quota_summary(env, account)?.map(|summary| summary.state))
 }
@@ -5954,8 +6029,14 @@ fn maybe_start_quota_prewarm(env: &Env) -> Result<bool> {
 }
 
 fn should_use_active_account_for_smart_resume(env: &Env, account: &str) -> Result<bool> {
-    let state = account_cached_quota_state(env, account)?;
-    Ok(matches!(state.as_deref(), Some("OK") | Some("WARN")))
+    let summary = cached_quota_summary(env, account)?;
+    Ok(summary.as_ref().is_some_and(|summary| {
+        matches!(summary.state.as_str(), "OK" | "WARN")
+            && matches!(
+                summary.evidence_level.as_str(),
+                "live_verified" | "fallback_verified"
+            )
+    }))
 }
 
 fn smart_resume_candidate(env: &Env, account: &str) -> Result<Option<SmartResumeCandidate>> {
@@ -5963,6 +6044,12 @@ fn smart_resume_candidate(env: &Env, account: &str) -> Result<Option<SmartResume
     let Some(summary) = cached_quota_summary(env, account)? else {
         return Ok(None);
     };
+    if !matches!(
+        summary.evidence_level.as_str(),
+        "live_verified" | "fallback_verified"
+    ) {
+        return Ok(None);
+    }
     let state_rank = match summary.state.as_str() {
         "OK" => 0,
         "WARN" => 1,
@@ -7670,8 +7757,9 @@ mod tests {
             ..Metadata::default()
         };
 
-        let row = find_cached_quota_row(&rows, "demo", &meta).expect("matched row");
+        let (row, match_kind) = find_cached_quota_row(&rows, "demo", &meta).expect("matched row");
         assert_eq!(row.get("lane_key").and_then(Value::as_str), Some("free"));
+        assert_eq!(match_kind, CachedQuotaMatchKind::SourceAccount);
     }
 
     #[test]
@@ -7689,8 +7777,10 @@ mod tests {
             ..Metadata::default()
         };
 
-        let row = find_cached_quota_row(&rows, "demo--team", &meta).expect("matched row");
+        let (row, match_kind) =
+            find_cached_quota_row(&rows, "demo--team", &meta).expect("matched row");
         assert_eq!(row.get("lane_key").and_then(Value::as_str), Some("team"));
+        assert_eq!(match_kind, CachedQuotaMatchKind::EmailLane);
     }
 
     #[test]
@@ -7759,6 +7849,60 @@ mod tests {
     }
 
     #[test]
+    fn cached_quota_summary_marks_email_only_live_rows_as_weak_cached() {
+        let _guard = env_lock();
+        let env = test_env("cached-quota-weak-match");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus"
+            }),
+        );
+
+        let cache_path = env.root.join("snapshot.json");
+        fs::write(
+            &cache_path,
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "email": "demo@example.com",
+                        "quota": {
+                            "source": "app_server",
+                            "fetched_at": "2026-04-04T10:00:00Z",
+                            "plan_type": "plus",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 88},
+                            "secondary_window": {"remaining_percent": 55}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize cache"),
+        )
+        .expect("write cache");
+
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+        }
+        let summary = cached_quota_summary(&env, "demo")
+            .expect("summary result")
+            .expect("summary exists");
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+        }
+
+        assert_eq!(summary.state, "OK");
+        assert_eq!(summary.evidence_level, "weak_cached");
+        assert_eq!(summary.verified_at.as_deref(), Some("2026-04-04T10:00:00Z"));
+    }
+
+    #[test]
     fn best_account_for_smart_resume_ignores_stale_cache() {
         let _guard = env_lock();
         let env = test_env("smart-resume-stale-cache");
@@ -7806,6 +7950,63 @@ mod tests {
         assert_eq!(
             best_account_for_smart_resume(&env).expect("best account"),
             Some("demo".to_string())
+        );
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+            std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
+        }
+    }
+
+    #[test]
+    fn weak_cached_rows_do_not_drive_smart_resume() {
+        let _guard = env_lock();
+        let env = test_env("smart-resume-weak-cache");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus"
+            }),
+        );
+
+        let cache_path = env.root.join("snapshot.json");
+        fs::write(
+            &cache_path,
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "email": "demo@example.com",
+                        "quota": {
+                            "source": "app_server",
+                            "fetched_at": "2026-04-04T10:00:00Z",
+                            "plan_type": "plus",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 99},
+                            "secondary_window": {"remaining_percent": 99}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize cache"),
+        )
+        .expect("write cache");
+
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+            std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "9999");
+        }
+        assert!(
+            !should_use_active_account_for_smart_resume(&env, "demo")
+                .expect("weak cached row should not auto-drive active account")
+        );
+        assert_eq!(
+            best_account_for_smart_resume(&env).expect("best account"),
+            None
         );
         unsafe {
             std::env::remove_var("CODEX_USAGE_CACHE_FILE");
