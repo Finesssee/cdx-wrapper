@@ -5785,12 +5785,6 @@ fn quota_cache_is_fresh(path: &Path) -> bool {
     age.as_secs() <= max_age
 }
 
-fn smart_resume_cache_is_fresh() -> bool {
-    quota_cache_file()
-        .as_deref()
-        .is_some_and(quota_cache_is_fresh)
-}
-
 fn quota_prewarm_state_path(env: &Env) -> PathBuf {
     env.global_cache_dir.join("quota-prewarm.json")
 }
@@ -5859,15 +5853,8 @@ fn maybe_start_quota_prewarm(env: &Env) -> Result<bool> {
 }
 
 fn should_use_active_account_for_smart_resume(env: &Env, account: &str) -> Result<bool> {
-    let cache_is_fresh = smart_resume_cache_is_fresh();
     let state = account_cached_quota_state(env, account)?;
-    if !cache_is_fresh {
-        return Ok(true);
-    }
-    Ok(!matches!(
-        state.as_deref(),
-        Some("STOP") | Some("ERR") | Some("FREE")
-    ))
+    Ok(matches!(state.as_deref(), Some("OK") | Some("WARN")))
 }
 
 fn smart_resume_candidate(env: &Env, account: &str) -> Result<Option<SmartResumeCandidate>> {
@@ -5917,9 +5904,6 @@ where
 }
 
 fn best_sibling_lane_for_smart_resume(env: &Env, account: &str) -> Result<Option<String>> {
-    if !smart_resume_cache_is_fresh() {
-        return Ok(None);
-    }
     let resolved = resolve_account(env, account)?;
     let meta = read_metadata(&env.metadata_file(&resolved));
     let identity_key = metadata_identity_key(&meta);
@@ -5941,9 +5925,6 @@ fn best_sibling_lane_for_smart_resume(env: &Env, account: &str) -> Result<Option
 }
 
 fn best_account_for_smart_resume(env: &Env) -> Result<Option<String>> {
-    if !smart_resume_cache_is_fresh() {
-        return Ok(None);
-    }
     pick_best_smart_resume_candidate(env, list_accounts(env)?)
 }
 
@@ -7239,7 +7220,7 @@ mod tests {
     }
 
     #[test]
-    fn smart_resume_active_account_blocks_only_on_fresh_hard_stop_states() {
+    fn smart_resume_active_account_requires_known_usable_state() {
         let _guard = env_lock();
         let env = test_env("smart-resume-active-gate");
         write_test_account(
@@ -7257,8 +7238,8 @@ mod tests {
             std::env::remove_var("CODEX_USAGE_CACHE_FILE");
         }
         assert!(
-            should_use_active_account_for_smart_resume(&env, "demo")
-                .expect("no cache should allow")
+            !should_use_active_account_for_smart_resume(&env, "demo")
+                .expect("no cache should fall back")
         );
 
         let cache_path = env.root.join("snapshot.json");
@@ -7293,8 +7274,8 @@ mod tests {
             std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "0");
         }
         assert!(
-            should_use_active_account_for_smart_resume(&env, "demo")
-                .expect("stale STOP should degrade to allow")
+            !should_use_active_account_for_smart_resume(&env, "demo")
+                .expect("stale STOP should still block")
         );
         unsafe {
             std::env::remove_var("CODEX_USAGE_CACHE_FILE");
@@ -7558,7 +7539,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(1));
         assert_eq!(
             best_account_for_smart_resume(&env).expect("best account"),
-            None
+            Some("demo".to_string())
         );
         unsafe {
             std::env::remove_var("CODEX_USAGE_CACHE_FILE");
