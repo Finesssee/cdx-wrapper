@@ -4,6 +4,7 @@ use std::path::PathBuf;
 pub mod app_server;
 pub mod runtime_health;
 pub mod session;
+pub mod v2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShellKind {

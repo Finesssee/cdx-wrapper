@@ -1907,22 +1907,28 @@ fn resolve_resume_target(env: &Env, target: &str) -> Result<String> {
     }
     let full_id =
         Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").unwrap();
-    if full_id.is_match(target) {
-        return Ok(target.to_string());
-    }
     if !env.global_session_index_file.exists() {
         sync_session_names(env, "missing")?;
     }
-    if !env.global_session_index_file.exists() {
-        return Ok(String::new());
-    }
     let mut rows = Vec::<SessionIndexRow>::new();
-    for row in read_json_lines(&env.global_session_index_file)? {
-        if let Ok(parsed) = serde_json::from_value::<SessionIndexRow>(row)
-            && !parsed.id.is_empty()
-        {
-            rows.push(parsed);
+    if env.global_session_index_file.exists() {
+        for row in read_json_lines(&env.global_session_index_file)? {
+            if let Ok(parsed) = serde_json::from_value::<SessionIndexRow>(row)
+                && !parsed.id.is_empty()
+            {
+                rows.push(parsed);
+            }
         }
+    }
+    if full_id.is_match(target) {
+        return Ok(rows
+            .iter()
+            .find(|row| row.id.eq_ignore_ascii_case(target))
+            .map(|row| row.id.clone())
+            .unwrap_or_default());
+    }
+    if rows.is_empty() {
+        return Ok(String::new());
     }
     rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     let needle = target.to_ascii_lowercase();
@@ -2198,6 +2204,38 @@ fn collect_job_files(queue_dir: &Path) -> Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_env(name: &str) -> Env {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock drift")
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("cdx-wrapper-session-{name}-{nonce}"));
+        let global_codex_dir = base.join(".codex");
+        let post_run_dir = global_codex_dir.join("post-run");
+        fs::create_dir_all(&global_codex_dir).expect("create temp global codex dir");
+        Env {
+            base_home: base.clone(),
+            root: base.join(".codex-accounts"),
+            global_codex_dir: global_codex_dir.clone(),
+            global_config_file: global_codex_dir.join("config.toml"),
+            global_history_file: global_codex_dir.join("history.jsonl"),
+            global_session_index_file: global_codex_dir.join("session_index.jsonl"),
+            global_state_sqlite_file: global_codex_dir.join("state_5.sqlite"),
+            global_sessions_dir: global_codex_dir.join("sessions"),
+            global_log_dir: global_codex_dir.join("log"),
+            global_cache_dir: global_codex_dir.join("cache"),
+            session_pins_file: global_codex_dir.join(".session-account-pins.json"),
+            post_run_dir: post_run_dir.clone(),
+            post_run_queue_dir: post_run_dir.join("queue"),
+            post_run_lock_dir: post_run_dir.join("lock"),
+            mcp_janitor_interval_seconds: 900,
+            mcp_janitor_state_file: global_codex_dir.join("mcp-janitor-state.json"),
+            mcp_janitor_event_log_file: global_codex_dir.join("mcp-janitor-events.jsonl"),
+            mcp_janitor_log_file: global_codex_dir.join("log").join("mcp-janitor.log"),
+        }
+    }
 
     #[test]
     fn parses_etime_formats() {
@@ -2220,5 +2258,35 @@ mod tests {
             format_label("hi", "/tmp/repo", "abcdef123456"),
             "greeting-only · session abcdef12"
         );
+    }
+
+    #[test]
+    fn resolve_resume_target_rejects_unknown_full_session_id() {
+        let env = test_env("rejects-unknown-full-id");
+        fs::write(
+            &env.global_session_index_file,
+            "{\"id\":\"019d58fc-6fef-7471-9457-3b9e840a5e08\",\"thread_name\":\"real thread\",\"updated_at\":\"2026-04-04T21:53:52Z\"}\n",
+        )
+        .expect("write session index");
+
+        let resolved = resolve_resume_target(&env, "019d5925-5ee0-72d1-8562-892a8bf7682d")
+            .expect("resolve target");
+        assert_eq!(resolved, "");
+    }
+
+    #[test]
+    fn resolve_resume_target_accepts_known_full_session_id() {
+        let env = test_env("accepts-known-full-id");
+        let known = "019d58fc-6fef-7471-9457-3b9e840a5e08";
+        fs::write(
+            &env.global_session_index_file,
+            format!(
+                "{{\"id\":\"{known}\",\"thread_name\":\"real thread\",\"updated_at\":\"2026-04-04T21:53:52Z\"}}\n"
+            ),
+        )
+        .expect("write session index");
+
+        let resolved = resolve_resume_target(&env, known).expect("resolve target");
+        assert_eq!(resolved, known);
     }
 }

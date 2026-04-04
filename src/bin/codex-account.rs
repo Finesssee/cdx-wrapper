@@ -24,6 +24,7 @@ use cdx_wrapper::{
 };
 use chrono::{DateTime, Local, Utc};
 use clap::{CommandFactory, Parser, Subcommand};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tungstenite::accept_hdr;
@@ -40,6 +41,7 @@ const SCRUBBED_PROVIDER_ENV_VARS: &[&str] = &[
     "OPENAI_ORG_ID",
     "OPENAI_PROJECT",
 ];
+const PRESERVE_PROVIDER_ENV_FLAG: &str = "CDX_PRESERVE_PROVIDER_ENV";
 
 #[derive(Parser, Debug)]
 #[command(name = "codex-account")]
@@ -416,7 +418,7 @@ const SIMPLE_FRONTDOOR_SHIMS: &[SimpleFrontdoorShim] = &[
     },
 ];
 
-const SPECIAL_FRONTDOOR_SHIMS: &[&str] = &["cdx", "cdxr", "cdxresume", "cdxp"];
+const SPECIAL_FRONTDOOR_SHIMS: &[&str] = &["cdxresume", "cdxp"];
 
 #[derive(Clone, Debug)]
 enum AppServerWsAuth {
@@ -592,6 +594,61 @@ struct AccountRecord {
     route_blocked_reason: String,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CliproxyUsageSnapshot {
+    #[serde(default)]
+    _snapshot_at: String,
+    #[serde(default)]
+    accounts: Vec<CliproxyUsageAccount>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CliproxyUsageAccount {
+    #[serde(default)]
+    identity: String,
+    #[serde(default)]
+    _account_id: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    source_account: String,
+    #[serde(default)]
+    _expired: String,
+    quota: CliproxyUsageQuota,
+    #[serde(default, rename = "planType")]
+    plan_type: String,
+    #[serde(default, rename = "planTier")]
+    plan_tier: String,
+    #[serde(default)]
+    alerts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CliproxyUsageQuota {
+    #[serde(default)]
+    allowed: Option<bool>,
+    #[serde(default)]
+    limit_reached: Option<bool>,
+    #[serde(default)]
+    plan_type: Option<String>,
+    #[serde(default)]
+    plan_tier: Option<String>,
+    #[serde(default)]
+    primary_window: Option<CliproxyUsageWindow>,
+    #[serde(default)]
+    secondary_window: Option<CliproxyUsageWindow>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CliproxyUsageWindow {
+    #[serde(default)]
+    remaining_percent: Option<i64>,
+    #[serde(default)]
+    _reset_at: String,
+}
+
 #[derive(Clone, Debug)]
 struct ResolvedAccountMeta {
     account: String,
@@ -613,6 +670,11 @@ struct PickerRow {
     seven_remaining: i64,
     state_rank: i32,
     evidence_rank: i32,
+    lane_key: String,
+    identity_key: String,
+    multi_lane_identity: bool,
+    proxy_only: bool,
+    smart_resume_eligible: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1644,7 +1706,7 @@ fn rendered_display_name(
     }
 }
 
-fn resolve_account(env: &Env, query: &str) -> Result<String> {
+fn resolve_saved_account(env: &Env, query: &str) -> Result<String> {
     let physical_accounts = physical_account_metas(env)?;
     if let Some(exact) = physical_accounts.iter().find(|row| row.account == query) {
         return Ok(exact.account.clone());
@@ -1688,6 +1750,56 @@ fn resolve_account(env: &Env, query: &str) -> Result<String> {
     }
 }
 
+fn resolve_account_via_cliproxy(env: &Env, query: &str) -> Result<Option<String>> {
+    let Some(proxy_account) = find_cliproxy_usage_account(env, query) else {
+        return Ok(None);
+    };
+
+    let mut filters = Vec::new();
+    if !proxy_account.source_account.trim().is_empty() {
+        filters.push(proxy_account.source_account.clone());
+    }
+    if !proxy_account.email.trim().is_empty() {
+        filters.push(proxy_account.email.clone());
+    }
+    if !proxy_account.label.trim().is_empty() {
+        filters.push(proxy_account.label.clone());
+    }
+    let _ = auto_import_cliproxy_new_accounts(env, filters);
+    let _ = materialize_cliproxy_lane_roots(env);
+
+    if env.auth_file(&proxy_account.source_account).exists() {
+        return Ok(Some(proxy_account.source_account));
+    }
+
+    let lane_key = cliproxy_lane_key(&proxy_account);
+    if let Some(candidate) = resolved_account_metas(env)?.into_iter().find(|candidate| {
+        let meta = &candidate.metadata;
+        let same_email = !proxy_account.email.trim().is_empty()
+            && meta.email.eq_ignore_ascii_case(&proxy_account.email);
+        let same_lane =
+            lane_key.is_empty() || lane_key == "unknown" || metadata_lane_key(meta) == lane_key;
+        same_email && same_lane
+    }) {
+        return Ok(Some(candidate.account));
+    }
+
+    Ok(None)
+}
+
+fn resolve_account(env: &Env, query: &str) -> Result<String> {
+    match resolve_saved_account(env, query) {
+        Ok(resolved) => Ok(resolved),
+        Err(saved_err) => {
+            if let Some(resolved) = resolve_account_via_cliproxy(env, query)? {
+                Ok(resolved)
+            } else {
+                Err(saved_err)
+            }
+        }
+    }
+}
+
 fn display_name(env: &Env, account: &str) -> Result<String> {
     let accounts = resolved_account_metas(env)?;
     let meta = accounts
@@ -1722,6 +1834,151 @@ fn session_summary(env: &Env) -> Result<(usize, String)> {
     Ok((count, last))
 }
 
+fn cliproxy_usage_snapshot_path(env: &Env) -> PathBuf {
+    if let Ok(value) = env::var("CLIPROXY_CODEX_USAGE_SNAPSHOT") {
+        return PathBuf::from(value);
+    }
+    env.base_home
+        .join("cli-proxy-plus")
+        .join("logs")
+        .join("codex-usage.latest.json")
+}
+
+fn load_cliproxy_usage_snapshot(env: &Env) -> Option<CliproxyUsageSnapshot> {
+    let path = cliproxy_usage_snapshot_path(env);
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<CliproxyUsageSnapshot>(&text).ok()
+}
+
+fn cliproxy_route_blocked_reason(account: &CliproxyUsageAccount) -> String {
+    if account.quota.allowed == Some(false) {
+        return "blocked".to_string();
+    }
+    if account.quota.limit_reached == Some(true) {
+        return "limit_reached".to_string();
+    }
+    if account.alerts.iter().any(|alert| alert == "weekly-exhausted") {
+        return "weekly_exhausted".to_string();
+    }
+    String::new()
+}
+
+fn cliproxy_plan_type(account: &CliproxyUsageAccount) -> String {
+    if !account.plan_type.trim().is_empty() {
+        account.plan_type.trim().to_string()
+    } else {
+        account.quota.plan_type.clone().unwrap_or_default()
+    }
+}
+
+fn cliproxy_lane_key(account: &CliproxyUsageAccount) -> String {
+    let lane = if !account.plan_tier.trim().is_empty() {
+        account.plan_tier.trim().to_string()
+    } else if let Some(plan_tier) = &account.quota.plan_tier {
+        plan_tier.trim().to_string()
+    } else {
+        cliproxy_plan_type(account)
+    };
+    normalize_lane_key(&lane)
+}
+
+fn cliproxy_window_remaining(window: &Option<CliproxyUsageWindow>) -> i64 {
+    window
+        .as_ref()
+        .and_then(|value| value.remaining_percent)
+        .unwrap_or(-1)
+}
+
+fn cliproxy_state(account: &CliproxyUsageAccount) -> String {
+    let plan_type = cliproxy_plan_type(account);
+    if plan_type == "free" {
+        "FREE".to_string()
+    } else if account.quota.allowed == Some(false)
+        || account.quota.limit_reached == Some(true)
+        || account.alerts.iter().any(|alert| {
+            matches!(
+                alert.as_str(),
+                "blocked" | "limit-reached" | "weekly-exhausted"
+            )
+        })
+    {
+        "STOP".to_string()
+    } else if !account.alerts.is_empty() {
+        "WARN".to_string()
+    } else {
+        "OK".to_string()
+    }
+}
+
+fn cliproxy_picker_acct(account: &CliproxyUsageAccount) -> String {
+    let base = if account.label.trim().is_empty() {
+        if account.email.trim().is_empty() {
+            account.source_account.trim().to_string()
+        } else {
+            account.email.trim().to_string()
+        }
+    } else {
+        account.label.trim().to_string()
+    };
+    let lane_key = cliproxy_lane_key(account);
+    if lane_key.is_empty() || lane_key == "unknown" {
+        compact_picker_label(&account.source_account, &base, &account.email)
+    } else {
+        shorten_picker_text(&format!("{base} [{lane_key}]"), 20)
+    }
+}
+
+fn find_cliproxy_usage_account(env: &Env, query: &str) -> Option<CliproxyUsageAccount> {
+    let needle = query.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let lowered = needle.to_ascii_lowercase();
+    load_cliproxy_usage_snapshot(env)?.accounts.into_iter().find(|account| {
+        account.source_account == needle
+            || (!account.email.trim().is_empty()
+                && account.email.to_ascii_lowercase() == lowered)
+            || (!account.label.trim().is_empty()
+                && account.label.to_ascii_lowercase() == lowered)
+    })
+}
+
+fn load_cliproxy_account_records(env: &Env) -> Vec<AccountRecord> {
+    let Some(snapshot) = load_cliproxy_usage_snapshot(env) else {
+        return Vec::new();
+    };
+    snapshot
+        .accounts
+        .into_iter()
+        .filter(|account| !account.source_account.trim().is_empty() && !account.email.trim().is_empty())
+        .map(|account| {
+            let plan_type = cliproxy_plan_type(&account);
+            let label = if account.label.trim().is_empty() {
+                account.email.clone()
+            } else if plan_type.is_empty() {
+                account.label.trim().to_string()
+            } else {
+                format!("{} [{}]", account.label.trim(), plan_type)
+            };
+            AccountRecord {
+                account: account.source_account.clone(),
+                label,
+                email: account.email.clone(),
+                note: "proxy".to_string(),
+                favorite: false,
+                active: false,
+                touched: false,
+                sessions: 0,
+                last_session: String::new(),
+                sessions_are_shared: true,
+                last_known_plan_type: plan_type,
+                free_plan_since: String::new(),
+                route_blocked_reason: cliproxy_route_blocked_reason(&account),
+            }
+        })
+        .collect()
+}
+
 fn visit_jsonl_files<F>(root: &Path, callback: &mut F) -> Result<()>
 where
     F: FnMut(&Path) -> Result<()>,
@@ -1745,11 +2002,11 @@ fn account_records(env: &Env) -> Result<Vec<AccountRecord>> {
     let active = active_account(env).unwrap_or_default();
     let touched = touched_account(env).unwrap_or_default();
     let (sessions, last_session) = session_summary(env)?;
-    let mut rows = Vec::new();
+    let mut local_rows = Vec::new();
     for row in resolved_account_metas(env)? {
         let account = row.account;
         let meta = row.metadata;
-        rows.push(AccountRecord {
+        local_rows.push(AccountRecord {
             account: account.clone(),
             label: display_name(env, &account)?,
             email: meta.email,
@@ -1765,6 +2022,114 @@ fn account_records(env: &Env) -> Result<Vec<AccountRecord>> {
             route_blocked_reason: meta.route_blocked_reason,
         });
     }
+    let mut rows = Vec::new();
+    let proxy_rows = load_cliproxy_account_records(env);
+    if proxy_rows.is_empty() {
+        rows = local_rows;
+    } else {
+        let proxy_matches_local = |proxy: &AccountRecord, local: &AccountRecord| {
+            if proxy.account == local.account {
+                return true;
+            }
+            let same_email = !proxy.email.is_empty()
+                && !local.email.is_empty()
+                && proxy.email.eq_ignore_ascii_case(&local.email);
+            if !same_email {
+                return false;
+            }
+            let proxy_plan = proxy.last_known_plan_type.trim().to_ascii_lowercase();
+            let local_plan = local.last_known_plan_type.trim().to_ascii_lowercase();
+            if !proxy_plan.is_empty() && !local_plan.is_empty() {
+                proxy_plan == local_plan
+            } else {
+                true
+            }
+        };
+
+        for mut proxy in proxy_rows {
+            if let Some(local) = local_rows
+                .iter()
+                .find(|local| proxy_matches_local(&proxy, local))
+            {
+                if proxy.label.trim().is_empty() {
+                    proxy.label = local.label.clone();
+                }
+                if proxy.note == "proxy" && !local.note.trim().is_empty() {
+                    proxy.note = local.note.clone();
+                }
+                proxy.favorite = local.favorite;
+                proxy.active = local.active;
+                proxy.touched = local.touched;
+                if proxy.last_known_plan_type.trim().is_empty() {
+                    proxy.last_known_plan_type = local.last_known_plan_type.clone();
+                }
+                if proxy.free_plan_since.trim().is_empty() {
+                    proxy.free_plan_since = local.free_plan_since.clone();
+                }
+                if proxy.route_blocked_reason.trim().is_empty() {
+                    proxy.route_blocked_reason = local.route_blocked_reason.clone();
+                }
+            }
+            rows.push(proxy);
+        }
+
+        for local in local_rows {
+            if !rows
+                .iter()
+                .any(|proxy| proxy_matches_local(proxy, &local))
+            {
+                rows.push(local);
+            }
+        }
+    }
+    if !load_cliproxy_account_records(env).is_empty() {
+        let mut grouped = std::collections::BTreeMap::<String, Vec<AccountRecord>>::new();
+        for row in rows {
+            let key = if !row.email.trim().is_empty() {
+                format!(
+                    "{}::{}",
+                    row.email.trim().to_ascii_lowercase(),
+                    row.last_known_plan_type.trim().to_ascii_lowercase()
+                )
+            } else {
+                format!("account::{}", row.account.to_ascii_lowercase())
+            };
+            grouped.entry(key).or_default().push(row);
+        }
+        rows = grouped
+            .into_values()
+            .map(|group| {
+                group
+                    .into_iter()
+                    .max_by(|left, right| {
+                        (
+                            left.active,
+                            left.touched,
+                            left.favorite,
+                            left.note.contains("cli-proxy-plus"),
+                            left.note == "proxy",
+                            !left.route_blocked_reason.is_empty(),
+                            !left.last_known_plan_type.is_empty(),
+                            std::cmp::Reverse(left.account.len()),
+                            std::cmp::Reverse(left.account.as_str()),
+                        )
+                            .cmp(&(
+                                right.active,
+                                right.touched,
+                                right.favorite,
+                                right.note.contains("cli-proxy-plus"),
+                                right.note == "proxy",
+                                !right.route_blocked_reason.is_empty(),
+                                !right.last_known_plan_type.is_empty(),
+                                std::cmp::Reverse(right.account.len()),
+                                std::cmp::Reverse(right.account.as_str()),
+                            ))
+                    })
+                    .expect("account group should not be empty")
+            })
+            .collect();
+    }
+
     rows.sort_by(|left, right| {
         (
             !left.favorite,
@@ -1914,7 +2279,13 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
         .is_some_and(quota_cache_is_fresh);
 
     let accounts = resolved_account_metas(env)?;
-    if accounts.is_empty() {
+    let proxy_snapshot = load_cliproxy_usage_snapshot(env);
+    if accounts.is_empty()
+        && proxy_snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.accounts.is_empty())
+            .unwrap_or(true)
+    {
         bail!("no saved accounts yet");
     }
 
@@ -2008,20 +2379,88 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
             seven_remaining,
             state_rank: picker_state_rank(&state),
             evidence_rank: evidence_rank(&evidence_level),
+            lane_key: metadata_lane_key(meta),
+            identity_key: metadata_identity_key(meta),
+            multi_lane_identity: multi_lane_identities.contains(&metadata_identity_key(meta)),
+            proxy_only: false,
+            smart_resume_eligible: matches!(
+                evidence_level.as_str(),
+                "live_verified" | "fallback_verified"
+            ) && matches!(state.as_str(), "OK" | "WARN"),
         });
+    }
+
+    let mut local_keys = std::collections::BTreeSet::<(String, String, String)>::new();
+    for row in &accounts {
+        local_keys.insert((
+            row.account.clone(),
+            row.metadata.email.trim().to_ascii_lowercase(),
+            metadata_lane_key(&row.metadata),
+        ));
+    }
+    if let Some(snapshot) = proxy_snapshot {
+        for account in snapshot.accounts {
+            let lane_key = cliproxy_lane_key(&account);
+            let email_key = account.email.trim().to_ascii_lowercase();
+            let dedupe_key = (
+                account.source_account.clone(),
+                email_key,
+                lane_key.clone(),
+            );
+            let seen_locally = local_keys.contains(&dedupe_key)
+                || local_keys.iter().any(|(existing_account, existing_email, existing_lane)| {
+                    existing_account == &account.source_account
+                        || (!account.email.trim().is_empty()
+                            && existing_email == &account.email.trim().to_ascii_lowercase()
+                            && existing_lane == &lane_key)
+                });
+            if seen_locally {
+                continue;
+            }
+            if !account.email.trim().is_empty() {
+                *email_counts
+                    .entry(account.email.trim().to_ascii_lowercase())
+                    .or_default() += 1;
+            }
+
+            let state = cliproxy_state(&account);
+            let five_remaining = cliproxy_window_remaining(&account.quota.primary_window);
+            let seven_remaining = cliproxy_window_remaining(&account.quota.secondary_window);
+            rows.push(PickerRow {
+                account: account.source_account.clone(),
+                acct: cliproxy_picker_acct(&account),
+                email: account.email.clone(),
+                tag: "proxy".to_string(),
+                state: state.clone(),
+                five: if five_remaining >= 0 {
+                    format!("{five_remaining}%")
+                } else {
+                    "-".to_string()
+                },
+                seven: if seven_remaining >= 0 {
+                    format!("{seven_remaining}%")
+                } else {
+                    "-".to_string()
+                },
+                detail: "proxy-only".to_string(),
+                favorite: false,
+                five_remaining,
+                seven_remaining,
+                state_rank: picker_state_rank(&state),
+                evidence_rank: evidence_rank("live_verified"),
+                lane_key,
+                identity_key: account.identity.trim().to_string(),
+                multi_lane_identity: false,
+                proxy_only: true,
+                smart_resume_eligible: matches!(state.as_str(), "OK" | "WARN"),
+            });
+        }
     }
 
     let mut duplicate_seen = std::collections::BTreeMap::<String, usize>::new();
     for row in &mut rows {
         let email_key = row.email.trim().to_ascii_lowercase();
-        let row_meta = accounts
-            .iter()
-            .find(|candidate| candidate.account == row.account)
-            .map(|candidate| &candidate.metadata)
-            .expect("picker row metadata present");
-        let is_multi_lane_identity =
-            multi_lane_identities.contains(&metadata_identity_key(row_meta));
-        if !is_multi_lane_identity
+        if !row.multi_lane_identity
             && !email_key.is_empty()
             && email_counts.get(&email_key).copied().unwrap_or_default() > 1
         {
@@ -2156,8 +2595,41 @@ fn pick_account_interactive(env: &Env) -> Result<String> {
         {
             continue;
         }
-        return Ok(selected.account.clone());
+        return resolve_picker_row_account(env, selected);
     }
+}
+
+fn resolve_picker_row_account(env: &Env, row: &PickerRow) -> Result<String> {
+    if !row.proxy_only {
+        return Ok(row.account.clone());
+    }
+
+    let filters = [row.account.clone(), row.email.clone()]
+        .into_iter()
+        .filter(|value| !value.trim().is_empty())
+        .collect::<Vec<_>>();
+    let _ = auto_import_cliproxy_new_accounts(env, filters);
+    let _ = materialize_cliproxy_lane_roots(env);
+
+    if env.auth_file(&row.account).exists() {
+        return Ok(row.account.clone());
+    }
+
+    if let Some(candidate) = resolved_account_metas(env)?.into_iter().find(|candidate| {
+        let meta = &candidate.metadata;
+        let same_lane = row.lane_key.is_empty()
+            || row.lane_key == "unknown"
+            || metadata_lane_key(meta) == row.lane_key;
+        let same_email = !row.email.trim().is_empty() && meta.email.eq_ignore_ascii_case(&row.email);
+        same_lane && same_email
+    }) {
+        return Ok(candidate.account);
+    }
+
+    bail!(
+        "selected proxy account '{}' is visible in cli-proxy-plus, but cdx-wrapper could not materialize a local auth root for it yet",
+        row.account
+    );
 }
 
 fn join_args(args: &[OsString]) -> String {
@@ -2626,10 +3098,20 @@ fn autodetect_quota_cache_file() -> Option<PathBuf> {
 }
 
 fn scrub_provider_env(command: &mut Command) {
+    if env_flag_enabled(PRESERVE_PROVIDER_ENV_FLAG) {
+        return;
+    }
     // Wrapped Codex launches should follow saved ChatGPT auth, not ambient host overrides.
     for key in SCRUBBED_PROVIDER_ENV_VARS {
         command.env_remove(key);
     }
+}
+
+fn env_flag_enabled(key: &str) -> bool {
+    env::var_os(key).is_some_and(|value| {
+        let normalized = value.to_string_lossy().trim().to_ascii_lowercase();
+        !normalized.is_empty() && normalized != "0" && normalized != "false" && normalized != "no"
+    })
 }
 
 fn codex_env_command(env: &Env, account: &str) -> Result<Command> {
@@ -2791,6 +3273,7 @@ fn emit_runtime_cleanup_notice(
 
 fn run_doctor_text(env: &Env) -> Result<()> {
     let payload = doctor_json(env)?;
+    let visible_accounts = visible_account_names(env)?;
     let checks = payload
         .get("checks")
         .and_then(Value::as_array)
@@ -2819,7 +3302,7 @@ fn run_doctor_text(env: &Env) -> Result<()> {
     if let Some(active) = payload.get("active_account").and_then(Value::as_str) {
         if active.is_empty() {
             println!("WARN  active-account: none recorded yet");
-        } else if list_accounts(env)?.iter().any(|account| account == active) {
+        } else if visible_accounts.iter().any(|account| account == active) {
             println!("OK    active-account: {active}");
         } else {
             println!("WARN  active-account: {active} (not a saved account anymore)");
@@ -2828,7 +3311,7 @@ fn run_doctor_text(env: &Env) -> Result<()> {
     if let Some(touched) = payload.get("touched_account").and_then(Value::as_str)
         && !touched.is_empty()
     {
-        if list_accounts(env)?.iter().any(|account| account == touched) {
+        if visible_accounts.iter().any(|account| account == touched) {
             println!("OK    touched-account: {touched}");
         } else {
             println!("WARN  touched-account: {touched} (not a saved account anymore)");
@@ -3126,7 +3609,7 @@ fn run_audit(env: &Env) -> Result<()> {
     println!(
         "label\temail\tnote\thas_auth\tlogged_in\tcodex_starts\tauth_health\tlineage_risk\towner_machine\tfresh_here\thot\tmcp_stale\tmcp_candidate\tmcp_rss_mb\tsessions\tlast_session\truntime_health"
     );
-    for account in list_accounts(env)? {
+    for account in visible_account_names(env)? {
         let meta = read_metadata(&env.metadata_file(&account));
         let auth = auth_map.get(&account).cloned().unwrap_or_default();
         let has_auth = if env.auth_file(&account).exists() {
@@ -3401,7 +3884,41 @@ fn set_note(env: &Env, account: &str, note: String) -> Result<()> {
 }
 
 fn run_status(env: &Env, account: &str) -> Result<ExitCode> {
-    let resolved = resolve_account(env, account)?;
+    let resolved = match resolve_account(env, account) {
+        Ok(resolved) => resolved,
+        Err(resolve_err) => {
+            if let Some(proxy_account) = find_cliproxy_usage_account(env, account) {
+                let state = cliproxy_state(&proxy_account);
+                let five = cliproxy_window_remaining(&proxy_account.quota.primary_window);
+                let seven = cliproxy_window_remaining(&proxy_account.quota.secondary_window);
+                let plan = cliproxy_plan_type(&proxy_account);
+                let alerts = if proxy_account.alerts.is_empty() {
+                    "-".to_string()
+                } else {
+                    proxy_account.alerts.join(",")
+                };
+                println!(
+                    "proxy-status: {} | state {} | 5h {} | 7d {} | plan {} | alerts {}",
+                    proxy_account.source_account,
+                    state,
+                    if five >= 0 {
+                        format!("{five}%")
+                    } else {
+                        "-".to_string()
+                    },
+                    if seven >= 0 {
+                        format!("{seven}%")
+                    } else {
+                        "-".to_string()
+                    },
+                    if plan.is_empty() { "-".to_string() } else { plan },
+                    alerts
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
+            return Err(resolve_err);
+        }
+    };
     let status = codex_env_command(env, &resolved)?
         .arg("login")
         .arg("status")
@@ -4223,7 +4740,7 @@ fn run_app_server_discover_command(env: &Env, json_output: bool) -> Result<ExitC
 
 fn app_server_probe_targets(env: &Env, all: bool, accounts: &[String]) -> Result<Vec<String>> {
     if all {
-        return list_accounts(env);
+        return visible_account_names(env);
     }
     if !accounts.is_empty() {
         return accounts
@@ -4234,7 +4751,7 @@ fn app_server_probe_targets(env: &Env, all: bool, accounts: &[String]) -> Result
     if let Some(active) = active_account(env) {
         return Ok(vec![active]);
     }
-    list_accounts(env)
+    visible_account_names(env)
 }
 
 fn load_or_refresh_app_server_probe(
@@ -4921,6 +5438,12 @@ fn resolve_resume_target_id(env: &Env, target: &str) -> Result<String> {
     }
 }
 
+fn is_full_session_id(target: &str) -> bool {
+    Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+        .expect("valid full session id regex")
+        .is_match(target)
+}
+
 fn resolve_pinned_resume(env: &Env, target: &str) -> Result<Option<(String, String)>> {
     let output = Command::new(codex_session_binary(env)?)
         .arg("resolve-pinned")
@@ -5283,15 +5806,25 @@ fn cliproxy_auth_dir() -> Option<PathBuf> {
 }
 
 fn cli_proxy_api_auth_dir() -> Option<PathBuf> {
-    let candidates = [
+    let explicit_candidates = [
         env::var("CLIPROXY_API_HOME").ok().map(PathBuf::from),
         env::var("CLI_PROXY_API_HOME").ok().map(PathBuf::from),
-        Some(default_base_home().join(".cli-proxy-api")),
     ];
-    for candidate in candidates.into_iter().flatten() {
+    for candidate in explicit_candidates.into_iter().flatten() {
         if candidate.exists() {
             return Some(candidate.canonicalize().unwrap_or(candidate));
         }
+    }
+    if env::var_os("CLIPROXY_HOME").is_some()
+        || env::var_os("CLIPROXY_AUTH_HOME").is_some()
+        || env::var_os("CLIPROXY_REPO_HOME").is_some()
+        || env::var_os("CLIPROXY_STATE_HOME").is_some()
+    {
+        return None;
+    }
+    let candidate = default_base_home().join(".cli-proxy-api");
+    if candidate.exists() {
+        return Some(candidate.canonicalize().unwrap_or(candidate));
     }
     None
 }
@@ -6436,42 +6969,31 @@ fn should_use_active_account_for_smart_resume(env: &Env, account: &str) -> Resul
     }))
 }
 
-fn smart_resume_candidate(env: &Env, account: &str) -> Result<Option<SmartResumeCandidate>> {
-    let meta = read_metadata(&env.metadata_file(account));
-    let Some(summary) = cached_quota_summary(env, account)? else {
-        return Ok(None);
-    };
-    if !matches!(
-        summary.evidence_level.as_str(),
-        "live_verified" | "fallback_verified"
-    ) {
-        return Ok(None);
+fn smart_resume_candidate_from_row(row: &PickerRow) -> Option<SmartResumeCandidate> {
+    if !row.smart_resume_eligible {
+        return None;
     }
-    let state_rank = match summary.state.as_str() {
+    let state_rank = match row.state.as_str() {
         "OK" => 0,
         "WARN" => 1,
-        _ => return Ok(None),
+        _ => return None,
     };
-    let label = display_name(env, account)?;
-    Ok(Some((
-        account.to_string(),
+    Some((
+        row.account.clone(),
         state_rank,
-        -summary.five_remaining.max(-1),
-        -summary.seven_remaining.max(-1),
-        if meta.favorite { 0 } else { 1 },
-        label.to_ascii_lowercase(),
-    )))
+        -row.five_remaining.max(-1),
+        -row.seven_remaining.max(-1),
+        if row.favorite { 0 } else { 1 },
+        row.acct.to_ascii_lowercase(),
+    ))
 }
 
-fn pick_best_smart_resume_candidate<I>(env: &Env, accounts: I) -> Result<Option<String>>
+fn pick_best_smart_resume_candidate<I>(rows: I) -> Option<String>
 where
-    I: IntoIterator<Item = String>,
+    I: IntoIterator<Item = SmartResumeCandidate>,
 {
     let mut best: Option<SmartResumeCandidate> = None;
-    for account in accounts {
-        let Some(candidate) = smart_resume_candidate(env, &account)? else {
-            continue;
-        };
+    for candidate in rows {
         if best.as_ref().is_none_or(|current| {
             candidate.1 < current.1
                 || (
@@ -6485,7 +7007,7 @@ where
             best = Some(candidate);
         }
     }
-    Ok(best.map(|candidate| candidate.0))
+    best.map(|candidate| candidate.0)
 }
 
 fn best_sibling_lane_for_smart_resume(env: &Env, account: &str) -> Result<Option<String>> {
@@ -6497,20 +7019,25 @@ fn best_sibling_lane_for_smart_resume(env: &Env, account: &str) -> Result<Option
         return Ok(None);
     }
 
-    let sibling_accounts = visible_account_names(env)?
-        .into_iter()
-        .filter(|candidate| candidate != &resolved)
-        .filter(|candidate| {
-            let candidate_meta = read_metadata(&env.metadata_file(candidate));
-            metadata_identity_key(&candidate_meta) == identity_key
-                && metadata_lane_key(&candidate_meta) != lane_key
-        })
-        .collect::<Vec<_>>();
-    pick_best_smart_resume_candidate(env, sibling_accounts)
+    let state = build_picker_state(env)?;
+    Ok(pick_best_smart_resume_candidate(
+        state
+            .rows
+            .into_iter()
+            .filter(|row| row.account != resolved)
+            .filter(|row| row.identity_key == identity_key && row.lane_key != lane_key)
+            .filter_map(|row| smart_resume_candidate_from_row(&row)),
+    ))
 }
 
 fn best_account_for_smart_resume(env: &Env) -> Result<Option<String>> {
-    pick_best_smart_resume_candidate(env, visible_account_names(env)?)
+    let state = build_picker_state(env)?;
+    Ok(pick_best_smart_resume_candidate(
+        state
+            .rows
+            .into_iter()
+            .filter_map(|row| smart_resume_candidate_from_row(&row)),
+    ))
 }
 
 fn normalize_resume_args(env: &Env, args: &[OsString]) -> Result<(Option<String>, Vec<OsString>)> {
@@ -6523,6 +7050,9 @@ fn normalize_resume_args(env: &Env, args: &[OsString]) -> Result<(Option<String>
     }
     let resolved = resolve_resume_target_id(env, &target)?;
     if resolved.is_empty() {
+        if is_full_session_id(&target) {
+            bail!("unknown session id: {target}");
+        }
         return Ok((None, args.to_vec()));
     }
     let mut normalized = vec![OsString::from(resolved.clone())];
@@ -6721,6 +7251,14 @@ fn install(env: &Env, args: &InstallArgs) -> Result<()> {
     let bin_dir = target.bin_dir.clone();
     fs::create_dir_all(&bin_dir)?;
 
+    let cdx_bin = repo_root
+        .join("target")
+        .join("release")
+        .join(binary_name("cdx"));
+    let cdxr_bin = repo_root
+        .join("target")
+        .join("release")
+        .join(binary_name("cdxr"));
     let codex_account_bin = repo_root
         .join("target")
         .join("release")
@@ -6742,6 +7280,8 @@ fn install(env: &Env, args: &InstallArgs) -> Result<()> {
         .join("release")
         .join(binary_name("droid-account"));
 
+    link_or_copy(&cdx_bin, &bin_dir.join(binary_name("cdx")))?;
+    link_or_copy(&cdxr_bin, &bin_dir.join(binary_name("cdxr")))?;
     link_or_copy(
         &codex_account_bin,
         &bin_dir.join(binary_name("codex-account")),
@@ -6757,9 +7297,17 @@ fn install(env: &Env, args: &InstallArgs) -> Result<()> {
         &bin_dir.join(binary_name("droid-account")),
     )?;
 
+    let installed_cdx = bin_dir.join(binary_name("cdx"));
+    let installed_cdxr = bin_dir.join(binary_name("cdxr"));
     let installed_codex_account = bin_dir.join(binary_name("codex-account"));
     let installed_codex_auth = bin_dir.join(binary_name("codex-auth"));
-    install_frontdoor_shims(&bin_dir, &installed_codex_account, &installed_codex_auth)?;
+    install_frontdoor_shims(
+        &bin_dir,
+        &installed_cdx,
+        &installed_cdxr,
+        &installed_codex_account,
+        &installed_codex_auth,
+    )?;
 
     if let Some(rc_file) = &target.profile {
         if let Some(parent) = rc_file.parent() {
@@ -6781,6 +7329,16 @@ fn install(env: &Env, args: &InstallArgs) -> Result<()> {
         update_rc_block(rc_file, &block)?;
     }
 
+    println!(
+        "Linked wrapper: {} -> {}",
+        bin_dir.join(binary_name("cdx")).display(),
+        cdx_bin.display()
+    );
+    println!(
+        "Linked wrapper: {} -> {}",
+        bin_dir.join(binary_name("cdxr")).display(),
+        cdxr_bin.display()
+    );
     println!(
         "Linked wrapper: {} -> {}",
         bin_dir.join(binary_name("codex-account")).display(),
@@ -6860,7 +7418,7 @@ fn resolve_install_target(env: &Env, args: &InstallArgs) -> Result<InstallTarget
     } else if let Some(profile) = args.profile.clone() {
         Some(profile)
     } else {
-        Some(detect_shell_rc(&env.base_home, shell)?)
+        None
     };
     Ok(InstallTarget {
         shell,
@@ -6871,6 +7429,8 @@ fn resolve_install_target(env: &Env, args: &InstallArgs) -> Result<InstallTarget
 
 fn install_frontdoor_shims(
     bin_dir: &Path,
+    cdx_bin: &Path,
+    cdxr_bin: &Path,
     codex_account_bin: &Path,
     codex_auth_bin: &Path,
 ) -> Result<()> {
@@ -6879,11 +7439,17 @@ fn install_frontdoor_shims(
         for name in all_frontdoor_shim_names() {
             write_text_file(
                 &bin_dir.join(format!("{name}.cmd")),
-                &render_cmd_launcher(name, codex_account_bin, codex_auth_bin),
+                &render_cmd_launcher(name, cdx_bin, cdxr_bin, codex_account_bin, codex_auth_bin),
             )?;
             write_text_file(
                 &bin_dir.join(format!("{name}.ps1")),
-                &render_powershell_launcher(name, codex_account_bin, codex_auth_bin),
+                &render_powershell_launcher(
+                    name,
+                    cdx_bin,
+                    cdxr_bin,
+                    codex_account_bin,
+                    codex_auth_bin,
+                ),
             )?;
         }
     }
@@ -6893,7 +7459,7 @@ fn install_frontdoor_shims(
         for name in all_frontdoor_shim_names() {
             write_text_file(
                 &bin_dir.join(name),
-                &render_posix_launcher(name, codex_account_bin, codex_auth_bin),
+                &render_posix_launcher(name, cdx_bin, cdxr_bin, codex_account_bin, codex_auth_bin),
             )?;
         }
     }
@@ -6901,14 +7467,22 @@ fn install_frontdoor_shims(
     Ok(())
 }
 
-fn render_posix_launcher(name: &str, codex_account_bin: &Path, codex_auth_bin: &Path) -> String {
+fn render_posix_launcher(
+    name: &str,
+    cdx_bin: &Path,
+    cdxr_bin: &Path,
+    codex_account_bin: &Path,
+    codex_auth_bin: &Path,
+) -> String {
+    let cdx = shell_double_quote(cdx_bin);
+    let cdxr = shell_double_quote(cdxr_bin);
     let codex_account = shell_double_quote(codex_account_bin);
     match name {
         "cdx" => format!(
-            "#!/usr/bin/env sh\nset -eu\nCODEX_ACCOUNT_BIN=${{CODEX_ACCOUNT_BIN:-{codex_account}}}\nif [ \"$#\" -eq 0 ]; then\n  exec \"$CODEX_ACCOUNT_BIN\" pick\nfi\nif [ \"$1\" = \"resume\" ]; then\n  shift\n  exec \"$CODEX_ACCOUNT_BIN\" repick-resume \"$@\"\nfi\nexec \"$CODEX_ACCOUNT_BIN\" \"$@\"\n"
+            "#!/usr/bin/env sh\nset -eu\nCDX_BIN=${{CDX_BIN:-{cdx}}}\nexec \"$CDX_BIN\" \"$@\"\n"
         ),
         "cdxr" | "cdxresume" => format!(
-            "#!/usr/bin/env sh\nset -eu\nCODEX_ACCOUNT_BIN=${{CODEX_ACCOUNT_BIN:-{codex_account}}}\nif [ \"$#\" -eq 0 ]; then\n  exec \"$CODEX_ACCOUNT_BIN\" smart-resume\nfi\nif \"$CODEX_ACCOUNT_BIN\" resolve \"$1\" >/dev/null 2>&1; then\n  account=\"$1\"\n  shift\n  exec \"$CODEX_ACCOUNT_BIN\" resume \"$account\" \"$@\"\nfi\nexec \"$CODEX_ACCOUNT_BIN\" smart-resume \"$@\"\n"
+            "#!/usr/bin/env sh\nset -eu\nCDXR_BIN=${{CDXR_BIN:-{cdxr}}}\nexec \"$CDXR_BIN\" \"$@\"\n"
         ),
         "cdxp" => format!(
             "#!/usr/bin/env sh\nset -eu\nCODEX_ACCOUNT_BIN=${{CODEX_ACCOUNT_BIN:-{codex_account}}}\nif [ \"$#\" -eq 0 ]; then\n  exec \"$CODEX_ACCOUNT_BIN\" pick resume\nfi\naccount=\"$1\"\nshift\nexec \"$CODEX_ACCOUNT_BIN\" \"$account\" resume \"$@\"\n"
@@ -6925,14 +7499,22 @@ fn render_posix_launcher(name: &str, codex_account_bin: &Path, codex_auth_bin: &
 }
 
 #[cfg(any(test, windows))]
-fn render_cmd_launcher(name: &str, codex_account_bin: &Path, codex_auth_bin: &Path) -> String {
+fn render_cmd_launcher(
+    name: &str,
+    cdx_bin: &Path,
+    cdxr_bin: &Path,
+    codex_account_bin: &Path,
+    codex_auth_bin: &Path,
+) -> String {
+    let cdx = cdx_bin.display();
+    let cdxr = cdxr_bin.display();
     let codex_account = codex_account_bin.display();
     match name {
         "cdx" => format!(
-            "@echo off\r\nsetlocal\r\nif defined CODEX_ACCOUNT_BIN (\r\n  set \"CODEX_ACCOUNT_BIN=%CODEX_ACCOUNT_BIN%\"\r\n) else (\r\n  set \"CODEX_ACCOUNT_BIN={codex_account}\"\r\n)\r\nif \"%~1\"==\"\" (\r\n  \"%CODEX_ACCOUNT_BIN%\" pick\r\n  exit /b %errorlevel%\r\n)\r\nif /I \"%~1\"==\"resume\" (\r\n  shift\r\n  \"%CODEX_ACCOUNT_BIN%\" repick-resume %*\r\n  exit /b %errorlevel%\r\n)\r\n\"%CODEX_ACCOUNT_BIN%\" %*\r\n"
+            "@echo off\r\nsetlocal\r\nif defined CDX_BIN (\r\n  set \"CDX_BIN=%CDX_BIN%\"\r\n) else (\r\n  set \"CDX_BIN={cdx}\"\r\n)\r\n\"%CDX_BIN%\" %*\r\n"
         ),
         "cdxr" | "cdxresume" => format!(
-            "@echo off\r\nsetlocal\r\nif defined CODEX_ACCOUNT_BIN (\r\n  set \"CODEX_ACCOUNT_BIN=%CODEX_ACCOUNT_BIN%\"\r\n) else (\r\n  set \"CODEX_ACCOUNT_BIN={codex_account}\"\r\n)\r\nif \"%~1\"==\"\" (\r\n  \"%CODEX_ACCOUNT_BIN%\" smart-resume\r\n  exit /b %errorlevel%\r\n)\r\n\"%CODEX_ACCOUNT_BIN%\" resolve \"%~1\" >nul 2>&1\r\nif not errorlevel 1 (\r\n  set \"account=%~1\"\r\n  shift\r\n  \"%CODEX_ACCOUNT_BIN%\" resume \"%account%\" %*\r\n  exit /b %errorlevel%\r\n)\r\n\"%CODEX_ACCOUNT_BIN%\" smart-resume %*\r\n"
+            "@echo off\r\nsetlocal\r\nif defined CDXR_BIN (\r\n  set \"CDXR_BIN=%CDXR_BIN%\"\r\n) else (\r\n  set \"CDXR_BIN={cdxr}\"\r\n)\r\n\"%CDXR_BIN%\" %*\r\n"
         ),
         "cdxp" => format!(
             "@echo off\r\nsetlocal\r\nif defined CODEX_ACCOUNT_BIN (\r\n  set \"CODEX_ACCOUNT_BIN=%CODEX_ACCOUNT_BIN%\"\r\n) else (\r\n  set \"CODEX_ACCOUNT_BIN={codex_account}\"\r\n)\r\nif \"%~1\"==\"\" (\r\n  \"%CODEX_ACCOUNT_BIN%\" pick resume\r\n  exit /b %errorlevel%\r\n)\r\nset \"account=%~1\"\r\nshift\r\n\"%CODEX_ACCOUNT_BIN%\" \"%account%\" resume %*\r\n"
@@ -6951,16 +7533,20 @@ fn render_cmd_launcher(name: &str, codex_account_bin: &Path, codex_auth_bin: &Pa
 #[cfg(any(test, windows))]
 fn render_powershell_launcher(
     name: &str,
+    cdx_bin: &Path,
+    cdxr_bin: &Path,
     codex_account_bin: &Path,
     codex_auth_bin: &Path,
 ) -> String {
+    let cdx = powershell_quote(cdx_bin);
+    let cdxr = powershell_quote(cdxr_bin);
     let codex_account = powershell_quote(codex_account_bin);
     match name {
         "cdx" => format!(
-            "$ErrorActionPreference = 'Stop'\n$codexAccountBin = if ($env:CODEX_ACCOUNT_BIN) {{ $env:CODEX_ACCOUNT_BIN }} else {{ {codex_account} }}\nif ($Args.Count -eq 0) {{\n  & $codexAccountBin pick\n  exit $LASTEXITCODE\n}}\nif ($Args[0] -eq 'resume') {{\n  if ($Args.Count -gt 1) {{\n    & $codexAccountBin repick-resume @($Args[1..($Args.Count - 1)])\n  }} else {{\n    & $codexAccountBin repick-resume\n  }}\n  exit $LASTEXITCODE\n}}\n& $codexAccountBin @Args\nexit $LASTEXITCODE\n"
+            "$ErrorActionPreference = 'Stop'\n$cdxBin = if ($env:CDX_BIN) {{ $env:CDX_BIN }} else {{ {cdx} }}\n& $cdxBin @Args\nexit $LASTEXITCODE\n"
         ),
         "cdxr" | "cdxresume" => format!(
-            "$ErrorActionPreference = 'Stop'\n$codexAccountBin = if ($env:CODEX_ACCOUNT_BIN) {{ $env:CODEX_ACCOUNT_BIN }} else {{ {codex_account} }}\nif ($Args.Count -eq 0) {{\n  & $codexAccountBin smart-resume\n  exit $LASTEXITCODE\n}}\n$account = $Args[0]\n& $codexAccountBin resolve $account *> $null\nif ($LASTEXITCODE -eq 0) {{\n  if ($Args.Count -gt 1) {{\n    & $codexAccountBin resume $account @Args[1..($Args.Count - 1)]\n  }} else {{\n    & $codexAccountBin resume $account\n  }}\n  exit $LASTEXITCODE\n}}\n& $codexAccountBin smart-resume @Args\nexit $LASTEXITCODE\n"
+            "$ErrorActionPreference = 'Stop'\n$cdxrBin = if ($env:CDXR_BIN) {{ $env:CDXR_BIN }} else {{ {cdxr} }}\n& $cdxrBin @Args\nexit $LASTEXITCODE\n"
         ),
         "cdxp" => format!(
             "$ErrorActionPreference = 'Stop'\n$codexAccountBin = if ($env:CODEX_ACCOUNT_BIN) {{ $env:CODEX_ACCOUNT_BIN }} else {{ {codex_account} }}\nif ($Args.Count -eq 0) {{\n  & $codexAccountBin pick resume\n  exit $LASTEXITCODE\n}}\n$account = $Args[0]\nif ($Args.Count -gt 1) {{\n  & $codexAccountBin $account resume @($Args[1..($Args.Count - 1)])\n}} else {{\n  & $codexAccountBin $account resume\n}}\nexit $LASTEXITCODE\n"
@@ -7214,6 +7800,10 @@ fn build_release_binaries(repo_root: &Path) -> Result<()> {
         .arg(&manifest)
         .arg("--release")
         .arg("--bin")
+        .arg("cdx")
+        .arg("--bin")
+        .arg("cdxr")
+        .arg("--bin")
         .arg("codex-account")
         .arg("--bin")
         .arg("codex-auth")
@@ -7258,21 +7848,6 @@ fn detect_shell_kind() -> Result<ShellKind> {
         return ShellKind::parse(name);
     }
     Ok(ShellKind::Zsh)
-}
-
-fn detect_shell_rc(base_home: &Path, shell: ShellKind) -> Result<PathBuf> {
-    if let Ok(value) = env::var("CDX_WRAPPER_RC_FILE") {
-        return Ok(PathBuf::from(value));
-    }
-    let path = match shell {
-        ShellKind::Zsh => base_home.join(".zshrc"),
-        ShellKind::Bash => base_home.join(".bashrc"),
-        ShellKind::PowerShell => base_home
-            .join("Documents")
-            .join("PowerShell")
-            .join("Microsoft.PowerShell_profile.ps1"),
-    };
-    Ok(path)
 }
 
 fn render_shell_block(
@@ -7577,6 +8152,20 @@ mod tests {
         .expect("write export");
     }
 
+    fn write_cliproxy_usage_snapshot(path: &Path, payload: &Value) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create snapshot parent");
+        }
+        fs::write(
+            path,
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(payload).expect("serialize snapshot")
+            ),
+        )
+        .expect("write snapshot");
+    }
+
     fn fake_jwt(claims: &Value) -> String {
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(serde_json::to_vec(claims).expect("serialize claims"));
@@ -7612,7 +8201,39 @@ mod tests {
             .collect::<std::collections::BTreeMap<_, _>>();
 
         for key in SCRUBBED_PROVIDER_ENV_VARS {
-            assert_eq!(envs.get(*key), Some(&None), "expected {key} to be removed");
+            assert!(
+                matches!(envs.get(*key), None | Some(None)),
+                "expected {key} to be removed"
+            );
+        }
+    }
+
+    #[test]
+    fn scrub_provider_env_can_be_disabled_explicitly() {
+        unsafe {
+            std::env::set_var(PRESERVE_PROVIDER_ENV_FLAG, "1");
+        }
+        let mut command = Command::new("true");
+        scrub_provider_env(&mut command);
+        let envs = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().to_string(),
+                    value.map(|value| value.to_os_string()),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+
+        for key in SCRUBBED_PROVIDER_ENV_VARS {
+            assert!(
+                !envs.contains_key(*key),
+                "expected {key} to be preserved when {PRESERVE_PROVIDER_ENV_FLAG}=1"
+            );
+        }
+
+        unsafe {
+            std::env::remove_var(PRESERVE_PROVIDER_ENV_FLAG);
         }
     }
 
@@ -8774,28 +9395,55 @@ mod tests {
     }
 
     #[test]
+    fn install_target_skips_shell_profile_by_default() {
+        let _guard = env_lock();
+        let env = test_env("install-target-default-no-profile");
+        unsafe {
+            std::env::set_var("CDX_WRAPPER_BIN_DIR", env.base_home.join("ignored-bin"));
+            std::env::set_var("CDX_WRAPPER_RC_FILE", env.base_home.join("ignored-profile"));
+            std::env::set_var("CDX_WRAPPER_SHELL", "zsh");
+        }
+
+        let target = resolve_install_target(&env, &InstallArgs::default())
+            .expect("resolve install target");
+
+        assert_eq!(target.shell, ShellKind::Zsh);
+        assert_eq!(target.bin_dir, env.base_home.join("ignored-bin"));
+        assert_eq!(target.profile, None);
+
+        unsafe {
+            std::env::remove_var("CDX_WRAPPER_BIN_DIR");
+            std::env::remove_var("CDX_WRAPPER_RC_FILE");
+            std::env::remove_var("CDX_WRAPPER_SHELL");
+        }
+    }
+
+    #[test]
     fn render_posix_launcher_shims_use_rust_front_door() {
         let launcher = render_posix_launcher(
             "cdx",
+            Path::new("/tmp/cdx"),
+            Path::new("/tmp/cdxr"),
             Path::new("/tmp/codex-account"),
             Path::new("/tmp/codex-auth"),
         );
-        assert!(
-            launcher.contains("CODEX_ACCOUNT_BIN=${CODEX_ACCOUNT_BIN:-\"/tmp/codex-account\"}")
-        );
-        assert!(launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" pick"));
-        assert!(launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" repick-resume \"$@\""));
+        assert!(launcher.contains("CDX_BIN=${CDX_BIN:-\"/tmp/cdx\"}"));
+        assert!(launcher.contains("exec \"$CDX_BIN\" \"$@\""));
 
         let resume_launcher = render_posix_launcher(
             "cdxr",
+            Path::new("/tmp/cdx"),
+            Path::new("/tmp/cdxr"),
             Path::new("/tmp/codex-account"),
             Path::new("/tmp/codex-auth"),
         );
-        assert!(resume_launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" smart-resume"));
-        assert!(resume_launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" resume \"$account\" \"$@\""));
+        assert!(resume_launcher.contains("CDXR_BIN=${CDXR_BIN:-\"/tmp/cdxr\"}"));
+        assert!(resume_launcher.contains("exec \"$CDXR_BIN\" \"$@\""));
 
         let quota_launcher = render_posix_launcher(
             "cdxquota",
+            Path::new("/tmp/cdx"),
+            Path::new("/tmp/cdxr"),
             Path::new("/tmp/codex-account"),
             Path::new("/tmp/codex-auth"),
         );
@@ -8806,24 +9454,28 @@ mod tests {
     fn render_windows_launchers_use_rust_front_door() {
         let cmd = render_cmd_launcher(
             "cdx",
+            Path::new(r"C:\bin\cdx.exe"),
+            Path::new(r"C:\bin\cdxr.exe"),
             Path::new(r"C:\bin\codex-account.exe"),
             Path::new(r"C:\bin\codex-auth.exe"),
         );
-        assert!(cmd.contains("set \"CODEX_ACCOUNT_BIN=C:\\bin\\codex-account.exe\""));
-        assert!(cmd.contains("\"%CODEX_ACCOUNT_BIN%\" pick"));
-        assert!(cmd.contains("\"%CODEX_ACCOUNT_BIN%\" repick-resume %*"));
+        assert!(cmd.contains("set \"CDX_BIN=C:\\bin\\cdx.exe\""));
+        assert!(cmd.contains("\"%CDX_BIN%\" %*"));
 
         let ps1 = render_powershell_launcher(
             "cdxr",
+            Path::new(r"C:\bin\cdx.exe"),
+            Path::new(r"C:\bin\cdxr.exe"),
             Path::new(r"C:\bin\codex-account.exe"),
             Path::new(r"C:\bin\codex-auth.exe"),
         );
-        assert!(ps1.contains("$codexAccountBin = if ($env:CODEX_ACCOUNT_BIN)"));
-        assert!(ps1.contains("& $codexAccountBin smart-resume"));
-        assert!(ps1.contains("& $codexAccountBin resume $account"));
+        assert!(ps1.contains("$cdxrBin = if ($env:CDXR_BIN)"));
+        assert!(ps1.contains("& $cdxrBin @Args"));
 
         let auth_ps1 = render_powershell_launcher(
             "cdxmirror",
+            Path::new(r"C:\bin\cdx.exe"),
+            Path::new(r"C:\bin\cdxr.exe"),
             Path::new(r"C:\bin\codex-account.exe"),
             Path::new(r"C:\bin\codex-auth.exe"),
         );
@@ -8967,6 +9619,251 @@ mod tests {
         assert_eq!(state.rows[0].state, "SAVED");
         assert_eq!(state.rows[0].five, "-");
         assert_eq!(state.rows[0].seven, "-");
+    }
+
+    #[test]
+    fn picker_state_includes_proxy_only_rows_from_snapshot() {
+        let _guard = env_lock();
+        let env = test_env("picker-state-proxy-only");
+        let snapshot_path = env
+            .base_home
+            .join("cli-proxy-plus")
+            .join("logs")
+            .join("codex-usage.latest.json");
+        write_cliproxy_usage_snapshot(
+            &snapshot_path,
+            &json!({
+                "snapshot_at": "2026-04-04T22:00:00+07:00",
+                "accounts": [
+                    {
+                        "identity": "email:proxy@example.com",
+                        "email": "proxy@example.com",
+                        "label": "proxy lane",
+                        "source_account": "proxy-team",
+                        "planType": "team",
+                        "planTier": "team",
+                        "quota": {
+                            "plan_type": "team",
+                            "plan_tier": "team",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 67},
+                            "secondary_window": {"remaining_percent": 92}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }),
+        );
+
+        unsafe {
+            std::env::set_var("CLIPROXY_CODEX_USAGE_SNAPSHOT", &snapshot_path);
+        }
+        let state = build_picker_state(&env).expect("picker state");
+        unsafe {
+            std::env::remove_var("CLIPROXY_CODEX_USAGE_SNAPSHOT");
+        }
+
+        assert_eq!(state.rows.len(), 1);
+        assert_eq!(state.rows[0].account, "proxy-team");
+        assert_eq!(state.rows[0].state, "OK");
+        assert_eq!(state.rows[0].five, "67%");
+        assert_eq!(state.rows[0].seven, "92%");
+        assert!(state.rows[0].tag.contains("proxy"));
+        assert!(state.rows[0].proxy_only);
+    }
+
+    #[test]
+    fn picker_state_dedupes_local_rows_against_proxy_snapshot() {
+        let _guard = env_lock();
+        let env = test_env("picker-state-proxy-dedupe");
+        write_test_account(
+            &env,
+            "demo-team",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "email:demo@example.com",
+                "lane_key": "team",
+                "last_known_plan_type": "team"
+            }),
+        );
+        let snapshot_path = env
+            .base_home
+            .join("cli-proxy-plus")
+            .join("logs")
+            .join("codex-usage.latest.json");
+        write_cliproxy_usage_snapshot(
+            &snapshot_path,
+            &json!({
+                "snapshot_at": "2026-04-04T22:00:00+07:00",
+                "accounts": [
+                    {
+                        "identity": "email:demo@example.com",
+                        "email": "demo@example.com",
+                        "label": "demo",
+                        "source_account": "proxy-demo-team",
+                        "planType": "team",
+                        "planTier": "team",
+                        "quota": {
+                            "plan_type": "team",
+                            "plan_tier": "team",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 51},
+                            "secondary_window": {"remaining_percent": 80}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }),
+        );
+
+        unsafe {
+            std::env::set_var("CLIPROXY_CODEX_USAGE_SNAPSHOT", &snapshot_path);
+        }
+        let state = build_picker_state(&env).expect("picker state");
+        unsafe {
+            std::env::remove_var("CLIPROXY_CODEX_USAGE_SNAPSHOT");
+        }
+
+        assert_eq!(state.rows.len(), 1);
+        assert_eq!(state.rows[0].account, "demo-team");
+        assert!(!state.rows[0].proxy_only);
+    }
+
+    #[test]
+    fn resolve_account_can_materialize_proxy_visible_account() {
+        let _guard = env_lock();
+        let env = test_env("resolve-account-proxy-visible");
+        let cliproxy_root = env.base_home.join("cli-proxy-plus");
+        let auths = cliproxy_root.join("auths");
+        fs::create_dir_all(&auths).expect("create auth dir");
+        write_cliproxy_export(
+            &auths.join("codex-proxy-team.json"),
+            &json!({
+                "access_token": "access",
+                "refresh_token": "refresh",
+                "id_token": fake_jwt(&json!({
+                    "email": "proxy@example.com",
+                    "sub": "user-proxy"
+                })),
+                "email": "proxy@example.com",
+                "label": "proxy user",
+                "source_account": "proxy-team",
+                "lane_key": "team",
+                "last_known_plan_type": "team",
+                "lane_last_confirmed_at": "2026-04-04T22:00:00Z"
+            }),
+        );
+        let snapshot_path = cliproxy_root.join("logs").join("codex-usage.latest.json");
+        write_cliproxy_usage_snapshot(
+            &snapshot_path,
+            &json!({
+                "snapshot_at": "2026-04-04T22:00:00+07:00",
+                "accounts": [
+                    {
+                        "identity": "email:proxy@example.com",
+                        "email": "proxy@example.com",
+                        "label": "proxy user",
+                        "source_account": "proxy-team",
+                        "planType": "team",
+                        "planTier": "team",
+                        "quota": {
+                            "plan_type": "team",
+                            "plan_tier": "team",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 55},
+                            "secondary_window": {"remaining_percent": 88}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }),
+        );
+
+        unsafe {
+            std::env::set_var("CLIPROXY_HOME", &cliproxy_root);
+            std::env::set_var("CLIPROXY_AUTH_HOME", &cliproxy_root);
+            std::env::set_var("CLIPROXY_REPO_HOME", &cliproxy_root);
+            std::env::set_var("CLIPROXY_STATE_HOME", &cliproxy_root);
+            std::env::set_var("CLIPROXY_CODEX_USAGE_SNAPSHOT", &snapshot_path);
+        }
+        let resolved = resolve_account(&env, "proxy-team").expect("resolve proxy account");
+        unsafe {
+            std::env::remove_var("CLIPROXY_HOME");
+            std::env::remove_var("CLIPROXY_AUTH_HOME");
+            std::env::remove_var("CLIPROXY_REPO_HOME");
+            std::env::remove_var("CLIPROXY_STATE_HOME");
+            std::env::remove_var("CLIPROXY_CODEX_USAGE_SNAPSHOT");
+        }
+
+        assert_eq!(resolved, "proxy-team");
+        assert!(env.auth_file("proxy-team").exists());
+    }
+
+    #[test]
+    fn best_account_for_smart_resume_can_choose_proxy_only_row() {
+        let _guard = env_lock();
+        let env = test_env("smart-resume-proxy-only");
+        let snapshot_path = env
+            .base_home
+            .join("cli-proxy-plus")
+            .join("logs")
+            .join("codex-usage.latest.json");
+        write_cliproxy_usage_snapshot(
+            &snapshot_path,
+            &json!({
+                "snapshot_at": "2026-04-04T22:00:00+07:00",
+                "accounts": [
+                    {
+                        "identity": "email:warn@example.com",
+                        "email": "warn@example.com",
+                        "label": "warn",
+                        "source_account": "warn-proxy",
+                        "planType": "team",
+                        "planTier": "team",
+                        "quota": {
+                            "plan_type": "team",
+                            "plan_tier": "team",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 9},
+                            "secondary_window": {"remaining_percent": 70}
+                        },
+                        "alerts": ["low-primary"]
+                    },
+                    {
+                        "identity": "email:best@example.com",
+                        "email": "best@example.com",
+                        "label": "best",
+                        "source_account": "best-proxy",
+                        "planType": "team",
+                        "planTier": "team",
+                        "quota": {
+                            "plan_type": "team",
+                            "plan_tier": "team",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 80},
+                            "secondary_window": {"remaining_percent": 90}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }),
+        );
+
+        unsafe {
+            std::env::set_var("CLIPROXY_CODEX_USAGE_SNAPSHOT", &snapshot_path);
+        }
+        let best = best_account_for_smart_resume(&env).expect("best proxy account");
+        unsafe {
+            std::env::remove_var("CLIPROXY_CODEX_USAGE_SNAPSHOT");
+        }
+
+        assert_eq!(best, Some("best-proxy".to_string()));
     }
 
     #[test]
@@ -9117,6 +10014,34 @@ mod tests {
             read_link_target(&home.join(".local/state")).as_deref(),
             Some(env.base_home.join(".local/state").as_path())
         );
+    }
+
+    #[test]
+    fn normalize_resume_args_rejects_unknown_full_session_id() {
+        let env = test_env("normalize-resume-rejects-unknown-full-id");
+        fs::create_dir_all(&env.global_codex_dir).expect("global codex dir");
+        fs::write(
+            &env.global_session_index_file,
+            "{\"id\":\"019d58fc-6fef-7471-9457-3b9e840a5e08\",\"thread_name\":\"real thread\",\"updated_at\":\"2026-04-04T21:53:52Z\"}\n",
+        )
+        .expect("session index");
+
+        let err = normalize_resume_args(
+            &env,
+            &[OsString::from("019d5925-5ee0-72d1-8562-892a8bf7682d")],
+        )
+        .expect_err("unknown full id should fail");
+        assert!(
+            err.to_string()
+                .contains("unknown session id: 019d5925-5ee0-72d1-8562-892a8bf7682d")
+        );
+    }
+
+    #[test]
+    fn detects_full_session_ids() {
+        assert!(is_full_session_id("019d5925-5ee0-72d1-8562-892a8bf7682d"));
+        assert!(!is_full_session_id("019d5925"));
+        assert!(!is_full_session_id("weekly-review"));
     }
 
     #[test]
