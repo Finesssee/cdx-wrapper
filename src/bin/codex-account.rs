@@ -51,6 +51,8 @@ mod markers;
 mod metadata;
 #[path = "codex_account/picker.rs"]
 mod picker;
+#[path = "codex_account/quota_cache.rs"]
+mod quota_cache;
 #[path = "codex_account/quota_evidence.rs"]
 mod quota_evidence;
 
@@ -81,6 +83,7 @@ use picker::{
 };
 #[cfg(test)]
 use picker::{RoutingAccountMemory, RoutingMemory, save_routing_memory};
+use quota_cache::{quota_cache_candidate_score, quota_cache_file, quota_cache_is_fresh};
 use quota_evidence::{
     CachedQuotaMatchKind, CachedQuotaSummary, evidence_rank, evidence_tag, match_kind_is_verified,
 };
@@ -2957,56 +2960,6 @@ fn usage_tool(live: bool) -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| cliproxy_repo_home().map(|path| path.join("ai-usage")))
     }
-}
-
-fn quota_cache_candidate_score(path: &Path) -> (usize, usize, usize) {
-    let Ok(contents) = fs::read_to_string(path) else {
-        return (0, 0, 0);
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&contents) else {
-        return (0, 0, 0);
-    };
-    let Some(rows) = value.get("accounts").and_then(Value::as_array) else {
-        return (0, 0, 0);
-    };
-    let lane_rows = rows
-        .iter()
-        .filter(|row| {
-            row.get("lane_key")
-                .and_then(Value::as_str)
-                .is_some_and(|value| !normalize_lane_key(value).is_empty())
-        })
-        .count();
-    let record_rows = rows
-        .iter()
-        .filter(|row| row.get("record_key").and_then(Value::as_str).is_some())
-        .count();
-    (lane_rows, record_rows, rows.len())
-}
-
-fn autodetect_quota_cache_file() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(state_home) = cliproxy_state_home() {
-        candidates.push(state_home.join("logs").join("codex-usage.latest.json"));
-    }
-    if let Some(repo_home) = cliproxy_repo_home() {
-        candidates.push(repo_home.join("logs").join("codex-usage.latest.json"));
-    }
-    candidates.sort();
-    candidates.dedup();
-    candidates
-        .into_iter()
-        .filter(|path| path.exists())
-        .max_by(|left, right| {
-            quota_cache_candidate_score(left)
-                .cmp(&quota_cache_candidate_score(right))
-                .then_with(|| {
-                    left.metadata()
-                        .and_then(|meta| meta.modified())
-                        .ok()
-                        .cmp(&right.metadata().and_then(|meta| meta.modified()).ok())
-                })
-        })
 }
 
 fn codex_env_command(env: &Env, account: &str) -> Result<Command> {
@@ -6468,13 +6421,6 @@ fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>
     Ok(cached_quota_summary(env, account)?.map(|summary| summary.state))
 }
 
-fn quota_cache_file() -> Option<PathBuf> {
-    env::var("CODEX_USAGE_CACHE_FILE")
-        .ok()
-        .map(PathBuf::from)
-        .or_else(autodetect_quota_cache_file)
-}
-
 fn cliproxy_auth_dir() -> Option<PathBuf> {
     cliproxy_auth_home().map(|path| path.join("auths"))
 }
@@ -7595,13 +7541,6 @@ fn auto_import_cliproxy_new_accounts(
     Ok(rows)
 }
 
-fn quota_cache_max_age_seconds() -> u64 {
-    env::var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(75)
-}
-
 fn quota_prewarm_cooldown_seconds() -> i64 {
     env::var("CODEX_QUOTA_PREWARM_COOLDOWN_SECONDS")
         .ok()
@@ -7614,20 +7553,6 @@ fn runtime_cleanup_cooldown_seconds() -> i64 {
         .ok()
         .and_then(|value| value.parse::<i64>().ok())
         .unwrap_or(45)
-}
-
-fn quota_cache_is_fresh(path: &Path) -> bool {
-    let max_age = quota_cache_max_age_seconds();
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    let Ok(modified) = metadata.modified() else {
-        return false;
-    };
-    let Ok(age) = modified.elapsed() else {
-        return false;
-    };
-    age.as_secs() <= max_age
 }
 
 fn quota_prewarm_state_path(env: &Env) -> PathBuf {

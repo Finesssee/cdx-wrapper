@@ -8,6 +8,17 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — quota-cache file/freshness
+  helpers (`quota_cache_candidate_score`, `autodetect_quota_cache_file`,
+  `quota_cache_file`, `quota_cache_max_age_seconds`,
+  `quota_cache_is_fresh`) move into a new
+  `src/bin/codex_account/quota_cache.rs` sibling module. The
+  submodule reaches `normalize_lane_key`, `cliproxy_state_home`, and
+  `cliproxy_repo_home` through `super::`. Adds 2 unit tests. No
+  behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — cached-quota evidence types
   and helpers (`CachedQuotaSummary`, `CachedQuotaMatchKind`,
   `evidence_rank`, `evidence_tag`, `match_kind_is_verified`) move into
