@@ -8,6 +8,14 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — command handlers cluster.
+  `run_quota`, `run_usage`, `run_status`, `run_session_passthrough`,
+  `set_favorite`, `set_label`, and `set_note` move into a new
+  `src/bin/codex_account/commands.rs` sibling module. No behavior
+  change.
+
+### Changed
+
 - `codex-account`: continue A1 split — binary path helpers
   (`current_binary`, `detect_repo_root`, `legacy_wrapper_path`,
   `find_rust_binary`, `build_release_binaries`, `detect_bin_dir`,

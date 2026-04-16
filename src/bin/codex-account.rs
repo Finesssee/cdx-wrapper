@@ -1,7 +1,7 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, BufReader, IsTerminal, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
@@ -49,6 +49,8 @@ mod cliproxy_import;
 mod cliproxy_paths;
 #[path = "codex_account/cliproxy_usage.rs"]
 mod cliproxy_usage;
+#[path = "codex_account/commands.rs"]
+mod commands;
 #[path = "codex_account/dto.rs"]
 mod dto;
 #[path = "codex_account/install.rs"]
@@ -97,12 +99,15 @@ use cliproxy_paths::{
     cli_proxy_api_auth_dir, cliproxy_auth_dir, cliproxy_repo_home, cliproxy_snapshot_dir,
     cliproxy_state_home,
 };
-#[cfg(test)]
-use cliproxy_usage::load_cliproxy_usage_snapshot;
 use cliproxy_usage::{
-    cliproxy_plan_type, cliproxy_quota_summary, cliproxy_state, cliproxy_usage_account_match_rank,
-    cliproxy_window_remaining, find_cliproxy_usage_account, load_all_cliproxy_usage_snapshots,
+    cliproxy_quota_summary, cliproxy_usage_account_match_rank, load_all_cliproxy_usage_snapshots,
     render_remaining_percent,
+};
+#[cfg(test)]
+#[cfg(test)]
+use cliproxy_usage::{cliproxy_window_remaining, load_cliproxy_usage_snapshot};
+use commands::{
+    run_quota, run_session_passthrough, run_status, run_usage, set_favorite, set_label, set_note,
 };
 #[cfg(test)]
 use dto::account_record_quota_rank;
@@ -144,6 +149,7 @@ use quota_evidence::{CachedQuotaMatchKind, CachedQuotaSummary, match_kind_is_ver
 use shared_auth::reconcile_login_account;
 use symlinks::read_link_target;
 use tool_paths::{find_command, quota_tool, usage_tool};
+#[cfg(test)]
 use usage_summary::render_usage_summary_text;
 #[cfg(test)]
 use usage_summary::{UsageSummary, usage_summary_from_rows};
@@ -1675,156 +1681,6 @@ fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
-fn run_quota(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
-    let quota_bin = quota_tool()
-        .ok_or_else(|| anyhow!("codex quota tool not configured; set CODEX_QUOTA_TOOL"))?;
-    if !quota_bin.exists() {
-        bail!(
-            "codex quota tool not found or not executable: {}",
-            quota_bin.display()
-        );
-    }
-    let mut mode = "selected".to_string();
-    let mut email_filters: Vec<String> = Vec::new();
-    let mut passthrough: Vec<OsString> = Vec::new();
-    let mut iter = args.into_iter().peekable();
-    while let Some(arg) = iter.next() {
-        let text = arg.to_string_lossy().to_string();
-        match text.as_str() {
-            "--all" => mode = "all".to_string(),
-            "--active" => mode = "active".to_string(),
-            "--touched" => mode = "touched".to_string(),
-            "--json"
-            | "--watch"
-            | "--active-only"
-            | "--local-only"
-            | "--interval"
-            | "--warn-primary-below"
-            | "--warn-secondary-below"
-            | "--base-url"
-            | "--management-key"
-            | "--auth-dir"
-            | "--" => {
-                passthrough.push(OsString::from(text));
-                passthrough.extend(iter);
-                break;
-            }
-            value if value.starts_with('-') => {
-                passthrough.push(OsString::from(value));
-                passthrough.extend(iter);
-                break;
-            }
-            account => {
-                let resolved = resolve_account(env, account)?;
-                let meta = read_metadata(&env.metadata_file(&resolved));
-                if meta.email.is_empty() {
-                    bail!("saved account has no email metadata: {resolved}");
-                }
-                email_filters.push(meta.email);
-            }
-        }
-    }
-
-    if email_filters.is_empty() {
-        match mode.as_str() {
-            "all" => {}
-            "active" => {
-                let resolved =
-                    active_account(env).ok_or_else(|| anyhow!("no active account recorded yet"))?;
-                let meta = read_metadata(&env.metadata_file(&resolved));
-                if meta.email.is_empty() {
-                    bail!("active account has no email metadata: {resolved}");
-                }
-                email_filters.push(meta.email);
-            }
-            "touched" => {
-                let resolved = touched_account(env)
-                    .ok_or_else(|| anyhow!("no touched account recorded yet"))?;
-                let meta = read_metadata(&env.metadata_file(&resolved));
-                if meta.email.is_empty() {
-                    bail!("touched account has no email metadata: {resolved}");
-                }
-                email_filters.push(meta.email);
-            }
-            _ => {
-                if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-                    return fallback_to_legacy(
-                        env,
-                        std::iter::once(OsString::from("quota"))
-                            .chain(passthrough)
-                            .collect(),
-                    );
-                }
-                let status = Command::new(&quota_bin)
-                    .arg("--active-only")
-                    .args(&passthrough)
-                    .status()?;
-                return Ok(exit_code(status.code()));
-            }
-        }
-    }
-
-    let mut command = Command::new(&quota_bin);
-    if mode != "all" {
-        for email in email_filters {
-            command.arg("--account").arg(email);
-        }
-    }
-    let status = command.args(&passthrough).status()?;
-    Ok(exit_code(status.code()))
-}
-
-fn run_usage(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
-    let wants_json = args.iter().any(|arg| arg == "--json");
-    let wants_passthrough = args
-        .iter()
-        .any(|arg| !matches!(arg.to_string_lossy().as_ref(), "--json"));
-
-    if !wants_passthrough {
-        let rows = account_records(env)?;
-        if wants_json {
-            println!("{}", serde_json::to_string_pretty(&rows)?);
-        } else {
-            println!("{}", render_usage_summary_text(&rows));
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    let live = args.first().map(|arg| arg == "--live").unwrap_or(false);
-    let usage_bin = usage_tool(live).ok_or_else(|| {
-        if live {
-            anyhow!("live usage tool not configured; set AI_USAGE_LIVE_TOOL")
-        } else {
-            anyhow!("usage tool not configured; set AI_USAGE_TOOL")
-        }
-    })?;
-    if !usage_bin.exists() {
-        bail!(
-            "ai usage tool not found or not executable: {}",
-            usage_bin.display()
-        );
-    }
-    let status = if live {
-        let remaining = if args.len() > 1 { &args[1..] } else { &[] };
-        if remaining.is_empty() {
-            Command::new(&usage_bin).arg("5").status()?
-        } else {
-            Command::new(&usage_bin).args(remaining).status()?
-        }
-    } else {
-        Command::new(&usage_bin).args(&args).status()?
-    };
-    Ok(exit_code(status.code()))
-}
-
-fn run_session_passthrough(env: &Env, subcommand: &str, args: Vec<OsString>) -> Result<ExitCode> {
-    let status = Command::new(codex_session_binary(env)?)
-        .arg(subcommand)
-        .args(args)
-        .status()?;
-    Ok(exit_code(status.code()))
-}
-
 fn run_cleanup(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
     let quiet = args.iter().any(|arg| arg == "--quiet");
     let json_output = args.iter().any(|arg| arg == "--json");
@@ -1847,90 +1703,6 @@ fn run_runtime_cleanup(env: &Env, quiet: bool) -> Result<()> {
     let runtime = runtime_health_report(env, CleanupMode::Mutate);
     emit_runtime_cleanup_notice(&runtime, quiet, false, true);
     Ok(())
-}
-
-fn set_favorite(env: &Env, account: &str, mode: &str) -> Result<()> {
-    let resolved = resolve_account(env, account)?;
-    let current = read_metadata(&env.metadata_file(&resolved)).favorite;
-    let next = match mode {
-        "on" | "yes" | "true" | "1" => true,
-        "off" | "no" | "false" | "0" => false,
-        "toggle" => !current,
-        _ => bail!("usage: codex-account favorite <account> [on|off|toggle]"),
-    };
-    set_metadata_value(
-        env,
-        &resolved,
-        "favorite",
-        Value::String(if next { "yes" } else { "" }.to_string()),
-    )?;
-    if next {
-        println!("Favorited {}", display_name(env, &resolved)?);
-    } else {
-        println!("Unfavorited {}", display_name(env, &resolved)?);
-    }
-    Ok(())
-}
-
-fn set_label(env: &Env, account: &str, label: &str) -> Result<()> {
-    let resolved = resolve_account(env, account)?;
-    set_metadata_value(env, &resolved, "label", Value::String(label.to_string()))?;
-    println!("Renamed {resolved} -> {label}");
-    Ok(())
-}
-
-fn set_note(env: &Env, account: &str, note: String) -> Result<()> {
-    let resolved = resolve_account(env, account)?;
-    set_metadata_value(env, &resolved, "note", Value::String(note))?;
-    println!("Updated note for {}", display_name(env, &resolved)?);
-    Ok(())
-}
-
-fn run_status(env: &Env, account: &str) -> Result<ExitCode> {
-    let resolved = match resolve_account(env, account) {
-        Ok(resolved) => resolved,
-        Err(resolve_err) => {
-            if let Some(proxy_account) = find_cliproxy_usage_account(env, account) {
-                let state = cliproxy_state(&proxy_account);
-                let five = cliproxy_window_remaining(&proxy_account.quota.primary_window);
-                let seven = cliproxy_window_remaining(&proxy_account.quota.secondary_window);
-                let plan = cliproxy_plan_type(&proxy_account);
-                let alerts = if proxy_account.alerts.is_empty() {
-                    "-".to_string()
-                } else {
-                    proxy_account.alerts.join(",")
-                };
-                println!(
-                    "proxy-status: {} | state {} | 5h {} | 7d {} | plan {} | alerts {}",
-                    proxy_account.source_account,
-                    state,
-                    if five >= 0 {
-                        format!("{five}%")
-                    } else {
-                        "-".to_string()
-                    },
-                    if seven >= 0 {
-                        format!("{seven}%")
-                    } else {
-                        "-".to_string()
-                    },
-                    if plan.is_empty() {
-                        "-".to_string()
-                    } else {
-                        plan
-                    },
-                    alerts
-                );
-                return Ok(ExitCode::SUCCESS);
-            }
-            return Err(resolve_err);
-        }
-    };
-    let status = codex_env_command(env, &resolved)?
-        .arg("login")
-        .arg("status")
-        .status()?;
-    Ok(exit_code(status.code()))
 }
 
 fn latest_marker(env: &Env) -> Result<String> {
