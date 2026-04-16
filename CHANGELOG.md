@@ -8,6 +8,14 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — shared-auth login identity.
+  `SharedAuthLoginIdentity`, `shared_auth_login_identity` (the JWT
+  claims decoder), and `reconcile_login_account` (the marker
+  reconciler) move into a new `src/bin/codex_account/shared_auth.rs`
+  sibling. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — interactive picker cluster
   (`build_picker_state`, `pick_account_interactive`,
   `resolve_picker_row_account`) moves into a new
