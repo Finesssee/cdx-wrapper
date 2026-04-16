@@ -8,6 +8,17 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — misc wire DTOs move to
+  `src/bin/codex_account/dto.rs`: `AuthSummaryPayload`, `AuthSummaryRow`,
+  `WorkspaceHint`, `QuotaPrewarmState`, `RuntimeCleanupState`,
+  `SmartResumeCandidate`, `McpReportPayload`, `McpSummary`, and
+  `AccountRecord` (46 fields — the main JSON wire format for
+  `codex-account list/status`). Drops the now-unused top-level
+  `Deserialize` import (only `Serialize` remains used by
+  `AppServerWsBridgeConfig`). Adds 6 unit tests. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — the core `Metadata` struct (21
   fields) and `MetadataEntitlement` (7 fields) move to
   `src/bin/codex_account/metadata.rs`. All helpers (read/write, accessors,

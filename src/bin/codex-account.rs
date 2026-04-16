@@ -30,7 +30,7 @@ use cdx_wrapper::{
 use chrono::{DateTime, Local, Utc};
 use clap::{CommandFactory, Parser, Subcommand};
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tungstenite::accept_hdr;
 use tungstenite::handshake::server::{ErrorResponse, Request as WsRequest, Response as WsResponse};
@@ -41,6 +41,8 @@ use tungstenite::{Error as WsError, Message as WsMessage};
 mod cliproxy_import;
 #[path = "codex_account/cliproxy_usage.rs"]
 mod cliproxy_usage;
+#[path = "codex_account/dto.rs"]
+mod dto;
 #[path = "codex_account/install.rs"]
 mod install;
 #[path = "codex_account/markers.rs"]
@@ -52,6 +54,10 @@ mod picker;
 
 use cliproxy_import::{CliproxyCodexExport, CliproxyImportDisposition, CliproxyImportRow};
 use cliproxy_usage::{CliproxyUsageAccount, CliproxyUsageSnapshot, CliproxyUsageWindow};
+use dto::{
+    AccountRecord, AuthSummaryPayload, AuthSummaryRow, McpReportPayload, QuotaPrewarmState,
+    RuntimeCleanupState, SmartResumeCandidate, WorkspaceHint,
+};
 use install::{
     FrontdoorBinary, InstallArgs, InstallTarget, SIMPLE_FRONTDOOR_SHIMS, SimpleFrontdoorShim,
     frontdoor_binary_env_var, simple_frontdoor_shim,
@@ -289,147 +295,6 @@ struct AppServerWsBridgeConfig {
     listen_url: String,
     bind_target: String,
     auth: AppServerWsAuth,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct AuthSummaryPayload {
-    accounts: Vec<AuthSummaryRow>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct AuthSummaryRow {
-    account: String,
-    status: Option<String>,
-    lineage_risk: String,
-    owner_machine: String,
-    fresh_here: bool,
-    hot: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct WorkspaceHint {
-    key: String,
-    title: String,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct QuotaPrewarmState {
-    started_at: String,
-    #[serde(default)]
-    pid: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct RuntimeCleanupState {
-    started_at: String,
-    #[serde(default)]
-    pid: Option<u32>,
-    #[serde(default)]
-    trigger_source: String,
-}
-
-type SmartResumeCandidate = (String, i32, i64, i64, i64, i64, i32, String);
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct McpReportPayload {
-    summary: McpSummary,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct McpSummary {
-    #[serde(default)]
-    accounts: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-struct AccountRecord {
-    account: String,
-    label: String,
-    email: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    auth_source: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    identity_key: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    workspace_key: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    workspace_title: String,
-    #[serde(default)]
-    proven_lane: bool,
-    note: String,
-    favorite: bool,
-    active: bool,
-    touched: bool,
-    sessions: usize,
-    last_session: String,
-    sessions_are_shared: bool,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    last_known_plan_type: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    free_plan_since: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    route_blocked_reason: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    quota_state: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    quota_5h: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    quota_7d: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    quota_5h_reset: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    quota_7d_reset: String,
-    #[serde(default)]
-    app_server_live_sockets: u64,
-    #[serde(default)]
-    app_server_listeners: u64,
-    #[serde(default)]
-    app_server_managed_instances: u64,
-    #[serde(default)]
-    app_server_stdio_instances: u64,
-    #[serde(default)]
-    app_server_ws_instances: u64,
-    #[serde(default)]
-    app_server_unmanaged_total: u64,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    app_server_summary: String,
-    #[serde(default)]
-    recent_hot_activity: u64,
-    #[serde(default)]
-    recent_warm_activity: u64,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    recent_activity_summary: String,
-    #[serde(default)]
-    active_hot_sessions: u64,
-    #[serde(default)]
-    active_warm_sessions: u64,
-    #[serde(default)]
-    pinned_sessions: u64,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    session_pressure_summary: String,
-    #[serde(default)]
-    live_codex_processes: u64,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    process_pressure_summary: String,
-    #[serde(default)]
-    combined_pressure_score: u64,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    combined_pressure_summary: String,
-    #[serde(default)]
-    routing_learned_score: i64,
-    #[serde(default)]
-    routing_launch_count: u64,
-    #[serde(default)]
-    routing_success_count: u64,
-    #[serde(default)]
-    routing_failure_count: u64,
-    routing_last_selected_at: String,
-    routing_last_success_at: String,
-    routing_last_failure_at: String,
-    #[serde(default)]
-    routing_live_pressure_score: i64,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    routing_score_summary: String,
 }
 
 #[derive(Clone, Debug)]
