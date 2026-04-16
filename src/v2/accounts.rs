@@ -201,7 +201,18 @@ fn canonical_lane_record_key(
     if let Some(probe) = fresh_probes.get(&account.key)
         && !probe.record_key.trim().is_empty()
     {
-        return probe.record_key.trim().to_string();
+        // Scope the probe's record_key with the account's workspace_key
+        // so two accounts that share an identity/plan (and therefore a
+        // probe record_key) but live in different workspaces are not
+        // silently merged into one canonical lane. Without the suffix,
+        // `canonicalize_native_accounts` would pick a single winner and
+        // the other workspace would disappear from the roster.
+        let record_key = probe.record_key.trim();
+        let workspace_key = account.metadata.workspace_key.trim();
+        if workspace_key.is_empty() {
+            return record_key.to_string();
+        }
+        return format!("{record_key}::{workspace_key}");
     }
     account_record_key(account)
 }
@@ -527,7 +538,14 @@ fn account_is_native(meta: &AccountMetadata) -> bool {
 }
 
 fn account_is_paid_lane(meta: &AccountMetadata) -> bool {
-    !matches!(metadata_lane_key(meta).as_str(), "" | "unknown" | "free")
+    // Only exclude accounts that are *known* to be on the free plan.
+    // An empty or "unknown" `lane_key` means the account hasn't been
+    // probed/classified yet (e.g. a brand-new fresh_login before its
+    // first app-server probe completes) — excluding those would hide
+    // just-added accounts from selection until their next probe run.
+    // Downstream `build_candidates_with_runtime_usage` rejects them if
+    // the probe later confirms they're free.
+    metadata_lane_key(meta).as_str() != "free"
 }
 
 impl AccountMetadata {
