@@ -63,6 +63,8 @@ mod quota_cache;
 mod quota_evidence;
 #[path = "codex_account/symlinks.rs"]
 mod symlinks;
+#[path = "codex_account/tool_paths.rs"]
+mod tool_paths;
 
 use account_home::{
     ensure_account_shell_bashrc, ensure_account_shell_zdotdir, ensure_shared_config,
@@ -116,6 +118,7 @@ use quota_evidence::{
     CachedQuotaMatchKind, CachedQuotaSummary, evidence_rank, evidence_tag, match_kind_is_verified,
 };
 use symlinks::read_link_target;
+use tool_paths::{find_command, quota_tool, usage_tool};
 
 #[derive(Parser, Debug)]
 #[command(name = "codex-account")]
@@ -2032,31 +2035,6 @@ fn codex_auth_binary(env: &Env) -> Result<PathBuf> {
         }
     }
     find_rust_binary(env, "codex-auth")
-}
-
-fn find_command(name: &str) -> Result<PathBuf> {
-    which::which(name).with_context(|| format!("failed to locate {name}"))
-}
-
-fn quota_tool() -> Option<PathBuf> {
-    env::var("CODEX_QUOTA_TOOL")
-        .ok()
-        .map(PathBuf::from)
-        .or_else(|| cliproxy_repo_home().map(|path| path.join("codex-usage")))
-}
-
-fn usage_tool(live: bool) -> Option<PathBuf> {
-    if live {
-        env::var("AI_USAGE_LIVE_TOOL")
-            .ok()
-            .map(PathBuf::from)
-            .or_else(|| cliproxy_repo_home().map(|path| path.join("ai-usage-live")))
-    } else {
-        env::var("AI_USAGE_TOOL")
-            .ok()
-            .map(PathBuf::from)
-            .or_else(|| cliproxy_repo_home().map(|path| path.join("ai-usage")))
-    }
 }
 
 fn codex_env_command(env: &Env, account: &str) -> Result<Command> {

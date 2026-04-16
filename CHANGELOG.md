@@ -8,6 +8,14 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — small tool-path resolvers
+  (`find_command`, `quota_tool`, `usage_tool`) move into a new
+  `src/bin/codex_account/tool_paths.rs` sibling module. Adds 2 unit
+  tests covering `find_command` error path and `quota_tool` env
+  override precedence. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — account-home provisioning
   (`ensure_shared_config`, `ensure_shared_runtime_home`,
   `preferred_interactive_shell`, `ensure_account_shell_zdotdir`,
