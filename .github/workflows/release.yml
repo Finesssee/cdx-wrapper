@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install cross (linux-aarch64)
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: cargo install cross --locked
+
+      - name: Build binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          bins=(codex-account codex-auth codex-session cdx-panel droid-account cdx cdxr)
+          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
+            for b in "${bins[@]}"; do cross build --release --target ${{ matrix.target }} --bin "$b"; done
+          else
+            for b in "${bins[@]}"; do cargo build --release --target ${{ matrix.target }} --bin "$b"; done
+          fi
+
+      - name: Package archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME:-${{ github.event.inputs.tag }}}"
+          name="cdx-wrapper-${tag}-${{ matrix.target }}"
+          staging="$RUNNER_TEMP/$name"
+          mkdir -p "$staging"
+          ext=""
+          if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
+          for b in codex-account codex-auth codex-session cdx-panel droid-account cdx cdxr; do
+            cp "target/${{ matrix.target }}/release/${b}${ext}" "$staging/"
+          done
+          cp README.md LICENSE CHANGELOG.md "$staging/"
+          cd "$RUNNER_TEMP"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a "${name}.zip" "$name" > /dev/null
+            archive="${name}.zip"
+          else
+            tar czf "${name}.tar.gz" "$name"
+            archive="${name}.tar.gz"
+          fi
+          sha256sum "$archive" > "${archive}.sha256" 2>/dev/null || shasum -a 256 "$archive" > "${archive}.sha256"
+          echo "ARCHIVE=$RUNNER_TEMP/$archive" >> "$GITHUB_ENV"
+          echo "CHECKSUM=$RUNNER_TEMP/${archive}.sha256" >> "$GITHUB_ENV"
+
+      - name: Upload release asset
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: |
+            ${{ env.ARCHIVE }}
+            ${{ env.CHECKSUM }}
+          generate_release_notes: true
