@@ -8,6 +8,18 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — pressure / app-server summary
+  helpers (`render_app_server_summary`,
+  `apply_*_to_account_records`, `combined_pressure_score`,
+  `render_combined_pressure_summary`,
+  `render_session_pressure_summary`, `render_process_pressure_summary`,
+  `render_recent_activity_summary`, `app_server_instance_is_live`,
+  `app_server_instance_is_connection`) move into a new
+  `src/bin/codex_account/pressure.rs` sibling module. No behavior
+  change.
+
+### Changed
+
 - `codex-account`: continue A1 split — `codex_env_command` moves into
   a new `src/bin/codex_account/env_command.rs` sibling module. No
   behavior change.
