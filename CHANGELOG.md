@@ -8,6 +8,16 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — binary path helpers
+  (`current_binary`, `detect_repo_root`, `legacy_wrapper_path`,
+  `find_rust_binary`, `build_release_binaries`, `detect_bin_dir`,
+  `default_bin_dir`, `binary_name`, `codex_session_binary`,
+  `codex_auth_binary`) move into a new
+  `src/bin/codex_account/binaries.rs` sibling module. No behavior
+  change.
+
+### Changed
+
 - `codex-account`: continue A1 split — shared-auth login identity.
   `SharedAuthLoginIdentity`, `shared_auth_login_identity` (the JWT
   claims decoder), and `reconcile_login_account` (the marker
