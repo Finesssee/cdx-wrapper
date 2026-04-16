@@ -8,6 +8,16 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — 8 AccountRecord helper
+  functions move from the monolith into `src/bin/codex_account/dto.rs`
+  next to the `AccountRecord` type they operate on: `row_is_route_blocked`,
+  `filter_active_account_records`, `rendered_remaining_percent`,
+  `account_record_state_rank`, `account_record_quota_rank`,
+  `account_record_auth_source_rank`, `choose_preferred_account_record`,
+  and `collapse_duplicate_account_records`. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — 15 cliproxy-usage helper
   functions move from the monolith into
   `src/bin/codex_account/cliproxy_usage.rs` next to the snapshot DTOs:

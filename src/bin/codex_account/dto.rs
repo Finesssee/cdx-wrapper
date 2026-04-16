@@ -142,6 +142,107 @@ pub(super) struct AccountRecord {
     pub(super) routing_score_summary: String,
 }
 
+pub(super) fn row_is_route_blocked(row: &AccountRecord) -> bool {
+    !row.route_blocked_reason.trim().is_empty()
+}
+
+pub(super) fn filter_active_account_records(rows: Vec<AccountRecord>) -> Vec<AccountRecord> {
+    rows.into_iter()
+        .filter(|row| !row_is_route_blocked(row))
+        .collect::<Vec<_>>()
+}
+
+pub(super) fn rendered_remaining_percent(value: &str) -> i32 {
+    value
+        .trim()
+        .strip_suffix('%')
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(-1)
+}
+
+pub(super) fn account_record_state_rank(state: &str) -> i32 {
+    match state {
+        "OK" => 4,
+        "WARN" => 3,
+        "FREE" => 2,
+        "STOP" => 1,
+        "SAVED" | "ERR" | "" => 0,
+        _ => 0,
+    }
+}
+
+pub(super) fn account_record_quota_rank(row: &AccountRecord) -> (i32, i32, i32, i32) {
+    let seven = rendered_remaining_percent(&row.quota_7d);
+    let five = rendered_remaining_percent(&row.quota_5h);
+    (
+        account_record_state_rank(&row.quota_state),
+        (seven >= 0) as i32,
+        seven,
+        five,
+    )
+}
+
+pub(super) fn account_record_auth_source_rank(row: &AccountRecord) -> i32 {
+    match row.auth_source.trim().to_ascii_lowercase().as_str() {
+        "fresh_login" | "native_login" => 4,
+        "cliproxy_import" | "bootstrap_import" => 0,
+        _ => 2,
+    }
+}
+
+pub(super) fn choose_preferred_account_record(group: Vec<AccountRecord>) -> AccountRecord {
+    group
+        .into_iter()
+        .max_by(|left, right| {
+            (
+                left.active,
+                left.touched,
+                left.favorite,
+                left.proven_lane,
+                account_record_auth_source_rank(left),
+                account_record_quota_rank(left),
+                left.note != "proxy",
+                left.note.contains("cli-proxy-plus"),
+                !left.route_blocked_reason.is_empty(),
+                !left.last_known_plan_type.is_empty(),
+                std::cmp::Reverse(left.account.len()),
+                std::cmp::Reverse(left.account.as_str()),
+            )
+                .cmp(&(
+                    right.active,
+                    right.touched,
+                    right.favorite,
+                    right.proven_lane,
+                    account_record_auth_source_rank(right),
+                    account_record_quota_rank(right),
+                    right.note != "proxy",
+                    right.note.contains("cli-proxy-plus"),
+                    !right.route_blocked_reason.is_empty(),
+                    !right.last_known_plan_type.is_empty(),
+                    std::cmp::Reverse(right.account.len()),
+                    std::cmp::Reverse(right.account.as_str()),
+                ))
+        })
+        .expect("account group should not be empty")
+}
+
+pub(super) fn collapse_duplicate_account_records(rows: Vec<AccountRecord>) -> Vec<AccountRecord> {
+    let mut grouped = std::collections::BTreeMap::<String, Vec<AccountRecord>>::new();
+    let mut visible = Vec::new();
+
+    for row in rows {
+        let key = row.account.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            visible.push(row);
+        } else {
+            grouped.entry(key).or_default().push(row);
+        }
+    }
+
+    visible.extend(grouped.into_values().map(choose_preferred_account_record));
+    visible
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
