@@ -2,10 +2,12 @@ use anyhow::{Result, bail};
 
 use cdx_wrapper::v2::{
     Env,
-    accounts::discover,
+    accounts::discover_native,
+    activity::record_account_touch,
     cliproxy::load_snapshot,
     launch::{activate_account, ensure_shared_codex, native_codex_exists, run_codex},
     selector::{build_candidates, select_account},
+    sessions::{latest_marker, pin_recent_session_for_account},
 };
 
 fn main() -> Result<()> {
@@ -15,16 +17,25 @@ fn main() -> Result<()> {
         bail!("native codex binary not found in PATH");
     }
 
-    let accounts = discover(&env)?;
+    let accounts = discover_native(&env)?;
     if accounts.is_empty() {
         bail!("no usable codex accounts found");
     }
     let snapshot = load_snapshot(&env)?;
-    let candidates = build_candidates(accounts, &snapshot);
+    let candidates = build_candidates(&env, accounts, &snapshot);
     let selected = select_account(&env, &candidates)?
         .ok_or_else(|| anyhow::anyhow!("no selectable account available"))?;
     activate_account(&env, &selected.account)?;
+    record_account_touch(&env, &selected.account.key)?;
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let code = run_codex(&env, &args)?;
+    let before_marker = latest_marker(&env)?;
+    let code = run_codex(
+        &env,
+        &selected.account.key,
+        &args,
+        before_marker.clone(),
+        None,
+    )?;
+    pin_recent_session_for_account(&env, &selected.account.key, before_marker, None)?;
     std::process::exit(code);
 }

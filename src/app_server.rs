@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AppServerRateWindow {
@@ -151,11 +152,11 @@ pub fn load_instances(base_home: &Path) -> Result<Vec<AppServerInstanceLedger>> 
         if path.extension().and_then(|value| value.to_str()) != Some("json") {
             continue;
         }
-        if let Ok(text) = fs::read_to_string(&path)
-            && let Ok(ledger) = serde_json::from_str::<AppServerInstanceLedger>(&text)
-        {
-            ledgers.push(ledger);
-        }
+        let text = fs::read_to_string(&path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        let ledger = serde_json::from_str::<AppServerInstanceLedger>(&text)
+            .with_context(|| format!("failed to parse ledger {}", path.display()))?;
+        ledgers.push(ledger);
     }
     Ok(ledgers)
 }
@@ -169,10 +170,44 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
     }
-    let tmp = path.with_extension("json.tmp");
+    let nonce = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let file_name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("state.json");
+    let tmp = path.with_file_name(format!(".{file_name}.tmp-{}-{nonce}", process::id()));
     fs::write(&tmp, format!("{}\n", serde_json::to_string_pretty(value)?))
         .with_context(|| format!("failed to write {}", tmp.display()))?;
     fs::rename(&tmp, path)
         .with_context(|| format!("failed to move {} to {}", tmp.display(), path.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_base(name: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock drift")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("cdx-app-server-{name}-{nonce}"));
+        fs::create_dir_all(&path).expect("create temp base");
+        path
+    }
+
+    #[test]
+    fn load_instances_surfaces_invalid_ledgers() {
+        let base = temp_base("invalid-ledger");
+        let path = instance_path(&base, "broken");
+        fs::create_dir_all(path.parent().expect("instances dir")).expect("mkdir");
+        fs::write(&path, "{not-json}\n").expect("write invalid ledger");
+
+        let err = load_instances(&base).expect_err("invalid ledger should fail");
+        assert!(err.to_string().contains("failed to parse ledger"));
+
+        let _ = fs::remove_dir_all(base);
+    }
 }

@@ -19,13 +19,14 @@ use cdx_wrapper::{
         AppServerRateLimitSnapshot, AppServerRateWindow, AppServerThreadSummary, instance_path,
         load_instances, load_probe, now_rfc3339, probe_path, write_instance, write_probe,
     },
-    codex_shell_init, default_base_home,
+    codex_shell_init, default_base_home, ensure_owner_only_file, resolve_real_codex_bin,
     runtime_health::{CleanupMode, RuntimeHealthReport},
+    v2::{activity, process_usage as v2_process_usage, sessions as v2_sessions},
 };
 use chrono::{DateTime, Local, Utc};
 use clap::{CommandFactory, Parser, Subcommand};
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use tungstenite::accept_hdr;
 use tungstenite::handshake::server::{ErrorResponse, Request as WsRequest, Response as WsResponse};
@@ -83,6 +84,8 @@ enum Commands {
     List {
         #[arg(long)]
         json: bool,
+        #[arg(long)]
+        all: bool,
     },
     Resolve {
         account: String,
@@ -114,6 +117,11 @@ enum Commands {
     Cleanup {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
+    },
+    #[command(hide = true)]
+    RuntimeCleanup {
+        #[arg(long)]
+        quiet: bool,
     },
     SyncSessionNames {
         #[arg(long)]
@@ -178,6 +186,19 @@ enum Commands {
     AppServerDiscover {
         #[arg(long)]
         json: bool,
+    },
+    AppServerUsage {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        include_discovered: bool,
+        #[arg(long)]
+        managed_only: bool,
+        #[arg(long)]
+        active_only: bool,
+        accounts: Vec<String>,
     },
     Shell {
         account: String,
@@ -422,7 +443,6 @@ const SPECIAL_FRONTDOOR_SHIMS: &[&str] = &["cdxresume", "cdxp"];
 
 #[derive(Clone, Debug)]
 enum AppServerWsAuth {
-    None,
     CapabilityToken { token: String },
 }
 
@@ -438,6 +458,8 @@ struct Metadata {
     label: String,
     email: String,
     account_id: String,
+    auth_source: String,
+    imported_from: String,
     identity_key: String,
     workspace_key: String,
     workspace_title: String,
@@ -561,7 +583,16 @@ struct QuotaPrewarmState {
     pid: Option<u32>,
 }
 
-type SmartResumeCandidate = (String, i32, i64, i64, i32, String);
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct RuntimeCleanupState {
+    started_at: String,
+    #[serde(default)]
+    pid: Option<u32>,
+    #[serde(default)]
+    trigger_source: String,
+}
+
+type SmartResumeCandidate = (String, i32, i64, i64, i64, i64, i32, String);
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct McpReportPayload {
@@ -579,6 +610,16 @@ struct AccountRecord {
     account: String,
     label: String,
     email: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    auth_source: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    identity_key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    workspace_key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    workspace_title: String,
+    #[serde(default)]
+    proven_lane: bool,
     note: String,
     favorite: bool,
     active: bool,
@@ -592,6 +633,67 @@ struct AccountRecord {
     free_plan_since: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     route_blocked_reason: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    quota_state: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    quota_5h: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    quota_7d: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    quota_5h_reset: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    quota_7d_reset: String,
+    #[serde(default)]
+    app_server_live_sockets: u64,
+    #[serde(default)]
+    app_server_listeners: u64,
+    #[serde(default)]
+    app_server_managed_instances: u64,
+    #[serde(default)]
+    app_server_stdio_instances: u64,
+    #[serde(default)]
+    app_server_ws_instances: u64,
+    #[serde(default)]
+    app_server_unmanaged_total: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    app_server_summary: String,
+    #[serde(default)]
+    recent_hot_activity: u64,
+    #[serde(default)]
+    recent_warm_activity: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    recent_activity_summary: String,
+    #[serde(default)]
+    active_hot_sessions: u64,
+    #[serde(default)]
+    active_warm_sessions: u64,
+    #[serde(default)]
+    pinned_sessions: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    session_pressure_summary: String,
+    #[serde(default)]
+    live_codex_processes: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    process_pressure_summary: String,
+    #[serde(default)]
+    combined_pressure_score: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    combined_pressure_summary: String,
+    #[serde(default)]
+    routing_learned_score: i64,
+    #[serde(default)]
+    routing_launch_count: u64,
+    #[serde(default)]
+    routing_success_count: u64,
+    #[serde(default)]
+    routing_failure_count: u64,
+    routing_last_selected_at: String,
+    routing_last_success_at: String,
+    routing_last_failure_at: String,
+    #[serde(default)]
+    routing_live_pressure_score: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    routing_score_summary: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -604,22 +706,31 @@ struct CliproxyUsageSnapshot {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct CliproxyUsageAccount {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_or_default")]
     identity: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_or_default")]
     _account_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_or_default")]
     email: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_or_default")]
     label: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_or_default")]
     source_account: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_or_default")]
     _expired: String,
+    #[serde(default, deserialize_with = "deserialize_cliproxy_quota_or_default")]
     quota: CliproxyUsageQuota,
-    #[serde(default, rename = "planType")]
+    #[serde(
+        default,
+        rename = "planType",
+        deserialize_with = "deserialize_string_or_default"
+    )]
     plan_type: String,
-    #[serde(default, rename = "planTier")]
+    #[serde(
+        default,
+        rename = "planTier",
+        deserialize_with = "deserialize_string_or_default"
+    )]
     plan_tier: String,
     #[serde(default)]
     alerts: Vec<String>,
@@ -639,6 +750,22 @@ struct CliproxyUsageQuota {
     primary_window: Option<CliproxyUsageWindow>,
     #[serde(default)]
     secondary_window: Option<CliproxyUsageWindow>,
+}
+
+fn deserialize_cliproxy_quota_or_default<'de, D>(
+    deserializer: D,
+) -> std::result::Result<CliproxyUsageQuota, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<CliproxyUsageQuota>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_string_or_default<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -670,6 +797,8 @@ struct PickerRow {
     seven_remaining: i64,
     state_rank: i32,
     evidence_rank: i32,
+    learned_score: i64,
+    live_pressure_score: i64,
     lane_key: String,
     identity_key: String,
     multi_lane_identity: bool,
@@ -683,6 +812,30 @@ struct PickerState {
     quota_fresh: bool,
     free_hidden: usize,
     rows: Vec<PickerRow>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct RoutingMemory {
+    #[serde(default)]
+    accounts: std::collections::BTreeMap<String, RoutingAccountMemory>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct RoutingAccountMemory {
+    #[serde(default)]
+    launch_count: u64,
+    #[serde(default)]
+    success_count: u64,
+    #[serde(default)]
+    failure_count: u64,
+    #[serde(default)]
+    trust_score_milli: i64,
+    #[serde(default)]
+    last_selected_at: String,
+    #[serde(default)]
+    last_success_at: String,
+    #[serde(default)]
+    last_failure_at: String,
 }
 
 const SOURCE_BLOCK_START: &str = "# >>> cdx-wrapper >>>";
@@ -742,12 +895,16 @@ fn run() -> Result<ExitCode> {
             )?;
             Ok(ExitCode::SUCCESS)
         }
-        Some(Commands::List { json }) => {
+        Some(Commands::List { json, all }) => {
             if json {
-                let rows = account_records(&env)?;
+                let rows = if all {
+                    account_records_all(&env)?
+                } else {
+                    account_records(&env)?
+                };
                 println!("{}", serde_json::to_string_pretty(&rows)?);
             } else {
-                print_account_list(&env)?;
+                print_account_list(&env, all)?;
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -801,6 +958,10 @@ fn run() -> Result<ExitCode> {
         Some(Commands::Usage { args }) => run_usage(&env, args),
         Some(Commands::McpStatus { args }) => run_session_passthrough(&env, "mcp-status", args),
         Some(Commands::Cleanup { args }) => run_cleanup(&env, args),
+        Some(Commands::RuntimeCleanup { quiet }) => {
+            run_runtime_cleanup(&env, quiet)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Some(Commands::SyncSessionNames { refresh_bad }) => {
             let mut args = Vec::new();
             if refresh_bad {
@@ -843,8 +1004,11 @@ fn run() -> Result<ExitCode> {
             }
             let status = fallback_to_legacy(&env, args)?;
             if status == ExitCode::SUCCESS {
-                let probe_target = active_account(&env).or_else(|| touched_account(&env));
+                let probe_target = reconcile_login_account(&env)?
+                    .or_else(|| active_account(&env))
+                    .or_else(|| touched_account(&env));
                 if let Some(probe_target) = probe_target {
+                    let _ = mark_account_fresh_login(&env, &probe_target);
                     let _ = refresh_app_server_probe(&env, &probe_target);
                 }
             }
@@ -858,6 +1022,22 @@ fn run() -> Result<ExitCode> {
             accounts,
         }) => run_app_server_probe_command(&env, all, json, force, max_age_secs, accounts),
         Some(Commands::AppServerDiscover { json }) => run_app_server_discover_command(&env, json),
+        Some(Commands::AppServerUsage {
+            all,
+            json,
+            include_discovered,
+            managed_only,
+            active_only,
+            accounts,
+        }) => run_app_server_usage_command(
+            &env,
+            all,
+            json,
+            include_discovered,
+            managed_only,
+            active_only,
+            accounts,
+        ),
         Some(Commands::Shell { account }) => run_shell(&env, &account),
         Some(Commands::Clone { account, new_label }) => fallback_to_legacy(
             &env,
@@ -947,9 +1127,12 @@ fn should_auto_import_cliproxy(command: Option<&Commands>) -> bool {
         Some(Commands::ShellInit { .. })
             | Some(Commands::Install { .. })
             | Some(Commands::Uninstall { .. })
+            | Some(Commands::Login { .. })
+            | Some(Commands::RuntimeCleanup { .. })
             | Some(Commands::ImportCliproxy { .. })
             | Some(Commands::AppServerProbe { .. })
             | Some(Commands::AppServerDiscover { .. })
+            | Some(Commands::AppServerUsage { .. })
     )
 }
 
@@ -1077,6 +1260,16 @@ fn read_metadata(path: &Path) -> Metadata {
             .to_string(),
         account_id: value
             .get("account_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        auth_source: value
+            .get("auth_source")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        imported_from: value
+            .get("imported_from")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
@@ -1243,6 +1436,8 @@ fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
     object.insert("label".to_string(), Value::String(metadata.label.clone()));
     object.insert("email".to_string(), Value::String(metadata.email.clone()));
     upsert_metadata_string(object, "account_id", &metadata.account_id);
+    upsert_metadata_string(object, "auth_source", &metadata.auth_source);
+    upsert_metadata_string(object, "imported_from", &metadata.imported_from);
     upsert_metadata_string(object, "identity_key", &metadata.identity_key);
     upsert_metadata_string(object, "workspace_key", &metadata.workspace_key);
     upsert_metadata_string(object, "workspace_title", &metadata.workspace_title);
@@ -1302,18 +1497,12 @@ fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
             Value::String(metadata.last_plan_seen_at.clone()),
         );
     }
-    if !metadata.free_plan_since.is_empty() {
-        object.insert(
-            "free_plan_since".to_string(),
-            Value::String(metadata.free_plan_since.clone()),
-        );
-    }
-    if !metadata.route_blocked_reason.is_empty() {
-        object.insert(
-            "route_blocked_reason".to_string(),
-            Value::String(metadata.route_blocked_reason.clone()),
-        );
-    }
+    upsert_metadata_string(object, "free_plan_since", &metadata.free_plan_since);
+    upsert_metadata_string(
+        object,
+        "route_blocked_reason",
+        &metadata.route_blocked_reason,
+    );
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -1329,6 +1518,7 @@ fn upsert_metadata_string(object: &mut Map<String, Value>, key: &str, value: &st
     }
 }
 
+#[allow(clippy::if_same_then_else)]
 fn normalize_lane_key(value: &str) -> String {
     let raw = value.trim().to_ascii_lowercase();
     if raw.contains("business") {
@@ -1340,7 +1530,7 @@ fn normalize_lane_key(value: &str) -> String {
         || raw.starts_with("pro-")
         || raw.ends_with("-pro")
     {
-        "pro".to_string()
+        "plus".to_string()
     } else if raw.contains("plus") {
         "plus".to_string()
     } else if raw.contains("free") {
@@ -1457,6 +1647,33 @@ fn metadata_workspace_title(meta: &Metadata) -> String {
     meta.workspace_title.trim().to_string()
 }
 
+fn metadata_is_imported(meta: &Metadata) -> bool {
+    !meta.imported_from.trim().is_empty()
+        || matches!(
+            meta.auth_source.trim().to_ascii_lowercase().as_str(),
+            "cliproxy_import" | "bootstrap_import"
+        )
+}
+
+fn metadata_identity_strength(meta: &Metadata) -> i32 {
+    let identity = meta.identity_key.trim();
+    if identity.is_empty() {
+        0
+    } else if identity.starts_with("email:") {
+        1
+    } else {
+        2
+    }
+}
+
+fn metadata_auth_source_rank(meta: &Metadata) -> i32 {
+    match meta.auth_source.trim().to_ascii_lowercase().as_str() {
+        "fresh_login" | "native_login" => 4,
+        "cliproxy_import" | "bootstrap_import" => 0,
+        _ => 2,
+    }
+}
+
 fn metadata_identity_key(meta: &Metadata) -> String {
     if !meta.identity_key.trim().is_empty() {
         meta.identity_key.trim().to_string()
@@ -1477,9 +1694,7 @@ fn metadata_lane_key(meta: &Metadata) -> String {
         normalized_metadata_entitlements(meta)
             .into_iter()
             .max_by(|left, right| {
-                left.lane_last_confirmed_at
-                    .cmp(&right.lane_last_confirmed_at)
-                    .then(left.entitlement_key.cmp(&right.entitlement_key))
+                metadata_entitlement_rank(left).cmp(&metadata_entitlement_rank(right))
             })
     {
         entitlement.lane_key
@@ -1489,6 +1704,78 @@ fn metadata_lane_key(meta: &Metadata) -> String {
         normalize_lane_key(&meta.last_known_plan_type)
     } else {
         "unknown".to_string()
+    }
+}
+
+fn metadata_entitlement_rank(entitlement: &MetadataEntitlement) -> (i32, i32, i32, &str, &str) {
+    let lane_rank = match entitlement.lane_key.as_str() {
+        "business" => 6,
+        "team" => 5,
+        "plus" => 4,
+        "pro" => 3,
+        "free" => 2,
+        "unknown" => 1,
+        _ => 0,
+    };
+    let workspace_rank = (!entitlement.workspace_key.trim().is_empty()) as i32;
+    let source_rank = match entitlement.lane_source.trim() {
+        "app_server" => 4,
+        "cliproxy_snapshot" => 3,
+        "cliproxy_lane_import" => 2,
+        "quota_cache" => 1,
+        _ => 0,
+    };
+    (
+        lane_rank,
+        workspace_rank,
+        source_rank,
+        entitlement.lane_last_confirmed_at.as_str(),
+        entitlement.entitlement_key.as_str(),
+    )
+}
+
+fn lane_is_paid(lane_key: &str) -> bool {
+    matches!(
+        normalize_lane_key(lane_key).as_str(),
+        "business" | "team" | "plus" | "pro"
+    )
+}
+
+fn lane_source_is_authoritative_paid(source: &str) -> bool {
+    matches!(source.trim(), "app_server" | "auth_claim")
+}
+
+fn metadata_has_newer_paid_authority(meta: &Metadata, quota_verified_at: Option<&str>) -> bool {
+    let quota_verified_at = quota_verified_at.and_then(parse_rfc3339_utc);
+
+    let mut paid_authority_times = Vec::new();
+    if lane_is_paid(&meta.last_known_plan_type)
+        && lane_source_is_authoritative_paid(&meta.lane_source)
+    {
+        if let Some(verified_at) = parse_rfc3339_utc(&meta.last_plan_seen_at)
+            .or_else(|| parse_rfc3339_utc(&meta.lane_last_confirmed_at))
+        {
+            paid_authority_times.push(verified_at);
+        }
+    }
+    for entitlement in normalized_metadata_entitlements(meta) {
+        if lane_is_paid(&entitlement.lane_key)
+            && lane_source_is_authoritative_paid(&entitlement.lane_source)
+            && let Some(verified_at) = parse_rfc3339_utc(&entitlement.lane_last_confirmed_at)
+        {
+            paid_authority_times.push(verified_at);
+        }
+    }
+
+    if paid_authority_times.is_empty() {
+        return false;
+    }
+
+    match quota_verified_at {
+        Some(quota_verified_at) => paid_authority_times
+            .into_iter()
+            .any(|verified_at| verified_at >= quota_verified_at),
+        None => true,
     }
 }
 
@@ -1527,11 +1814,120 @@ fn metadata_lane_authority_rank(meta: &Metadata) -> i32 {
     }
 }
 
+fn should_inherit_sibling_scope(lane_key: &str, scoped_sibling_count: usize) -> bool {
+    lane_key == "plus" || scoped_sibling_count == 1
+}
+
+fn canonical_lane_sibling(env: &Env, account: &str, meta: &Metadata) -> Option<Metadata> {
+    let email = meta.email.trim().to_ascii_lowercase();
+    let lane_key = metadata_lane_key(meta);
+    if email.is_empty() || lane_key.is_empty() || lane_key == "unknown" {
+        return None;
+    }
+
+    let mut siblings = list_accounts(env)
+        .ok()?
+        .into_iter()
+        .filter(|candidate| candidate != account)
+        .filter_map(|candidate| {
+            let sibling = read_metadata(&env.metadata_file(&candidate));
+            (sibling.email.trim().eq_ignore_ascii_case(&email)
+                && metadata_lane_key(&sibling) == lane_key)
+                .then_some(sibling)
+        })
+        .collect::<Vec<_>>();
+
+    if siblings.is_empty() {
+        return None;
+    }
+
+    let scoped_sibling_count = siblings
+        .iter()
+        .filter(|sibling| !sibling.workspace_key.trim().is_empty())
+        .count();
+    if !should_inherit_sibling_scope(&lane_key, scoped_sibling_count) {
+        return None;
+    }
+
+    siblings.sort_by(|left, right| {
+        (
+            !left.workspace_key.trim().is_empty(),
+            metadata_identity_strength(left),
+            metadata_is_imported(left),
+            metadata_auth_source_rank(left),
+            left.last_plan_seen_at.as_str(),
+            left.lane_last_confirmed_at.as_str(),
+            left.last_used_at.as_str(),
+        )
+            .cmp(&(
+                !right.workspace_key.trim().is_empty(),
+                metadata_identity_strength(right),
+                metadata_is_imported(right),
+                metadata_auth_source_rank(right),
+                right.last_plan_seen_at.as_str(),
+                right.lane_last_confirmed_at.as_str(),
+                right.last_used_at.as_str(),
+            ))
+    });
+    siblings.pop()
+}
+
+fn inherit_canonical_lane_metadata(env: &Env, account: &str, next: &mut Metadata) {
+    let lane_key = metadata_lane_key(next);
+    let Some(sibling) = canonical_lane_sibling(env, account, next) else {
+        return;
+    };
+
+    if (next.identity_key.trim().is_empty() || next.identity_key.trim().starts_with("email:"))
+        && !sibling.identity_key.trim().is_empty()
+    {
+        next.identity_key = sibling.identity_key.trim().to_string();
+    }
+    if next.workspace_key.trim().is_empty() && !sibling.workspace_key.trim().is_empty() {
+        next.workspace_key = sibling.workspace_key.trim().to_string();
+        next.workspace_title = sibling.workspace_title.trim().to_string();
+    }
+    if next.label.trim().is_empty() && !sibling.label.trim().is_empty() {
+        next.label = sibling.label.trim().to_string();
+    }
+
+    if !next.workspace_key.trim().is_empty() && !lane_key.is_empty() && lane_key != "unknown" {
+        let workspace = WorkspaceHint {
+            key: next.workspace_key.clone(),
+            title: next.workspace_title.clone(),
+        };
+        let lane_source = if next.lane_source.trim().is_empty() {
+            "canonical_sibling".to_string()
+        } else {
+            next.lane_source.clone()
+        };
+        let confirmed_at = if next.lane_last_confirmed_at.trim().is_empty() {
+            next.last_plan_seen_at.clone()
+        } else {
+            next.lane_last_confirmed_at.clone()
+        };
+        let plan_type = if next.last_known_plan_type.trim().is_empty() {
+            lane_key.clone()
+        } else {
+            next.last_known_plan_type.clone()
+        };
+        upsert_metadata_entitlement(
+            next,
+            &lane_key,
+            &workspace,
+            &lane_source,
+            &confirmed_at,
+            &plan_type,
+        );
+    }
+}
+
 fn choose_visible_account_meta(group: Vec<ResolvedAccountMeta>) -> ResolvedAccountMeta {
     group
         .into_iter()
         .max_by(|left, right| {
             (
+                metadata_auth_source_rank(&left.metadata),
                 metadata_lane_authority_rank(&left.metadata),
                 !account_is_lane_shadow(&left.account),
                 !left.metadata.email.trim().is_empty(),
@@ -1543,6 +1939,7 @@ fn choose_visible_account_meta(group: Vec<ResolvedAccountMeta>) -> ResolvedAccou
                 std::cmp::Reverse(left.account.as_str()),
             )
                 .cmp(&(
+                    metadata_auth_source_rank(&right.metadata),
                     metadata_lane_authority_rank(&right.metadata),
                     !account_is_lane_shadow(&right.account),
                     !right.metadata.email.trim().is_empty(),
@@ -1617,6 +2014,188 @@ fn mark_account_used(env: &Env, account: &str) -> Result<()> {
     write_metadata(&path, &metadata)
 }
 
+fn mark_account_fresh_login(env: &Env, account: &str) -> Result<()> {
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let machine = current_machine();
+    update_metadata_map(&env.metadata_file(account), |object| {
+        object.insert(
+            "auth_source".to_string(),
+            Value::String("fresh_login".to_string()),
+        );
+        object.remove("imported_from");
+        object.remove("imported_at");
+        object.remove("import_source");
+        object.remove("import_source_path");
+        object.remove("source_account");
+        object.insert(
+            "last_login_machine".to_string(),
+            Value::String(machine.clone()),
+        );
+        object.insert("last_login_at".to_string(), Value::String(now.clone()));
+    })
+}
+
+#[derive(Clone, Debug, Default)]
+struct SharedAuthLoginIdentity {
+    email: String,
+    lane_key: String,
+    identity_key: String,
+    workspace_key: String,
+}
+
+fn shared_auth_login_identity(env: &Env) -> Result<Option<SharedAuthLoginIdentity>> {
+    let shared_auth_file = env.global_codex_dir.join("auth.json");
+    if !shared_auth_file.exists() {
+        return Ok(None);
+    }
+    let value: Value = serde_json::from_str(&fs::read_to_string(&shared_auth_file)?)
+        .with_context(|| format!("failed to parse {}", shared_auth_file.display()))?;
+    let token = value
+        .get("tokens")
+        .and_then(|tokens| tokens.get("id_token"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mut email = String::new();
+    let mut lane_key = String::new();
+    let mut identity_key = String::new();
+    let mut workspace_key = String::new();
+    if let Some(payload) = token.split('.').nth(1) {
+        let mut padded = payload.to_string();
+        while padded.len() % 4 != 0 {
+            padded.push('=');
+        }
+        if let Ok(decoded) = base64::engine::general_purpose::URL_SAFE.decode(padded.as_bytes())
+            && let Ok(claims) = serde_json::from_slice::<Value>(&decoded)
+        {
+            email = claims
+                .get("email")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if let Some(auth) = claims
+                .get("https://api.openai.com/auth")
+                .and_then(Value::as_object)
+            {
+                if let Some(user_id) = auth
+                    .get("chatgpt_user_id")
+                    .or_else(|| auth.get("chatgpt_account_user_id"))
+                    .or_else(|| auth.get("user_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    identity_key = format!("user:{user_id}");
+                }
+                lane_key = auth
+                    .get("chatgpt_plan_type")
+                    .and_then(Value::as_str)
+                    .map(normalize_lane_key)
+                    .unwrap_or_default();
+                if let Some(orgs) = auth.get("organizations").and_then(Value::as_array) {
+                    let selected = orgs
+                        .iter()
+                        .find(|org| org.get("is_default").and_then(Value::as_bool) == Some(true))
+                        .or_else(|| orgs.first());
+                    if let Some(selected) = selected {
+                        let org_id = selected
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or_default();
+                        let org_title = selected
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or_default();
+                        workspace_key = if !org_id.is_empty() {
+                            format!("org:{org_id}")
+                        } else if !org_title.is_empty() {
+                            format!("org-title:{}", org_title.to_ascii_lowercase())
+                        } else {
+                            String::new()
+                        };
+                    }
+                }
+            }
+        }
+    }
+    if email.is_empty() {
+        return Ok(None);
+    }
+    if identity_key.is_empty() {
+        identity_key = format!("email:{email}");
+    }
+    Ok(Some(SharedAuthLoginIdentity {
+        email,
+        lane_key,
+        identity_key,
+        workspace_key,
+    }))
+}
+
+fn reconcile_login_account(env: &Env) -> Result<Option<String>> {
+    let Some(login) = shared_auth_login_identity(env)? else {
+        return Ok(None);
+    };
+    let mut matches = list_accounts(env)?
+        .into_iter()
+        .filter_map(|account| {
+            let metadata = read_metadata(&env.metadata_file(&account));
+            let email = metadata.email.trim().to_ascii_lowercase();
+            if email != login.email {
+                return None;
+            }
+            Some((account, metadata))
+        })
+        .collect::<Vec<_>>();
+    if login.lane_key == "free" {
+        matches.retain(|(_, metadata)| metadata_lane_key(metadata) == "free");
+    }
+    if matches.is_empty() {
+        return Ok(None);
+    }
+    matches.sort_by(|left, right| {
+        let left_lane = normalize_lane_key(&left.1.lane_key);
+        let right_lane = normalize_lane_key(&right.1.lane_key);
+        let left_identity = metadata_identity_key(&left.1);
+        let right_identity = metadata_identity_key(&right.1);
+        let left_workspace = metadata_workspace_key(&left.1);
+        let right_workspace = metadata_workspace_key(&right.1);
+        (
+            !login.identity_key.is_empty() && left_identity == login.identity_key,
+            !login.workspace_key.is_empty() && left_workspace == login.workspace_key,
+            !login.lane_key.is_empty() && left_lane == login.lane_key,
+            metadata_auth_source_rank(&left.1),
+            metadata_lane_authority_rank(&left.1),
+            !metadata_is_imported(&left.1),
+            !left.1.workspace_key.trim().is_empty(),
+            left.1.lane_last_confirmed_at.as_str(),
+            left.0.as_str(),
+        )
+            .cmp(&(
+                !login.identity_key.is_empty() && right_identity == login.identity_key,
+                !login.workspace_key.is_empty() && right_workspace == login.workspace_key,
+                !login.lane_key.is_empty() && right_lane == login.lane_key,
+                metadata_auth_source_rank(&right.1),
+                metadata_lane_authority_rank(&right.1),
+                !metadata_is_imported(&right.1),
+                !right.1.workspace_key.trim().is_empty(),
+                right.1.lane_last_confirmed_at.as_str(),
+                right.0.as_str(),
+            ))
+    });
+    let chosen = matches
+        .into_iter()
+        .last()
+        .map(|(account, _)| account)
+        .expect("non-empty matches");
+    set_marker(&env.active_account_file, &chosen)?;
+    set_marker(&env.legacy_last_account_file, &chosen)?;
+    set_marker(&env.touched_account_file, &chosen)?;
+    Ok(Some(chosen))
+}
+
 fn list_accounts(env: &Env) -> Result<Vec<String>> {
     if !env.root.exists() {
         return Ok(Vec::new());
@@ -1642,10 +2221,9 @@ fn list_accounts(env: &Env) -> Result<Vec<String>> {
 fn physical_account_metas(env: &Env) -> Result<Vec<ResolvedAccountMeta>> {
     let mut rows = Vec::new();
     for account in list_accounts(env)? {
-        rows.push(ResolvedAccountMeta {
-            metadata: read_metadata(&env.metadata_file(&account)),
-            account,
-        });
+        let mut metadata = read_metadata(&env.metadata_file(&account));
+        inherit_canonical_lane_metadata(env, &account, &mut metadata);
+        rows.push(ResolvedAccountMeta { metadata, account });
     }
     Ok(rows)
 }
@@ -1834,9 +2412,44 @@ fn session_summary(env: &Env) -> Result<(usize, String)> {
     Ok((count, last))
 }
 
-fn cliproxy_usage_snapshot_path(env: &Env) -> PathBuf {
+fn cliproxy_usage_snapshot_candidates(env: &Env) -> Vec<PathBuf> {
     if let Ok(value) = env::var("CLIPROXY_CODEX_USAGE_SNAPSHOT") {
-        return PathBuf::from(value);
+        return vec![PathBuf::from(value)];
+    }
+    let mut candidates = Vec::new();
+    for candidate in [
+        env::var("CLIPROXY_STATE_HOME").ok().map(PathBuf::from),
+        env::var("CLIPROXY_REPO_HOME").ok().map(PathBuf::from),
+        env::var("CLIPROXY_HOME").ok().map(PathBuf::from),
+        Some(env.base_home.join("cli-proxy-plus")),
+        Some(env.base_home.join("Developer").join("cli-proxy-plus")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        candidates.push(candidate.join("logs").join("codex-usage.latest.json"));
+    }
+    candidates.sort();
+    candidates.dedup();
+    candidates
+}
+
+fn cliproxy_usage_snapshot_path(env: &Env) -> PathBuf {
+    if let Some(path) = cliproxy_usage_snapshot_candidates(env)
+        .into_iter()
+        .filter(|path| path.exists())
+        .max_by(|left, right| {
+            quota_cache_candidate_score(left)
+                .cmp(&quota_cache_candidate_score(right))
+                .then_with(|| {
+                    left.metadata()
+                        .and_then(|meta| meta.modified())
+                        .ok()
+                        .cmp(&right.metadata().and_then(|meta| meta.modified()).ok())
+                })
+        })
+    {
+        return path;
     }
     env.base_home
         .join("cli-proxy-plus")
@@ -1844,23 +2457,96 @@ fn cliproxy_usage_snapshot_path(env: &Env) -> PathBuf {
         .join("codex-usage.latest.json")
 }
 
-fn load_cliproxy_usage_snapshot(env: &Env) -> Option<CliproxyUsageSnapshot> {
-    let path = cliproxy_usage_snapshot_path(env);
-    let text = fs::read_to_string(path).ok()?;
-    serde_json::from_str::<CliproxyUsageSnapshot>(&text).ok()
+fn cliproxy_usage_account_has_live_quota(account: &CliproxyUsageAccount) -> bool {
+    account.quota.allowed.is_some()
+        || account.quota.limit_reached.is_some()
+        || account.quota.primary_window.is_some()
+        || account.quota.secondary_window.is_some()
 }
 
-fn cliproxy_route_blocked_reason(account: &CliproxyUsageAccount) -> String {
-    if account.quota.allowed == Some(false) {
-        return "blocked".to_string();
+fn cliproxy_usage_account_overlay_rank(
+    target: &CliproxyUsageAccount,
+    donor: &CliproxyUsageAccount,
+) -> Option<(i32, bool)> {
+    if !cliproxy_usage_account_has_live_quota(donor) {
+        return None;
     }
-    if account.quota.limit_reached == Some(true) {
-        return "limit_reached".to_string();
+    let same_email =
+        !target.email.trim().is_empty() && target.email.eq_ignore_ascii_case(donor.email.trim());
+    if target.source_account == donor.source_account && !target.source_account.trim().is_empty() {
+        return Some((4, same_email));
     }
-    if account.alerts.iter().any(|alert| alert == "weekly-exhausted") {
-        return "weekly_exhausted".to_string();
+    if !same_email {
+        return None;
     }
-    String::new()
+    let target_plan = cliproxy_plan_type(target);
+    let donor_plan = cliproxy_plan_type(donor);
+    if !target_plan.trim().is_empty() && target_plan == donor_plan {
+        return Some((3, true));
+    }
+    let target_lane = cliproxy_lane_key(target);
+    let donor_lane = cliproxy_lane_key(donor);
+    if !target_lane.trim().is_empty() && target_lane == donor_lane {
+        return Some((2, true));
+    }
+    Some((1, true))
+}
+
+fn load_cliproxy_usage_snapshot(env: &Env) -> Option<CliproxyUsageSnapshot> {
+    let primary_path = cliproxy_usage_snapshot_path(env);
+    let text = fs::read_to_string(&primary_path).ok()?;
+    let mut snapshot = serde_json::from_str::<CliproxyUsageSnapshot>(&text).ok()?;
+    let overlay_snapshots = cliproxy_usage_snapshot_candidates(env)
+        .into_iter()
+        .filter(|path| path.exists() && path != &primary_path)
+        .filter_map(|path| {
+            fs::read_to_string(path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<CliproxyUsageSnapshot>(&text).ok())
+        })
+        .collect::<Vec<_>>();
+    if overlay_snapshots.is_empty() {
+        return Some(snapshot);
+    }
+    for account in &mut snapshot.accounts {
+        if cliproxy_usage_account_has_live_quota(account) {
+            continue;
+        }
+        let donor = overlay_snapshots
+            .iter()
+            .flat_map(|snapshot| snapshot.accounts.iter())
+            .filter_map(|candidate| {
+                cliproxy_usage_account_overlay_rank(account, candidate)
+                    .map(|rank| (rank, candidate))
+            })
+            .max_by(|left, right| left.0.cmp(&right.0))
+            .map(|(_, candidate)| candidate.clone());
+        if let Some(donor) = donor {
+            account.quota = donor.quota;
+            if account.alerts.is_empty() {
+                account.alerts = donor.alerts;
+            }
+            if account.plan_type.trim().is_empty() {
+                account.plan_type = donor.plan_type;
+            }
+            if account.plan_tier.trim().is_empty() {
+                account.plan_tier = donor.plan_tier;
+            }
+        }
+    }
+    Some(snapshot)
+}
+
+fn load_all_cliproxy_usage_snapshots(env: &Env) -> Vec<CliproxyUsageSnapshot> {
+    cliproxy_usage_snapshot_candidates(env)
+        .into_iter()
+        .filter(|path| path.exists())
+        .filter_map(|path| {
+            fs::read_to_string(path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<CliproxyUsageSnapshot>(&text).ok())
+        })
+        .collect()
 }
 
 fn cliproxy_plan_type(account: &CliproxyUsageAccount) -> String {
@@ -1889,6 +2575,14 @@ fn cliproxy_window_remaining(window: &Option<CliproxyUsageWindow>) -> i64 {
         .unwrap_or(-1)
 }
 
+fn render_remaining_percent(value: i64) -> String {
+    if value < 0 {
+        String::new()
+    } else {
+        format!("{value}%")
+    }
+}
+
 fn cliproxy_state(account: &CliproxyUsageAccount) -> String {
     let plan_type = cliproxy_plan_type(account);
     if plan_type == "free" {
@@ -1908,6 +2602,63 @@ fn cliproxy_state(account: &CliproxyUsageAccount) -> String {
     } else {
         "OK".to_string()
     }
+}
+
+fn cliproxy_quota_summary(
+    account: &CliproxyUsageAccount,
+    evidence_level: &str,
+) -> CachedQuotaSummary {
+    CachedQuotaSummary {
+        state: cliproxy_state(account),
+        five_remaining: cliproxy_window_remaining(&account.quota.primary_window),
+        seven_remaining: cliproxy_window_remaining(&account.quota.secondary_window),
+        five_reset_at: account.quota.primary_window.as_ref().and_then(|value| {
+            (!value._reset_at.trim().is_empty()).then(|| value._reset_at.clone())
+        }),
+        seven_reset_at: account.quota.secondary_window.as_ref().and_then(|value| {
+            (!value._reset_at.trim().is_empty()).then(|| value._reset_at.clone())
+        }),
+        evidence_level: evidence_level.to_string(),
+        verified_at: None,
+    }
+}
+
+fn cliproxy_usage_account_match_rank(
+    account: &CliproxyUsageAccount,
+    resolved: &str,
+    meta: &Metadata,
+) -> Option<i32> {
+    let email = meta.email.trim();
+    let lane_key = metadata_lane_key(meta);
+    let plan_type = meta.last_known_plan_type.trim();
+
+    if !resolved.is_empty() && account.source_account == resolved {
+        return Some(4);
+    }
+
+    if !email.is_empty() && !plan_type.is_empty() {
+        let plan_type = plan_type.to_ascii_lowercase();
+        if account.email.eq_ignore_ascii_case(email)
+            && cliproxy_plan_type(account).to_ascii_lowercase() == plan_type
+        {
+            return Some(3);
+        }
+    }
+
+    if !email.is_empty()
+        && !lane_key.is_empty()
+        && lane_key != "unknown"
+        && account.email.eq_ignore_ascii_case(email)
+        && cliproxy_lane_key(account) == lane_key
+    {
+        return Some(2);
+    }
+
+    if !email.is_empty() && account.email.eq_ignore_ascii_case(email) {
+        return Some(1);
+    }
+
+    None
 }
 
 fn cliproxy_picker_acct(account: &CliproxyUsageAccount) -> String {
@@ -1934,49 +2685,16 @@ fn find_cliproxy_usage_account(env: &Env, query: &str) -> Option<CliproxyUsageAc
         return None;
     }
     let lowered = needle.to_ascii_lowercase();
-    load_cliproxy_usage_snapshot(env)?.accounts.into_iter().find(|account| {
-        account.source_account == needle
-            || (!account.email.trim().is_empty()
-                && account.email.to_ascii_lowercase() == lowered)
-            || (!account.label.trim().is_empty()
-                && account.label.to_ascii_lowercase() == lowered)
-    })
-}
-
-fn load_cliproxy_account_records(env: &Env) -> Vec<AccountRecord> {
-    let Some(snapshot) = load_cliproxy_usage_snapshot(env) else {
-        return Vec::new();
-    };
-    snapshot
+    load_cliproxy_usage_snapshot(env)?
         .accounts
         .into_iter()
-        .filter(|account| !account.source_account.trim().is_empty() && !account.email.trim().is_empty())
-        .map(|account| {
-            let plan_type = cliproxy_plan_type(&account);
-            let label = if account.label.trim().is_empty() {
-                account.email.clone()
-            } else if plan_type.is_empty() {
-                account.label.trim().to_string()
-            } else {
-                format!("{} [{}]", account.label.trim(), plan_type)
-            };
-            AccountRecord {
-                account: account.source_account.clone(),
-                label,
-                email: account.email.clone(),
-                note: "proxy".to_string(),
-                favorite: false,
-                active: false,
-                touched: false,
-                sessions: 0,
-                last_session: String::new(),
-                sessions_are_shared: true,
-                last_known_plan_type: plan_type,
-                free_plan_since: String::new(),
-                route_blocked_reason: cliproxy_route_blocked_reason(&account),
-            }
+        .find(|account| {
+            account.source_account == needle
+                || (!account.email.trim().is_empty()
+                    && account.email.to_ascii_lowercase() == lowered)
+                || (!account.label.trim().is_empty()
+                    && account.label.to_ascii_lowercase() == lowered)
         })
-        .collect()
 }
 
 fn visit_jsonl_files<F>(root: &Path, callback: &mut F) -> Result<()>
@@ -1998,18 +2716,93 @@ where
     Ok(())
 }
 
-fn account_records(env: &Env) -> Result<Vec<AccountRecord>> {
+fn build_local_account_records(
+    env: &Env,
+    source_rows: Vec<ResolvedAccountMeta>,
+) -> Result<Vec<AccountRecord>> {
     let active = active_account(env).unwrap_or_default();
     let touched = touched_account(env).unwrap_or_default();
     let (sessions, last_session) = session_summary(env)?;
-    let mut local_rows = Vec::new();
-    for row in resolved_account_metas(env)? {
+    let app_server_usage = build_app_server_usage_report(env, true, true, false, false, &[])?;
+    let app_server_usage_by_account = app_server_usage
+        .accounts
+        .iter()
+        .cloned()
+        .map(|row| (row.account.clone(), row))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let app_server_unmanaged_total = app_server_usage.summary.unmanaged_discovered_instances;
+    let runtime_env = cdx_wrapper::v2::Env::load();
+    let process_usage = v2_process_usage::load_process_usage(&runtime_env);
+    let recent_activity = activity::load_activity_usage(&runtime_env);
+    let session_usage = v2_sessions::load_session_usage(&runtime_env).unwrap_or_default();
+    let routing_memory = load_routing_memory(env);
+    let mut rows = Vec::new();
+    let mut live_quota_accounts = std::collections::BTreeSet::new();
+    for row in source_rows {
         let account = row.account;
         let meta = row.metadata;
-        local_rows.push(AccountRecord {
+        let identity_key = metadata_identity_key(&meta);
+        let _account_is_hot = account == active
+            || account == touched
+            || app_server_usage_by_account.contains_key(&account)
+            || process_usage
+                .get(&account)
+                .is_some_and(|usage| usage.live_processes > 0)
+            || recent_activity
+                .get(&account)
+                .is_some_and(|usage| usage.hot_events > 0 || usage.warm_events > 0)
+            || session_usage.get(&account).is_some_and(|usage| {
+                usage.hot_sessions > 0 || usage.warm_sessions > 0 || usage.pinned_sessions > 0
+            });
+        let cached_probe = cached_or_missing_app_server_probe(env, &account);
+        let probe_plan_type = cached_probe
+            .as_ref()
+            .and_then(app_server_probe_plan_type)
+            .unwrap_or_else(|| meta.last_known_plan_type.clone());
+        let live_quota_summary = cached_probe
+            .as_ref()
+            .and_then(app_server_quota_summary_from_probe);
+        let quota_summary = if live_quota_summary.is_some() {
+            live_quota_accounts.insert(account.clone());
+            live_quota_summary
+        } else {
+            cached_quota_summary(env, &account)?
+        };
+        let routing = routing_memory
+            .accounts
+            .get(&account)
+            .cloned()
+            .unwrap_or_default();
+        let live_pressure_score = -(process_usage
+            .get(&account)
+            .map(|usage| usage.live_processes)
+            .unwrap_or(0) as i64
+            * 10_000
+            + recent_activity
+                .get(&account)
+                .map(|usage| usage.hot_events as i64 * 20 + usage.warm_events as i64 * 5)
+                .unwrap_or(0)
+            + session_usage
+                .get(&account)
+                .map(|usage| usage.hot_sessions as i64 * 800 + usage.warm_sessions as i64 * 80)
+                .unwrap_or(0)
+            + app_server_usage_by_account
+                .get(&account)
+                .map(|usage| {
+                    usage.managed_live_socket_count as i64 * 500
+                        + usage.managed_listener_count as i64 * 200
+                        + usage.managed_instance_count as i64 * 50
+                })
+                .unwrap_or(0));
+        rows.push(AccountRecord {
             account: account.clone(),
             label: display_name(env, &account)?,
             email: meta.email,
+            auth_source: meta.auth_source.clone(),
+            identity_key,
+            workspace_key: meta.workspace_key,
+            workspace_title: meta.workspace_title,
+            proven_lane: true,
             note: meta.note,
             favorite: meta.favorite,
             active: account == active,
@@ -2017,126 +2810,88 @@ fn account_records(env: &Env) -> Result<Vec<AccountRecord>> {
             sessions,
             last_session: last_session.clone(),
             sessions_are_shared: true,
-            last_known_plan_type: meta.last_known_plan_type,
+            last_known_plan_type: probe_plan_type,
             free_plan_since: meta.free_plan_since,
             route_blocked_reason: meta.route_blocked_reason,
+            quota_state: quota_summary
+                .as_ref()
+                .map(|summary| summary.state.clone())
+                .unwrap_or_else(|| "SAVED".to_string()),
+            quota_5h: quota_summary
+                .as_ref()
+                .map(|summary| render_remaining_percent(summary.five_remaining))
+                .unwrap_or_default(),
+            quota_7d: quota_summary
+                .as_ref()
+                .map(|summary| render_remaining_percent(summary.seven_remaining))
+                .unwrap_or_default(),
+            quota_5h_reset: quota_summary
+                .as_ref()
+                .and_then(|summary| summary.five_reset_at.clone())
+                .unwrap_or_default(),
+            quota_7d_reset: quota_summary
+                .as_ref()
+                .and_then(|summary| summary.seven_reset_at.clone())
+                .unwrap_or_default(),
+            app_server_live_sockets: 0,
+            app_server_listeners: 0,
+            app_server_managed_instances: 0,
+            app_server_stdio_instances: 0,
+            app_server_ws_instances: 0,
+            app_server_unmanaged_total: 0,
+            app_server_summary: String::new(),
+            recent_hot_activity: 0,
+            recent_warm_activity: 0,
+            recent_activity_summary: String::new(),
+            active_hot_sessions: 0,
+            active_warm_sessions: 0,
+            pinned_sessions: 0,
+            session_pressure_summary: String::new(),
+            live_codex_processes: 0,
+            process_pressure_summary: String::new(),
+            combined_pressure_score: 0,
+            combined_pressure_summary: String::new(),
+            routing_learned_score: routing.trust_score_milli,
+            routing_launch_count: routing.launch_count,
+            routing_success_count: routing.success_count,
+            routing_failure_count: routing.failure_count,
+            routing_last_selected_at: routing.last_selected_at,
+            routing_last_success_at: routing.last_success_at,
+            routing_last_failure_at: routing.last_failure_at,
+            routing_live_pressure_score: live_pressure_score,
+            routing_score_summary: render_routing_score_summary(
+                routing.trust_score_milli,
+                live_pressure_score,
+                routing.launch_count,
+                routing.success_count,
+                routing.failure_count,
+            ),
         });
     }
-    let mut rows = Vec::new();
-    let proxy_rows = load_cliproxy_account_records(env);
-    if proxy_rows.is_empty() {
-        rows = local_rows;
-    } else {
-        let proxy_matches_local = |proxy: &AccountRecord, local: &AccountRecord| {
-            if proxy.account == local.account {
-                return true;
-            }
-            let same_email = !proxy.email.is_empty()
-                && !local.email.is_empty()
-                && proxy.email.eq_ignore_ascii_case(&local.email);
-            if !same_email {
-                return false;
-            }
-            let proxy_plan = proxy.last_known_plan_type.trim().to_ascii_lowercase();
-            let local_plan = local.last_known_plan_type.trim().to_ascii_lowercase();
-            if !proxy_plan.is_empty() && !local_plan.is_empty() {
-                proxy_plan == local_plan
-            } else {
-                true
-            }
-        };
-
-        for mut proxy in proxy_rows {
-            if let Some(local) = local_rows
-                .iter()
-                .find(|local| proxy_matches_local(&proxy, local))
-            {
-                if proxy.label.trim().is_empty() {
-                    proxy.label = local.label.clone();
-                }
-                if proxy.note == "proxy" && !local.note.trim().is_empty() {
-                    proxy.note = local.note.clone();
-                }
-                proxy.favorite = local.favorite;
-                proxy.active = local.active;
-                proxy.touched = local.touched;
-                if proxy.last_known_plan_type.trim().is_empty() {
-                    proxy.last_known_plan_type = local.last_known_plan_type.clone();
-                }
-                if proxy.free_plan_since.trim().is_empty() {
-                    proxy.free_plan_since = local.free_plan_since.clone();
-                }
-                if proxy.route_blocked_reason.trim().is_empty() {
-                    proxy.route_blocked_reason = local.route_blocked_reason.clone();
-                }
-            }
-            rows.push(proxy);
-        }
-
-        for local in local_rows {
-            if !rows
-                .iter()
-                .any(|proxy| proxy_matches_local(proxy, &local))
-            {
-                rows.push(local);
-            }
-        }
-    }
-    if !load_cliproxy_account_records(env).is_empty() {
-        let mut grouped = std::collections::BTreeMap::<String, Vec<AccountRecord>>::new();
-        for row in rows {
-            let key = if !row.email.trim().is_empty() {
-                format!(
-                    "{}::{}",
-                    row.email.trim().to_ascii_lowercase(),
-                    row.last_known_plan_type.trim().to_ascii_lowercase()
-                )
-            } else {
-                format!("account::{}", row.account.to_ascii_lowercase())
-            };
-            grouped.entry(key).or_default().push(row);
-        }
-        rows = grouped
-            .into_values()
-            .map(|group| {
-                group
-                    .into_iter()
-                    .max_by(|left, right| {
-                        (
-                            left.active,
-                            left.touched,
-                            left.favorite,
-                            left.note.contains("cli-proxy-plus"),
-                            left.note == "proxy",
-                            !left.route_blocked_reason.is_empty(),
-                            !left.last_known_plan_type.is_empty(),
-                            std::cmp::Reverse(left.account.len()),
-                            std::cmp::Reverse(left.account.as_str()),
-                        )
-                            .cmp(&(
-                                right.active,
-                                right.touched,
-                                right.favorite,
-                                right.note.contains("cli-proxy-plus"),
-                                right.note == "proxy",
-                                !right.route_blocked_reason.is_empty(),
-                                !right.last_known_plan_type.is_empty(),
-                                std::cmp::Reverse(right.account.len()),
-                                std::cmp::Reverse(right.account.as_str()),
-                            ))
-                    })
-                    .expect("account group should not be empty")
-            })
-            .collect();
-    }
+    apply_app_server_usage_to_account_records(
+        &mut rows,
+        &app_server_usage_by_account,
+        app_server_unmanaged_total,
+    );
+    apply_process_usage_to_account_records(&mut rows, &process_usage);
+    apply_recent_activity_to_account_records(&mut rows, &recent_activity);
+    apply_session_usage_to_account_records(&mut rows, &session_usage);
+    apply_combined_pressure_to_account_records(&mut rows);
+    rows = collapse_duplicate_account_records(rows);
 
     rows.sort_by(|left, right| {
         (
+            !left.active,
+            std::cmp::Reverse(left.combined_pressure_score),
+            !left.touched,
             !left.favorite,
             left.label.to_ascii_lowercase(),
             left.account.to_ascii_lowercase(),
         )
             .cmp(&(
+                !right.active,
+                std::cmp::Reverse(right.combined_pressure_score),
+                !right.touched,
                 !right.favorite,
                 right.label.to_ascii_lowercase(),
                 right.account.to_ascii_lowercase(),
@@ -2145,8 +2900,34 @@ fn account_records(env: &Env) -> Result<Vec<AccountRecord>> {
     Ok(rows)
 }
 
-fn print_account_list(env: &Env) -> Result<()> {
-    for row in account_records(env)? {
+fn account_records_all(env: &Env) -> Result<Vec<AccountRecord>> {
+    build_local_account_records(env, physical_account_metas(env)?)
+}
+
+fn row_is_route_blocked(row: &AccountRecord) -> bool {
+    !row.route_blocked_reason.trim().is_empty()
+}
+
+fn filter_active_account_records(rows: Vec<AccountRecord>) -> Vec<AccountRecord> {
+    rows.into_iter()
+        .filter(|row| !row_is_route_blocked(row))
+        .collect::<Vec<_>>()
+}
+
+fn account_records(env: &Env) -> Result<Vec<AccountRecord>> {
+    Ok(filter_active_account_records(build_local_account_records(
+        env,
+        resolved_account_metas(env)?,
+    )?))
+}
+
+fn print_account_list(env: &Env, all: bool) -> Result<()> {
+    let rows = if all {
+        account_records_all(env)?
+    } else {
+        account_records(env)?
+    };
+    for row in rows {
         let mut badges = Vec::new();
         if row.favorite {
             badges.push("fav");
@@ -2158,6 +2939,69 @@ fn print_account_list(env: &Env) -> Result<()> {
             badges.push("touched");
         }
         let mut note = row.note.clone();
+        if !row.quota_state.trim().is_empty()
+            || !row.quota_5h.trim().is_empty()
+            || !row.quota_7d.trim().is_empty()
+        {
+            let quota_summary = format!(
+                "quota {} {} {}",
+                if row.quota_state.trim().is_empty() {
+                    "-"
+                } else {
+                    row.quota_state.as_str()
+                },
+                if row.quota_5h.trim().is_empty() {
+                    "-"
+                } else {
+                    row.quota_5h.as_str()
+                },
+                if row.quota_7d.trim().is_empty() {
+                    "-"
+                } else {
+                    row.quota_7d.as_str()
+                },
+            );
+            note = if note.is_empty() {
+                quota_summary
+            } else {
+                format!("{} | {}", quota_summary, note)
+            };
+        }
+        if !row.combined_pressure_summary.trim().is_empty() {
+            note = if note.is_empty() {
+                row.combined_pressure_summary.clone()
+            } else {
+                format!("{} | {}", row.combined_pressure_summary, note)
+            };
+        }
+        if !row.process_pressure_summary.trim().is_empty() {
+            note = if note.is_empty() {
+                row.process_pressure_summary.clone()
+            } else {
+                format!("{} | {}", row.process_pressure_summary, note)
+            };
+        }
+        if !row.session_pressure_summary.trim().is_empty() {
+            note = if note.is_empty() {
+                row.session_pressure_summary.clone()
+            } else {
+                format!("{} | {}", row.session_pressure_summary, note)
+            };
+        }
+        if !row.recent_activity_summary.trim().is_empty() {
+            note = if note.is_empty() {
+                row.recent_activity_summary.clone()
+            } else {
+                format!("{} | {}", row.recent_activity_summary, note)
+            };
+        }
+        if !row.app_server_summary.trim().is_empty() {
+            note = if note.is_empty() {
+                row.app_server_summary.clone()
+            } else {
+                format!("{} | {}", row.app_server_summary, note)
+            };
+        }
         if !badges.is_empty() {
             let suffix = format!("[{}]", badges.join(" "));
             note = if note.is_empty() {
@@ -2172,6 +3016,97 @@ fn print_account_list(env: &Env) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn rendered_remaining_percent(value: &str) -> i32 {
+    value
+        .trim()
+        .strip_suffix('%')
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(-1)
+}
+
+fn account_record_state_rank(state: &str) -> i32 {
+    match state {
+        "OK" => 4,
+        "WARN" => 3,
+        "FREE" => 2,
+        "STOP" => 1,
+        "SAVED" | "ERR" | "" => 0,
+        _ => 0,
+    }
+}
+
+fn account_record_quota_rank(row: &AccountRecord) -> (i32, i32, i32, i32) {
+    let seven = rendered_remaining_percent(&row.quota_7d);
+    let five = rendered_remaining_percent(&row.quota_5h);
+    (
+        account_record_state_rank(&row.quota_state),
+        (seven >= 0) as i32,
+        seven,
+        five,
+    )
+}
+
+fn account_record_auth_source_rank(row: &AccountRecord) -> i32 {
+    match row.auth_source.trim().to_ascii_lowercase().as_str() {
+        "fresh_login" | "native_login" => 4,
+        "cliproxy_import" | "bootstrap_import" => 0,
+        _ => 2,
+    }
+}
+
+fn choose_preferred_account_record(group: Vec<AccountRecord>) -> AccountRecord {
+    group
+        .into_iter()
+        .max_by(|left, right| {
+            (
+                left.active,
+                left.touched,
+                left.favorite,
+                left.proven_lane,
+                account_record_auth_source_rank(left),
+                account_record_quota_rank(left),
+                left.note != "proxy",
+                left.note.contains("cli-proxy-plus"),
+                !left.route_blocked_reason.is_empty(),
+                !left.last_known_plan_type.is_empty(),
+                std::cmp::Reverse(left.account.len()),
+                std::cmp::Reverse(left.account.as_str()),
+            )
+                .cmp(&(
+                    right.active,
+                    right.touched,
+                    right.favorite,
+                    right.proven_lane,
+                    account_record_auth_source_rank(right),
+                    account_record_quota_rank(right),
+                    right.note != "proxy",
+                    right.note.contains("cli-proxy-plus"),
+                    !right.route_blocked_reason.is_empty(),
+                    !right.last_known_plan_type.is_empty(),
+                    std::cmp::Reverse(right.account.len()),
+                    std::cmp::Reverse(right.account.as_str()),
+                ))
+        })
+        .expect("account group should not be empty")
+}
+
+fn collapse_duplicate_account_records(rows: Vec<AccountRecord>) -> Vec<AccountRecord> {
+    let mut grouped = std::collections::BTreeMap::<String, Vec<AccountRecord>>::new();
+    let mut visible = Vec::new();
+
+    for row in rows {
+        let key = row.account.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            visible.push(row);
+        } else {
+            grouped.entry(key).or_default().push(row);
+        }
+    }
+
+    visible.extend(grouped.into_values().map(choose_preferred_account_record));
+    visible
 }
 
 fn shorten_picker_text(value: &str, limit: usize) -> String {
@@ -2218,6 +3153,80 @@ fn compact_picker_label(account: &str, label: &str, email: &str) -> String {
         candidate = next;
     }
     shorten_picker_text(candidate, 12)
+}
+
+fn routing_memory_path(env: &Env) -> PathBuf {
+    env.global_cache_dir.join("cdx-routing-memory.json")
+}
+
+fn load_routing_memory(env: &Env) -> RoutingMemory {
+    let path = routing_memory_path(env);
+    let Ok(contents) = fs::read_to_string(path) else {
+        return RoutingMemory::default();
+    };
+    serde_json::from_str(&contents).unwrap_or_default()
+}
+
+fn save_routing_memory(env: &Env, memory: &RoutingMemory) -> Result<()> {
+    let path = routing_memory_path(env);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let rendered = format!("{}\n", serde_json::to_string_pretty(memory)?);
+    fs::write(&path, rendered)?;
+    ensure_owner_only_file(&path)?;
+    Ok(())
+}
+
+fn routing_memory_score(memory: &RoutingMemory, account: &str) -> i64 {
+    memory
+        .accounts
+        .get(account)
+        .map(|entry| entry.trust_score_milli)
+        .unwrap_or_default()
+}
+
+fn render_routing_score_summary(
+    trust_score_milli: i64,
+    live_pressure_score: i64,
+    launches: u64,
+    successes: u64,
+    failures: u64,
+) -> String {
+    format!(
+        "learned:{trust_score_milli} pressure:{live_pressure_score} launches:{launches} ok:{successes} fail:{failures}"
+    )
+}
+
+fn touch_routing_memory_on_launch(env: &Env, account: &str) -> Result<()> {
+    let mut memory = load_routing_memory(env);
+    let entry = memory.accounts.entry(account.to_string()).or_default();
+    entry.launch_count += 1;
+    entry.last_selected_at = now_rfc3339();
+    save_routing_memory(env, &memory)
+}
+
+fn update_routing_memory_for_exit_code(env: &Env, account: &str, code: Option<i32>) -> Result<()> {
+    let Some(code) = code else {
+        return Ok(());
+    };
+    if code == 130 {
+        return Ok(());
+    }
+
+    let mut memory = load_routing_memory(env);
+    let entry = memory.accounts.entry(account.to_string()).or_default();
+    let now = now_rfc3339();
+    if code == 0 {
+        entry.success_count += 1;
+        entry.last_success_at = now;
+        entry.trust_score_milli = (entry.trust_score_milli + 120).clamp(-1000, 1000);
+    } else {
+        entry.failure_count += 1;
+        entry.last_failure_at = now;
+        entry.trust_score_milli = (entry.trust_score_milli - 180).clamp(-1000, 1000);
+    }
+    save_routing_memory(env, &memory)
 }
 
 fn duplicate_picker_alias(email: &str, account: &str, ordinal: usize) -> String {
@@ -2279,6 +3288,11 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
         .is_some_and(quota_cache_is_fresh);
 
     let accounts = resolved_account_metas(env)?;
+    let pressure_by_account = build_local_account_records(env, physical_account_metas(env)?)?
+        .into_iter()
+        .map(|row| (row.account, row.combined_pressure_score))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let routing_memory = load_routing_memory(env);
     let proxy_snapshot = load_cliproxy_usage_snapshot(env);
     if accounts.is_empty()
         && proxy_snapshot
@@ -2379,6 +3393,8 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
             seven_remaining,
             state_rank: picker_state_rank(&state),
             evidence_rank: evidence_rank(&evidence_level),
+            learned_score: routing_memory_score(&routing_memory, account),
+            live_pressure_score: -(*pressure_by_account.get(account).unwrap_or(&0) as i64),
             lane_key: metadata_lane_key(meta),
             identity_key: metadata_identity_key(meta),
             multi_lane_identity: multi_lane_identities.contains(&metadata_identity_key(meta)),
@@ -2402,18 +3418,16 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
         for account in snapshot.accounts {
             let lane_key = cliproxy_lane_key(&account);
             let email_key = account.email.trim().to_ascii_lowercase();
-            let dedupe_key = (
-                account.source_account.clone(),
-                email_key,
-                lane_key.clone(),
-            );
+            let dedupe_key = (account.source_account.clone(), email_key, lane_key.clone());
             let seen_locally = local_keys.contains(&dedupe_key)
-                || local_keys.iter().any(|(existing_account, existing_email, existing_lane)| {
-                    existing_account == &account.source_account
-                        || (!account.email.trim().is_empty()
-                            && existing_email == &account.email.trim().to_ascii_lowercase()
-                            && existing_lane == &lane_key)
-                });
+                || local_keys
+                    .iter()
+                    .any(|(existing_account, existing_email, existing_lane)| {
+                        existing_account == &account.source_account
+                            || (!account.email.trim().is_empty()
+                                && existing_email == &account.email.trim().to_ascii_lowercase()
+                                && existing_lane == &lane_key)
+                    });
             if seen_locally {
                 continue;
             }
@@ -2448,6 +3462,8 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
                 seven_remaining,
                 state_rank: picker_state_rank(&state),
                 evidence_rank: evidence_rank("live_verified"),
+                learned_score: routing_memory_score(&routing_memory, &account.source_account),
+                live_pressure_score: 0,
                 lane_key,
                 identity_key: account.identity.trim().to_string(),
                 multi_lane_identity: false,
@@ -2483,6 +3499,8 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
             left.evidence_rank,
             -left.five_remaining,
             -left.seven_remaining,
+            -left.learned_score,
+            -left.live_pressure_score,
             !left.favorite,
             left.acct.to_ascii_lowercase(),
             left.account.to_ascii_lowercase(),
@@ -2492,6 +3510,8 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
                 right.evidence_rank,
                 -right.five_remaining,
                 -right.seven_remaining,
+                -right.learned_score,
+                -right.live_pressure_score,
                 !right.favorite,
                 right.acct.to_ascii_lowercase(),
                 right.account.to_ascii_lowercase(),
@@ -2620,7 +3640,8 @@ fn resolve_picker_row_account(env: &Env, row: &PickerRow) -> Result<String> {
         let same_lane = row.lane_key.is_empty()
             || row.lane_key == "unknown"
             || metadata_lane_key(meta) == row.lane_key;
-        let same_email = !row.email.trim().is_empty() && meta.email.eq_ignore_ascii_case(&row.email);
+        let same_email =
+            !row.email.trim().is_empty() && meta.email.eq_ignore_ascii_case(&row.email);
         same_lane && same_email
     }) {
         return Ok(candidate.account);
@@ -3119,6 +4140,9 @@ fn codex_env_command(env: &Env, account: &str) -> Result<Command> {
     let home_dir = env.account_home(account);
     let mut command = Command::new(codex);
     scrub_provider_env(&mut command);
+    if let Some(real_codex) = resolve_real_codex_bin() {
+        command.env("REAL_CODEX_BIN", real_codex);
+    }
     command.env("HOME", &home_dir);
     command.env("REAL_HOME", &env.base_home);
     command.env(
@@ -3693,6 +4717,78 @@ fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UsageSummary {
+    total: usize,
+    usable: usize,
+    stopped: usize,
+    blocked: usize,
+    active: usize,
+    touched: usize,
+    live_processes: u64,
+}
+
+fn usage_summary_from_rows(rows: &[AccountRecord]) -> UsageSummary {
+    UsageSummary {
+        total: rows.len(),
+        usable: rows.iter().filter(|row| row.quota_state == "OK").count(),
+        stopped: rows.iter().filter(|row| row.quota_state == "STOP").count(),
+        blocked: rows
+            .iter()
+            .filter(|row| !row.route_blocked_reason.trim().is_empty())
+            .count(),
+        active: rows.iter().filter(|row| row.active).count(),
+        touched: rows.iter().filter(|row| row.touched).count(),
+        live_processes: rows.iter().map(|row| row.live_codex_processes).sum(),
+    }
+}
+
+fn render_usage_summary_text(rows: &[AccountRecord]) -> String {
+    let summary = usage_summary_from_rows(rows);
+    let mut lines = vec![
+        "[AI usage]".to_string(),
+        format!(
+            "CODX · live local/app-server · usable {}/{} · stop {} · blocked {} · active {} · touched {} · live {}",
+            summary.usable,
+            summary.total,
+            summary.stopped,
+            summary.blocked,
+            summary.active,
+            summary.touched,
+            summary.live_processes
+        ),
+    ];
+
+    for row in rows {
+        lines.push(format!(
+            "{} | {} | {} | {} | {}",
+            row.account,
+            if row.last_known_plan_type.trim().is_empty() {
+                "-"
+            } else {
+                row.last_known_plan_type.as_str()
+            },
+            if row.quota_state.trim().is_empty() {
+                "-"
+            } else {
+                row.quota_state.as_str()
+            },
+            if row.quota_5h.trim().is_empty() {
+                "-"
+            } else {
+                row.quota_5h.as_str()
+            },
+            if row.quota_7d.trim().is_empty() {
+                "-"
+            } else {
+                row.quota_7d.as_str()
+            }
+        ));
+    }
+
+    lines.join("\n")
+}
+
 fn run_quota(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
     let quota_bin = quota_tool()
         .ok_or_else(|| anyhow!("codex quota tool not configured; set CODEX_QUOTA_TOOL"))?;
@@ -3792,7 +4888,22 @@ fn run_quota(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
     Ok(exit_code(status.code()))
 }
 
-fn run_usage(_env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
+fn run_usage(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
+    let wants_json = args.iter().any(|arg| arg == "--json");
+    let wants_passthrough = args
+        .iter()
+        .any(|arg| !matches!(arg.to_string_lossy().as_ref(), "--json"));
+
+    if !wants_passthrough {
+        let rows = account_records(env)?;
+        if wants_json {
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+        } else {
+            println!("{}", render_usage_summary_text(&rows));
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let live = args.first().map(|arg| arg == "--live").unwrap_or(false);
     let usage_bin = usage_tool(live).ok_or_else(|| {
         if live {
@@ -3844,6 +4955,12 @@ fn run_cleanup(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
     let runtime = runtime_health_report(env, CleanupMode::Mutate);
     emit_runtime_cleanup_notice(&runtime, quiet, json_output, false);
     run_session_passthrough(env, "cleanup-stale-mcp", args)
+}
+
+fn run_runtime_cleanup(env: &Env, quiet: bool) -> Result<()> {
+    let runtime = runtime_health_report(env, CleanupMode::Mutate);
+    emit_runtime_cleanup_notice(&runtime, quiet, false, true);
+    Ok(())
 }
 
 fn set_favorite(env: &Env, account: &str, mode: &str) -> Result<()> {
@@ -3911,7 +5028,11 @@ fn run_status(env: &Env, account: &str) -> Result<ExitCode> {
                     } else {
                         "-".to_string()
                     },
-                    if plan.is_empty() { "-".to_string() } else { plan },
+                    if plan.is_empty() {
+                        "-".to_string()
+                    } else {
+                        plan
+                    },
                     alerts
                 );
                 return Ok(ExitCode::SUCCESS);
@@ -3970,8 +5091,8 @@ fn run_codex_command(
         set_marker(&env.active_account_file, &resolved)?;
     }
     set_marker(&env.touched_account_file, &resolved)?;
-    let runtime = runtime_health_report(env, CleanupMode::Mutate);
-    emit_runtime_cleanup_notice(&runtime, false, false, true);
+    let _ = touch_routing_memory_on_launch(env, &resolved);
+    let _ = maybe_start_runtime_cleanup(env, "launch");
     let _ = run_session_passthrough(env, "canonicalize-rollout-paths", Vec::<OsString>::new())?;
     let _ = run_session_passthrough(
         env,
@@ -3985,6 +5106,7 @@ fn run_codex_command(
     let before_marker = latest_marker(env)?;
     let status = codex_env_command(env, &resolved)?.args(args).status()?;
     mark_account_used(env, &resolved)?;
+    let _ = update_routing_memory_for_exit_code(env, &resolved, status.code());
     queue_post_run(
         env,
         &resolved,
@@ -3999,8 +5121,8 @@ fn prepare_account_launch(env: &Env, account: &str, remember_active: bool) -> Re
         set_marker(&env.active_account_file, account)?;
     }
     set_marker(&env.touched_account_file, account)?;
-    let runtime = runtime_health_report(env, CleanupMode::Mutate);
-    emit_runtime_cleanup_notice(&runtime, false, false, true);
+    let _ = touch_routing_memory_on_launch(env, account);
+    let _ = maybe_start_runtime_cleanup(env, "launch");
     let _ = run_session_passthrough(env, "canonicalize-rollout-paths", Vec::<OsString>::new())?;
     let _ = run_session_passthrough(
         env,
@@ -4487,8 +5609,6 @@ fn app_server_ws_bridge_config(args: &[OsString]) -> Result<Option<AppServerWsBr
     if resolved_addrs.is_empty() {
         bail!("failed to resolve websocket listener {listen_url}");
     }
-    let non_loopback = resolved_addrs.iter().any(|addr| !addr.ip().is_loopback());
-
     let mut ws_auth: Option<String> = None;
     let mut ws_token_file: Option<PathBuf> = None;
     let mut iter = args.iter().peekable();
@@ -4512,14 +5632,9 @@ fn app_server_ws_bridge_config(args: &[OsString]) -> Result<Option<AppServerWsBr
     }
 
     let auth = match ws_auth.as_deref() {
-        None => {
-            if non_loopback {
-                bail!(
-                    "cdx-wrapper websocket bridge refuses non-loopback listeners without --ws-auth capability-token"
-                );
-            }
-            AppServerWsAuth::None
-        }
+        None => bail!(
+            "cdx-wrapper websocket bridge requires --ws-auth capability-token for websocket listeners"
+        ),
         Some("capability-token") => {
             let token_path = ws_token_file
                 .ok_or_else(|| anyhow!("--ws-auth capability-token requires --ws-token-file"))?;
@@ -4592,7 +5707,6 @@ fn authorize_websocket_request(
     auth: &AppServerWsAuth,
 ) -> std::result::Result<WsResponse, ErrorResponse> {
     match auth {
-        AppServerWsAuth::None => Ok(response),
         AppServerWsAuth::CapabilityToken { token } => {
             let provided = request
                 .headers()
@@ -4675,6 +5789,443 @@ fn update_ledger_from_server_response(
     }
     guard.updated_at = now_rfc3339();
     Some(method)
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct AppServerUsageAccountRow {
+    account: String,
+    label: String,
+    email: String,
+    active: bool,
+    touched: bool,
+    managed_live_socket_count: u64,
+    managed_listener_count: u64,
+    managed_instance_count: u64,
+    managed_stdio_count: u64,
+    managed_ws_count: u64,
+    managed_turn_count: u64,
+    managed_total_tokens: u64,
+    app_server_summary: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct AppServerUsageDiscoveredRow {
+    pid: u32,
+    transport: String,
+    coverage: String,
+    listen_url: String,
+    label: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct AppServerUsageSummary {
+    account_count: usize,
+    active_account_count: usize,
+    total_live_sockets: u64,
+    total_listeners: u64,
+    total_managed_instances: u64,
+    unmanaged_discovered_instances: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct AppServerUsageReport {
+    generated_at: String,
+    accounts: Vec<AppServerUsageAccountRow>,
+    unassigned_discovered: Vec<AppServerUsageDiscoveredRow>,
+    summary: AppServerUsageSummary,
+}
+
+fn run_app_server_usage_command(
+    env: &Env,
+    all: bool,
+    json_output: bool,
+    include_discovered: bool,
+    managed_only: bool,
+    active_only: bool,
+    accounts: Vec<String>,
+) -> Result<ExitCode> {
+    let report = build_app_server_usage_report(
+        env,
+        all,
+        include_discovered,
+        managed_only,
+        active_only,
+        &accounts,
+    )?;
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    println!("account	label	live_ws	listen	managed	stdio	ws	turns	tokens");
+    for row in &report.accounts {
+        println!(
+            "{}	{}	{}	{}	{}	{}	{}	{}	{}",
+            row.account,
+            row.label,
+            row.managed_live_socket_count,
+            row.managed_listener_count,
+            row.managed_instance_count,
+            row.managed_stdio_count,
+            row.managed_ws_count,
+            row.managed_turn_count,
+            row.managed_total_tokens,
+        );
+    }
+
+    if include_discovered && !managed_only && !report.unassigned_discovered.is_empty() {
+        println!();
+        println!("pid	transport	coverage	listen	label");
+        for row in &report.unassigned_discovered {
+            println!(
+                "{}	{}	{}	{}	{}",
+                row.pid, row.transport, row.coverage, row.listen_url, row.label
+            );
+        }
+    }
+
+    Ok(ExitCode::SUCCESS)
+}
+
+fn build_app_server_usage_report(
+    env: &Env,
+    all: bool,
+    include_discovered: bool,
+    managed_only: bool,
+    active_only: bool,
+    accounts: &[String],
+) -> Result<AppServerUsageReport> {
+    let targets = app_server_probe_targets(env, all, accounts)?;
+    let active = active_account(env).unwrap_or_default();
+    let touched = touched_account(env).unwrap_or_default();
+    let resolved = resolved_account_metas(env)?;
+    let account_meta = resolved
+        .iter()
+        .map(|row| (row.account.clone(), row.metadata.clone()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let current_processes = current_app_server_processes()?;
+    let running_pids = current_processes
+        .iter()
+        .map(|(pid, _)| *pid)
+        .collect::<std::collections::BTreeSet<_>>();
+    let instances = discover_app_server_instances_with_processes(env, &current_processes)?;
+
+    let mut account_rows = targets
+        .into_iter()
+        .map(|account| {
+            let meta = account_meta
+                .get(&account)
+                .cloned()
+                .unwrap_or_else(|| read_metadata(&env.metadata_file(&account)));
+            Ok((
+                account.clone(),
+                AppServerUsageAccountRow {
+                    label: rendered_display_name(&account, &meta, &resolved),
+                    email: meta.email.to_ascii_lowercase(),
+                    active: account == active,
+                    touched: account == touched,
+                    account,
+                    ..AppServerUsageAccountRow::default()
+                },
+            ))
+        })
+        .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+
+    let mut unassigned_discovered = Vec::new();
+    for instance in instances {
+        if !app_server_instance_is_live(&instance, &running_pids) {
+            continue;
+        }
+        if instance.managed {
+            let Some(row) = account_rows.get_mut(&instance.source_account) else {
+                continue;
+            };
+            if app_server_instance_is_connection(&instance) {
+                row.managed_live_socket_count += 1;
+            } else {
+                row.managed_instance_count += 1;
+                match instance.transport.as_str() {
+                    "stdio" => row.managed_stdio_count += 1,
+                    "ws" => row.managed_ws_count += 1,
+                    _ => {}
+                }
+                if instance.coverage == "listener" {
+                    row.managed_listener_count += 1;
+                }
+            }
+            row.managed_turn_count = row.managed_turn_count.saturating_add(instance.turn_count);
+            row.managed_total_tokens = row
+                .managed_total_tokens
+                .saturating_add(instance.total_tokens);
+        } else if include_discovered && !managed_only {
+            unassigned_discovered.push(AppServerUsageDiscoveredRow {
+                pid: instance.pid.unwrap_or_default(),
+                transport: instance.transport.clone(),
+                coverage: instance.coverage.clone(),
+                listen_url: instance
+                    .listen_url
+                    .clone()
+                    .unwrap_or_else(|| "stdio://".to_string()),
+                label: instance.label.clone(),
+            });
+        }
+    }
+
+    let mut accounts = account_rows
+        .into_values()
+        .map(|mut row| {
+            row.app_server_summary = render_app_server_summary(
+                row.managed_live_socket_count,
+                row.managed_listener_count,
+                row.managed_instance_count,
+            );
+            row
+        })
+        .collect::<Vec<_>>();
+
+    if active_only {
+        accounts.retain(|row| {
+            row.managed_live_socket_count > 0
+                || row.managed_listener_count > 0
+                || row.managed_instance_count > 0
+        });
+    }
+
+    accounts.sort_by(|left, right| {
+        (
+            std::cmp::Reverse(left.managed_live_socket_count),
+            std::cmp::Reverse(left.managed_listener_count),
+            std::cmp::Reverse(left.managed_instance_count),
+            left.label.to_ascii_lowercase(),
+            left.account.to_ascii_lowercase(),
+        )
+            .cmp(&(
+                std::cmp::Reverse(right.managed_live_socket_count),
+                std::cmp::Reverse(right.managed_listener_count),
+                std::cmp::Reverse(right.managed_instance_count),
+                right.label.to_ascii_lowercase(),
+                right.account.to_ascii_lowercase(),
+            ))
+    });
+    unassigned_discovered.sort_by(|left, right| left.pid.cmp(&right.pid));
+
+    let summary = AppServerUsageSummary {
+        account_count: accounts.len(),
+        active_account_count: accounts
+            .iter()
+            .filter(|row| row.managed_live_socket_count > 0 || row.managed_listener_count > 0)
+            .count(),
+        total_live_sockets: accounts
+            .iter()
+            .map(|row| row.managed_live_socket_count)
+            .sum(),
+        total_listeners: accounts.iter().map(|row| row.managed_listener_count).sum(),
+        total_managed_instances: accounts.iter().map(|row| row.managed_instance_count).sum(),
+        unmanaged_discovered_instances: unassigned_discovered.len() as u64,
+    };
+
+    Ok(AppServerUsageReport {
+        generated_at: now_rfc3339(),
+        accounts,
+        unassigned_discovered,
+        summary,
+    })
+}
+
+fn render_app_server_summary(live_sockets: u64, listeners: u64, managed_instances: u64) -> String {
+    let mut parts = Vec::new();
+    if live_sockets > 0 {
+        parts.push(format!("ws:{live_sockets}"));
+    }
+    if listeners > 0 {
+        parts.push(format!("listen:{listeners}"));
+    }
+    if managed_instances > 0 {
+        parts.push(format!("app:{managed_instances}"));
+    }
+    parts.join(" ")
+}
+
+fn apply_app_server_usage_to_account_records(
+    rows: &mut [AccountRecord],
+    usage_by_account: &std::collections::BTreeMap<String, AppServerUsageAccountRow>,
+    unmanaged_total: u64,
+) {
+    for row in rows {
+        row.app_server_unmanaged_total = unmanaged_total;
+        if let Some(usage) = usage_by_account.get(&row.account) {
+            row.app_server_live_sockets = usage.managed_live_socket_count;
+            row.app_server_listeners = usage.managed_listener_count;
+            row.app_server_managed_instances = usage.managed_instance_count;
+            row.app_server_stdio_instances = usage.managed_stdio_count;
+            row.app_server_ws_instances = usage.managed_ws_count;
+            row.app_server_summary = usage.app_server_summary.clone();
+        }
+    }
+}
+
+fn apply_process_usage_to_account_records(
+    rows: &mut [AccountRecord],
+    usage_by_account: &std::collections::BTreeMap<String, v2_process_usage::ProcessUsage>,
+) {
+    for row in rows {
+        if let Some(usage) = usage_by_account.get(&row.account) {
+            row.live_codex_processes = usage.live_processes;
+            row.process_pressure_summary = render_process_pressure_summary(usage.live_processes);
+        }
+    }
+}
+
+fn apply_combined_pressure_to_account_records(rows: &mut [AccountRecord]) {
+    for row in rows {
+        row.combined_pressure_score = combined_pressure_score(row);
+        row.combined_pressure_summary = render_combined_pressure_summary(row);
+    }
+}
+
+fn apply_recent_activity_to_account_records(
+    rows: &mut [AccountRecord],
+    activity_by_account: &std::collections::BTreeMap<String, activity::ActivityUsage>,
+) {
+    for row in rows {
+        if let Some(activity) = activity_by_account.get(&row.account) {
+            row.recent_hot_activity = activity.hot_events;
+            row.recent_warm_activity = activity.warm_events;
+            row.recent_activity_summary =
+                render_recent_activity_summary(activity.hot_events, activity.warm_events);
+        }
+    }
+}
+
+fn apply_session_usage_to_account_records(
+    rows: &mut [AccountRecord],
+    usage_by_account: &std::collections::BTreeMap<String, v2_sessions::SessionUsage>,
+) {
+    for row in rows {
+        if let Some(usage) = usage_by_account.get(&row.account) {
+            row.active_hot_sessions = usage.hot_sessions;
+            row.active_warm_sessions = usage.warm_sessions;
+            row.pinned_sessions = usage.pinned_sessions;
+            row.session_pressure_summary = render_session_pressure_summary(
+                usage.hot_sessions,
+                usage.warm_sessions,
+                usage.pinned_sessions,
+            );
+        }
+    }
+}
+
+fn render_recent_activity_summary(hot_events: u64, warm_events: u64) -> String {
+    let mut parts = Vec::new();
+    if hot_events > 0 {
+        parts.push(format!("hot:{hot_events}"));
+    }
+    if warm_events > 0 {
+        parts.push(format!("warm:{warm_events}"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("recent {}", parts.join(" "))
+    }
+}
+
+fn render_process_pressure_summary(live_processes: u64) -> String {
+    if live_processes == 0 {
+        String::new()
+    } else {
+        format!("codex-live:{live_processes}")
+    }
+}
+
+fn combined_pressure_score(row: &AccountRecord) -> u64 {
+    row.live_codex_processes
+        .saturating_mul(10_000)
+        .saturating_add(row.app_server_live_sockets.saturating_mul(1_000))
+        .saturating_add(row.active_hot_sessions.saturating_mul(800))
+        .saturating_add(row.app_server_listeners.saturating_mul(200))
+        .saturating_add(row.active_warm_sessions.saturating_mul(120))
+        .saturating_add(row.pinned_sessions.saturating_mul(40))
+        .saturating_add(row.app_server_managed_instances.saturating_mul(25))
+        .saturating_add(row.recent_hot_activity.saturating_mul(20))
+        .saturating_add(row.recent_warm_activity.saturating_mul(10))
+}
+
+fn render_combined_pressure_summary(row: &AccountRecord) -> String {
+    let score = combined_pressure_score(row);
+    if score == 0 {
+        return String::new();
+    }
+
+    let mut parts = Vec::new();
+    if row.live_codex_processes > 0 {
+        parts.push(format!("cdx:{}", row.live_codex_processes));
+    }
+    if row.active_hot_sessions > 0 || row.active_warm_sessions > 0 || row.pinned_sessions > 0 {
+        parts.push(format!(
+            "sess:{}/{}/{}",
+            row.active_hot_sessions, row.active_warm_sessions, row.pinned_sessions
+        ));
+    }
+    if row.recent_hot_activity > 0 || row.recent_warm_activity > 0 {
+        parts.push(format!(
+            "recent:{}/{}",
+            row.recent_hot_activity, row.recent_warm_activity
+        ));
+    }
+    if row.app_server_live_sockets > 0
+        || row.app_server_listeners > 0
+        || row.app_server_managed_instances > 0
+    {
+        parts.push(format!(
+            "app:{}/{}/{}",
+            row.app_server_live_sockets, row.app_server_listeners, row.app_server_managed_instances
+        ));
+    }
+
+    format!("pressure {} {}", score, parts.join(" "))
+}
+
+fn render_session_pressure_summary(
+    hot_sessions: u64,
+    warm_sessions: u64,
+    pinned_sessions: u64,
+) -> String {
+    let mut parts = Vec::new();
+    if hot_sessions > 0 {
+        parts.push(format!("live:{hot_sessions}"));
+    }
+    if warm_sessions > 0 {
+        parts.push(format!("warm:{warm_sessions}"));
+    }
+    if pinned_sessions > 0 {
+        parts.push(format!("pins:{pinned_sessions}"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("sessions {}", parts.join(" "))
+    }
+}
+
+fn app_server_instance_is_connection(instance: &AppServerInstanceLedger) -> bool {
+    instance.managed
+        && instance.transport == "ws"
+        && instance.coverage == "telemetry"
+        && instance.instance_id.contains("-conn-")
+}
+
+fn app_server_instance_is_live(
+    instance: &AppServerInstanceLedger,
+    running_pids: &std::collections::BTreeSet<u32>,
+) -> bool {
+    if instance.exited_at.is_some() {
+        return false;
+    }
+    match instance.pid {
+        Some(pid) if !running_pids.is_empty() => running_pids.contains(&pid),
+        _ => true,
+    }
 }
 
 fn run_app_server_probe_command(
@@ -4834,6 +6385,7 @@ fn update_metadata_from_probe(
     probe: &AppServerProbeRecord,
 ) -> Result<()> {
     let mut next = existing.clone();
+    let mut cleared_stale_free_block = false;
     if let Some(account_snapshot) = &probe.account {
         if let Some(email) = &account_snapshot.email {
             next.email = email.clone();
@@ -4857,6 +6409,13 @@ fn update_metadata_from_probe(
                 &probe.fetched_at,
                 plan_type,
             );
+            if lane_is_paid(plan_type) {
+                next.free_plan_since.clear();
+                if next.route_blocked_reason.trim() == "free_plan" {
+                    next.route_blocked_reason.clear();
+                }
+                cleared_stale_free_block = true;
+            }
         }
     } else if let Some(rate_limits) = &probe.rate_limits
         && let Some(plan_type) = &rate_limits.plan_type
@@ -4879,10 +6438,25 @@ fn update_metadata_from_probe(
             &probe.fetched_at,
             plan_type,
         );
+        if lane_is_paid(plan_type) {
+            next.free_plan_since.clear();
+            if next.route_blocked_reason.trim() == "free_plan" {
+                next.route_blocked_reason.clear();
+            }
+            cleared_stale_free_block = true;
+        }
+    }
+    if !cleared_stale_free_block
+        && next.route_blocked_reason.trim() == "free_plan"
+        && lane_is_paid(&next.last_known_plan_type)
+    {
+        next.free_plan_since.clear();
+        next.route_blocked_reason.clear();
     }
     if next.identity_key.is_empty() {
         next.identity_key = metadata_identity_key(&next);
     }
+    inherit_canonical_lane_metadata(env, account, &mut next);
     next.entitlements = normalized_metadata_entitlements(&next);
     write_metadata(&env.metadata_file(account), &next)
 }
@@ -5002,20 +6576,13 @@ fn app_server_listen_url(args: &[OsString]) -> Option<String> {
     None
 }
 
-fn discover_app_server_instances(env: &Env) -> Result<Vec<AppServerInstanceLedger>> {
-    let mut ledgers = load_instances(&env.base_home)?;
-    let mut known_pids = std::collections::BTreeSet::new();
-    for ledger in &ledgers {
-        if let Some(pid) = ledger.pid {
-            known_pids.insert(pid);
-        }
-    }
-
+fn current_app_server_processes() -> Result<Vec<(u32, String)>> {
     let processes = Command::new("ps")
         .args(["-eo", "pid=,args="])
         .output()
         .context("failed to run ps for app-server discovery")?;
     let stdout = String::from_utf8_lossy(&processes.stdout);
+    let mut rows = Vec::new();
     for line in stdout.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || !trimmed.contains("app-server") || !trimmed.contains("codex") {
@@ -5031,7 +6598,30 @@ fn discover_app_server_instances(env: &Env) -> Result<Vec<AppServerInstanceLedge
         let Ok(pid) = pid_text.trim().parse::<u32>() else {
             continue;
         };
-        if known_pids.contains(&pid) {
+        rows.push((pid, cmdline.to_string()));
+    }
+    Ok(rows)
+}
+
+fn discover_app_server_instances(env: &Env) -> Result<Vec<AppServerInstanceLedger>> {
+    let processes = current_app_server_processes()?;
+    discover_app_server_instances_with_processes(env, &processes)
+}
+
+fn discover_app_server_instances_with_processes(
+    env: &Env,
+    processes: &[(u32, String)],
+) -> Result<Vec<AppServerInstanceLedger>> {
+    let mut ledgers = load_instances(&env.base_home)?;
+    let mut known_pids = std::collections::BTreeSet::new();
+    for ledger in &ledgers {
+        if let Some(pid) = ledger.pid {
+            known_pids.insert(pid);
+        }
+    }
+
+    for (pid, cmdline) in processes {
+        if known_pids.contains(pid) {
             continue;
         }
         ledgers.push(AppServerInstanceLedger {
@@ -5039,7 +6629,7 @@ fn discover_app_server_instances(env: &Env) -> Result<Vec<AppServerInstanceLedge
             source: "app_server".to_string(),
             instance_id: format!("raw-{pid}"),
             managed: false,
-            pid: Some(pid),
+            pid: Some(*pid),
             transport: if cmdline.contains("ws://") {
                 "ws".to_string()
             } else {
@@ -5468,6 +7058,8 @@ struct CachedQuotaSummary {
     state: String,
     five_remaining: i64,
     seven_remaining: i64,
+    five_reset_at: Option<String>,
+    seven_reset_at: Option<String>,
     evidence_level: String,
     verified_at: Option<String>,
 }
@@ -5483,12 +7075,13 @@ enum CachedQuotaMatchKind {
 
 fn evidence_rank(level: &str) -> i32 {
     match level {
-        "live_verified" => 0,
-        "fallback_verified" => 1,
-        "weak_cached" => 2,
-        "saved_only" => 3,
-        "probe_error" => 4,
-        _ => 5,
+        "app_server_live" => 0,
+        "live_verified" => 1,
+        "fallback_verified" => 2,
+        "weak_cached" => 3,
+        "saved_only" => 4,
+        "probe_error" => 5,
+        _ => 6,
     }
 }
 
@@ -5518,6 +7111,227 @@ fn parse_remaining_percent(window: Option<&Value>) -> i64 {
             _ => None,
         })
         .unwrap_or(-1)
+}
+
+fn parse_reset_at(window: Option<&Value>) -> Option<String> {
+    window
+        .and_then(|window| window.get("reset_at"))
+        .and_then(Value::as_str)
+        .map(|value| value.to_string())
+        .or_else(|| {
+            window
+                .and_then(|window| window.get("resets_at"))
+                .and_then(Value::as_str)
+                .map(|value| value.to_string())
+        })
+}
+
+fn rate_window_has_expired_reset(window: Option<&AppServerRateWindow>) -> bool {
+    let Some(window) = window else {
+        return false;
+    };
+    let remaining = window.remaining_percent.unwrap_or(-1);
+    if remaining != 0 {
+        return false;
+    }
+    let Some(reset_at) = window.resets_at.as_deref() else {
+        return false;
+    };
+    let Some(reset_at) = parse_rfc3339_utc(reset_at) else {
+        return false;
+    };
+    reset_at <= Utc::now()
+}
+
+fn probe_should_refresh_after_reset(probe: &AppServerProbeRecord) -> bool {
+    let Some(summary) = app_server_quota_summary_from_probe(probe) else {
+        return false;
+    };
+    if summary.state != "STOP" {
+        return false;
+    }
+    let Some(rate_limits) = best_app_server_rate_limits(probe) else {
+        return false;
+    };
+    rate_window_has_expired_reset(rate_limits.primary.as_ref())
+        || rate_window_has_expired_reset(rate_limits.secondary.as_ref())
+}
+
+#[cfg(test)]
+fn account_list_probe_refresh_override() -> &'static std::sync::Mutex<Option<AppServerProbeRecord>>
+{
+    use std::sync::{Mutex, OnceLock};
+
+    static OVERRIDE: OnceLock<Mutex<Option<AppServerProbeRecord>>> = OnceLock::new();
+    OVERRIDE.get_or_init(|| Mutex::new(None))
+}
+
+#[cfg(test)]
+fn test_set_account_list_probe_refresh_override(probe: AppServerProbeRecord) {
+    *account_list_probe_refresh_override()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(probe);
+}
+
+#[cfg(test)]
+fn test_take_account_list_probe_refresh_override() -> Option<AppServerProbeRecord> {
+    account_list_probe_refresh_override()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+}
+
+#[cfg(test)]
+fn refresh_app_server_probe_for_account_list(
+    env: &Env,
+    account: &str,
+) -> Result<AppServerProbeRecord> {
+    if let Some(probe) = test_take_account_list_probe_refresh_override() {
+        write_probe(&probe_path(&env.base_home, account), &probe)?;
+        return Ok(probe);
+    }
+    refresh_app_server_probe(env, account)
+}
+
+#[cfg(not(test))]
+fn refresh_app_server_probe_for_account_list(
+    env: &Env,
+    account: &str,
+) -> Result<AppServerProbeRecord> {
+    refresh_app_server_probe(env, account)
+}
+
+fn cached_or_missing_app_server_probe(env: &Env, account: &str) -> Option<AppServerProbeRecord> {
+    let path = probe_path(&env.base_home, account);
+    let cached = load_probe(&path).ok().flatten()?;
+    if probe_should_refresh_after_reset(&cached) {
+        return refresh_app_server_probe_for_account_list(env, account)
+            .ok()
+            .or(Some(cached));
+    }
+    Some(cached)
+}
+
+fn app_server_probe_plan_type(probe: &AppServerProbeRecord) -> Option<String> {
+    probe
+        .account
+        .as_ref()
+        .and_then(|account| account.plan_type.clone())
+        .or_else(|| best_app_server_rate_limits(probe).and_then(|limits| limits.plan_type.clone()))
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn app_server_quota_summary_from_probe(probe: &AppServerProbeRecord) -> Option<CachedQuotaSummary> {
+    if probe.error.is_some() {
+        return None;
+    }
+
+    let rate_limits = best_app_server_rate_limits(probe);
+    let plan_type = rate_limits
+        .and_then(|limits| limits.plan_type.as_deref())
+        .or_else(|| {
+            probe
+                .account
+                .as_ref()
+                .and_then(|account| account.plan_type.as_deref())
+        })
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    let five_remaining = rate_limits
+        .and_then(|limits| limits.primary.as_ref())
+        .and_then(|window| window.remaining_percent)
+        .unwrap_or(-1);
+    let seven_remaining = rate_limits
+        .and_then(|limits| limits.secondary.as_ref())
+        .and_then(|window| window.remaining_percent)
+        .unwrap_or(-1);
+
+    let has_live_quota = five_remaining >= 0 || seven_remaining >= 0;
+    if !has_live_quota && plan_type != "free" {
+        return None;
+    }
+
+    let state = if plan_type == "free" {
+        "FREE"
+    } else if five_remaining == 0 || seven_remaining == 0 {
+        "STOP"
+    } else if (0..=10).contains(&five_remaining) || (0..=10).contains(&seven_remaining) {
+        "WARN"
+    } else {
+        "OK"
+    };
+
+    Some(CachedQuotaSummary {
+        state: state.to_string(),
+        five_remaining,
+        seven_remaining,
+        five_reset_at: rate_limits
+            .and_then(|limits| limits.primary.as_ref())
+            .and_then(|window| window.resets_at.clone()),
+        seven_reset_at: rate_limits
+            .and_then(|limits| limits.secondary.as_ref())
+            .and_then(|window| window.resets_at.clone()),
+        evidence_level: "app_server_live".to_string(),
+        verified_at: Some(probe.fetched_at.clone()),
+    })
+}
+
+fn best_app_server_rate_limits(
+    probe: &AppServerProbeRecord,
+) -> Option<&AppServerRateLimitSnapshot> {
+    let direct = probe.rate_limits.as_ref();
+    let map_best = probe
+        .rate_limits_by_limit_id
+        .values()
+        .max_by(|left, right| {
+            app_server_rate_limits_rank(left).cmp(&app_server_rate_limits_rank(right))
+        });
+    match (direct, map_best) {
+        (Some(direct), Some(best)) => {
+            if app_server_rate_limits_rank(best) > app_server_rate_limits_rank(direct) {
+                Some(best)
+            } else {
+                Some(direct)
+            }
+        }
+        (Some(direct), None) => Some(direct),
+        (None, Some(best)) => Some(best),
+        (None, None) => None,
+    }
+}
+
+fn app_server_rate_limits_rank(rate_limits: &AppServerRateLimitSnapshot) -> (i32, i32, i32, i32) {
+    let plan = rate_limits.plan_type.as_deref().unwrap_or_default();
+    let plan_rank = match plan {
+        "business" => 4,
+        "team" => 3,
+        "plus" => 2,
+        "free" => 1,
+        _ => 0,
+    };
+    let has_secondary = rate_limits
+        .secondary
+        .as_ref()
+        .and_then(|window| window.remaining_percent)
+        .is_some() as i32;
+    let secondary_remaining = rate_limits
+        .secondary
+        .as_ref()
+        .and_then(|window| window.remaining_percent)
+        .unwrap_or(-1) as i32;
+    let primary_remaining = rate_limits
+        .primary
+        .as_ref()
+        .and_then(|window| window.remaining_percent)
+        .unwrap_or(-1) as i32;
+    (
+        plan_rank,
+        has_secondary,
+        secondary_remaining,
+        primary_remaining,
+    )
 }
 
 fn find_cached_quota_row<'a>(
@@ -5612,55 +7426,67 @@ fn cached_quota_summary_from_row(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    let lane_key = normalize_lane_key(&plan_type);
+    let quota_verified_at = quota
+        .get("fetched_at")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty());
+    let preserve_paid_authority =
+        lane_key == "free" && metadata_has_newer_paid_authority(meta, quota_verified_at);
 
     let now = chrono::Utc::now().to_rfc3339();
     let meta_path = env.metadata_file(resolved);
     let _ = update_metadata_map(&meta_path, |object| {
-        let lane_key = normalize_lane_key(&plan_type);
-        object.insert(
-            "last_known_plan_type".to_string(),
-            Value::String(plan_type.clone()),
-        );
-        object.insert(
-            "last_known_plan_tier".to_string(),
-            Value::String(lane_key.clone()),
-        );
-        object.insert("lane_key".to_string(), Value::String(lane_key.clone()));
-        object.insert(
-            "lane_source".to_string(),
-            Value::String("quota_cache".to_string()),
-        );
-        object.insert("last_plan_seen_at".to_string(), Value::String(now.clone()));
+        let has_authoritative_plan =
+            !plan_type.trim().is_empty() && lane_key != "unknown" && !preserve_paid_authority;
+        if has_authoritative_plan {
+            object.insert(
+                "last_known_plan_type".to_string(),
+                Value::String(plan_type.clone()),
+            );
+            object.insert(
+                "last_known_plan_tier".to_string(),
+                Value::String(lane_key.clone()),
+            );
+            object.insert("lane_key".to_string(), Value::String(lane_key.clone()));
+            object.insert(
+                "lane_source".to_string(),
+                Value::String("quota_cache".to_string()),
+            );
+            object.insert("last_plan_seen_at".to_string(), Value::String(now.clone()));
+        }
         let mut entitlements = object
             .get("entitlements")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
         let mut updated = false;
-        for entitlement in &mut entitlements {
-            let Some(item) = entitlement.as_object_mut() else {
-                continue;
-            };
-            let existing_key = item
-                .get("entitlement_key")
-                .and_then(Value::as_str)
-                .map(normalize_lane_key)
-                .unwrap_or_default();
-            if existing_key == lane_key {
-                item.insert("lane_key".to_string(), Value::String(lane_key.clone()));
-                item.insert(
-                    "lane_source".to_string(),
-                    Value::String("quota_cache".to_string()),
-                );
-                item.insert(
-                    "lane_last_confirmed_at".to_string(),
-                    Value::String(now.clone()),
-                );
-                item.insert(
-                    "last_known_plan_type".to_string(),
-                    Value::String(plan_type.clone()),
-                );
-                updated = true;
+        if has_authoritative_plan {
+            for entitlement in &mut entitlements {
+                let Some(item) = entitlement.as_object_mut() else {
+                    continue;
+                };
+                let existing_key = item
+                    .get("entitlement_key")
+                    .and_then(Value::as_str)
+                    .map(normalize_lane_key)
+                    .unwrap_or_default();
+                if existing_key == lane_key {
+                    item.insert("lane_key".to_string(), Value::String(lane_key.clone()));
+                    item.insert(
+                        "lane_source".to_string(),
+                        Value::String("quota_cache".to_string()),
+                    );
+                    item.insert(
+                        "lane_last_confirmed_at".to_string(),
+                        Value::String(now.clone()),
+                    );
+                    item.insert(
+                        "last_known_plan_type".to_string(),
+                        Value::String(plan_type.clone()),
+                    );
+                    updated = true;
+                }
             }
         }
         if !updated && !lane_key.is_empty() && lane_key != "unknown" {
@@ -5673,7 +7499,16 @@ fn cached_quota_summary_from_row(
             }));
         }
         object.insert("entitlements".to_string(), Value::Array(entitlements));
-        if plan_type == "free" {
+        if preserve_paid_authority {
+            if object
+                .get("route_blocked_reason")
+                .and_then(Value::as_str)
+                .is_some_and(|value| value == "free_plan")
+            {
+                object.remove("free_plan_since");
+                object.remove("route_blocked_reason");
+            }
+        } else if plan_type == "free" {
             if object
                 .get("free_plan_since")
                 .and_then(Value::as_str)
@@ -5755,6 +7590,8 @@ fn cached_quota_summary_from_row(
         state: state.to_string(),
         five_remaining: parse_remaining_percent(primary),
         seven_remaining: parse_remaining_percent(secondary),
+        five_reset_at: parse_reset_at(primary),
+        seven_reset_at: parse_reset_at(secondary),
         evidence_level: evidence_level.to_string(),
         verified_at: quota
             .get("fetched_at")
@@ -5782,6 +7619,18 @@ fn cached_quota_summary(env: &Env, account: &str) -> Result<Option<CachedQuotaSu
         return Ok(None);
     };
     let Some((row, match_kind)) = find_cached_quota_row(rows, &resolved, &meta) else {
+        if let Some(account) = load_all_cliproxy_usage_snapshots(env)
+            .iter()
+            .flat_map(|snapshot| snapshot.accounts.iter())
+            .filter_map(|account| {
+                cliproxy_usage_account_match_rank(account, &resolved, &meta)
+                    .map(|rank| (rank, account))
+            })
+            .max_by(|left, right| left.0.cmp(&right.0))
+            .map(|(_, account)| account)
+        {
+            return Ok(Some(cliproxy_quota_summary(account, "cliproxy_merged")));
+        }
         return Ok(None);
     };
     Ok(Some(cached_quota_summary_from_row(
@@ -6215,6 +8064,7 @@ fn import_cliproxy_lane_shadow_root(
             serde_json::to_string_pretty(&cdx_auth_payload_from_cliproxy(export))?
         ),
     )?;
+    ensure_owner_only_file(&auth_path)?;
 
     let email = if canonical_meta.email.trim().is_empty() {
         cliproxy_export_email(export)
@@ -6244,6 +8094,8 @@ fn import_cliproxy_lane_shadow_root(
         label,
         email,
         account_id: export.account_id.trim().to_string(),
+        auth_source: "cliproxy_import".to_string(),
+        imported_from: "cli-proxy-plus".to_string(),
         identity_key,
         workspace_key: workspace.key.clone(),
         workspace_title: workspace.title.clone(),
@@ -6361,11 +8213,18 @@ fn materialize_cliproxy_lane_roots(env: &Env) -> Result<Vec<String>> {
         let canonical_meta = read_metadata(&env.metadata_file(&canonical_account));
         let identity_key = metadata_identity_key(&canonical_meta);
         let canonical_lane = metadata_lane_key(&canonical_meta);
+        let canonical_auth_source = canonical_meta.auth_source.trim().to_ascii_lowercase();
         let declared_lanes = normalized_metadata_entitlements(&canonical_meta)
             .into_iter()
             .map(|entitlement| entitlement.lane_key)
             .collect::<std::collections::BTreeSet<_>>();
         if identity_key.is_empty() || canonical_lane == lane_key {
+            continue;
+        }
+        if matches!(
+            canonical_auth_source.as_str(),
+            "fresh_login" | "native_login"
+        ) {
             continue;
         }
         if declared_lanes.len() <= 1 {
@@ -6488,6 +8347,7 @@ fn classify_cliproxy_export(
     let identity_key = cliproxy_export_identity_key(export, &email);
     let record_key = cliproxy_export_record_key(export, &email);
     let workspace = cliproxy_export_workspace_hint(export);
+    let export_lane = cliproxy_export_lane_key(export);
 
     if export.disabled
         || export.access_token.trim().is_empty()
@@ -6506,6 +8366,50 @@ fn classify_cliproxy_export(
         };
     }
 
+    if export_lane == "free"
+        && !email.is_empty()
+        && existing.iter().any(|(_, meta)| {
+            meta.email.eq_ignore_ascii_case(&email)
+                && matches!(
+                    meta.auth_source.trim().to_ascii_lowercase().as_str(),
+                    "fresh_login" | "native_login"
+                )
+                && lane_is_paid(&metadata_lane_key(meta))
+        })
+    {
+        return CliproxyImportRow {
+            file: file_name.to_string(),
+            source_account,
+            email,
+            disposition: CliproxyImportDisposition::Stale,
+            existing_account: None,
+            imported_account: None,
+            reason: "stale free export superseded by fresh paid account".to_string(),
+        };
+    }
+
+    if account_is_lane_shadow(&source_account)
+        && !email.is_empty()
+        && existing.iter().any(|(_, meta)| {
+            meta.email.eq_ignore_ascii_case(&email)
+                && matches!(
+                    meta.auth_source.trim().to_ascii_lowercase().as_str(),
+                    "fresh_login" | "native_login"
+                )
+                && lane_is_paid(&metadata_lane_key(meta))
+        })
+    {
+        return CliproxyImportRow {
+            file: file_name.to_string(),
+            source_account,
+            email,
+            disposition: CliproxyImportDisposition::Stale,
+            existing_account: None,
+            imported_account: None,
+            reason: "stale lane-shadow export superseded by fresh paid account".to_string(),
+        };
+    }
+
     if env.auth_file(&source_account).exists() {
         let existing_meta = read_metadata(&env.metadata_file(&source_account));
         let existing_identity = metadata_identity_key(&existing_meta);
@@ -6513,11 +8417,11 @@ fn classify_cliproxy_export(
             || (!identity_key.is_empty()
                 && existing_identity == identity_key
                 && metadata_workspace_key(&existing_meta) == workspace.key
-                && metadata_lane_key(&existing_meta) == cliproxy_export_lane_key(export))
+                && metadata_lane_key(&existing_meta) == export_lane)
             || (!email.is_empty()
                 && existing_meta.email.eq_ignore_ascii_case(&email)
                 && metadata_workspace_key(&existing_meta) == workspace.key
-                && metadata_lane_key(&existing_meta) == cliproxy_export_lane_key(export))
+                && metadata_lane_key(&existing_meta) == export_lane)
         {
             return CliproxyImportRow {
                 file: file_name.to_string(),
@@ -6560,7 +8464,7 @@ fn classify_cliproxy_export(
         && let Some((account, _)) = existing.iter().find(|(_, meta)| {
             metadata_identity_key(meta) == identity_key
                 && metadata_workspace_key(meta) == workspace.key
-                && metadata_lane_key(meta) == cliproxy_export_lane_key(export)
+                && metadata_lane_key(meta) == export_lane
         })
     {
         return CliproxyImportRow {
@@ -6578,7 +8482,7 @@ fn classify_cliproxy_export(
         && let Some((account, meta)) = existing.iter().find(|(_, meta)| {
             meta.email.eq_ignore_ascii_case(&email)
                 && metadata_workspace_key(meta) == workspace.key
-                && metadata_lane_key(meta) == cliproxy_export_lane_key(export)
+                && metadata_lane_key(meta) == export_lane
         })
     {
         let conflicting_account_id = !export.account_id.trim().is_empty()
@@ -6639,6 +8543,7 @@ fn import_cliproxy_export(env: &Env, export: &CliproxyCodexExport, account: &str
             serde_json::to_string_pretty(&cdx_auth_payload_from_cliproxy(export))?
         ),
     )?;
+    ensure_owner_only_file(&auth_path)?;
 
     let email = cliproxy_export_email(export);
     let plan_type = cliproxy_export_plan_type(export);
@@ -6650,6 +8555,8 @@ fn import_cliproxy_export(env: &Env, export: &CliproxyCodexExport, account: &str
         label: cliproxy_account_label(export),
         email,
         account_id: export.account_id.trim().to_string(),
+        auth_source: "cliproxy_import".to_string(),
+        imported_from: "cli-proxy-plus".to_string(),
         identity_key,
         workspace_key: workspace.key.clone(),
         workspace_title: workspace.title.clone(),
@@ -6877,6 +8784,13 @@ fn quota_prewarm_cooldown_seconds() -> i64 {
         .unwrap_or(20)
 }
 
+fn runtime_cleanup_cooldown_seconds() -> i64 {
+    env::var("CODEX_RUNTIME_CLEANUP_COOLDOWN_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(45)
+}
+
 fn quota_cache_is_fresh(path: &Path) -> bool {
     let max_age = quota_cache_max_age_seconds();
     let Ok(metadata) = fs::metadata(path) else {
@@ -6895,7 +8809,16 @@ fn quota_prewarm_state_path(env: &Env) -> PathBuf {
     env.global_cache_dir.join("quota-prewarm.json")
 }
 
+fn runtime_cleanup_state_path(env: &Env) -> PathBuf {
+    env.global_cache_dir.join("runtime-cleanup.json")
+}
+
 fn load_quota_prewarm_state(path: &Path) -> Option<QuotaPrewarmState> {
+    let contents = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&contents).ok()
+}
+
+fn load_runtime_cleanup_state(path: &Path) -> Option<RuntimeCleanupState> {
     let contents = fs::read_to_string(path).ok()?;
     serde_json::from_str(&contents).ok()
 }
@@ -6912,6 +8835,61 @@ fn quota_prewarm_recent(path: &Path) -> bool {
         .num_seconds()
         .max(0)
         < quota_prewarm_cooldown_seconds()
+}
+
+fn runtime_cleanup_recent(path: &Path) -> bool {
+    let Some(state) = load_runtime_cleanup_state(path) else {
+        return false;
+    };
+    let Some(started_at) = parse_rfc3339_utc(&state.started_at) else {
+        return false;
+    };
+    Utc::now()
+        .signed_duration_since(started_at)
+        .num_seconds()
+        .max(0)
+        < runtime_cleanup_cooldown_seconds()
+}
+
+fn maybe_start_runtime_cleanup(env: &Env, trigger_source: &str) -> Result<bool> {
+    let binary = env::current_exe().context("resolve codex-account binary for runtime cleanup")?;
+    maybe_start_runtime_cleanup_with_binary(env, &binary, trigger_source)
+}
+
+fn maybe_start_runtime_cleanup_with_binary(
+    env: &Env,
+    binary: &Path,
+    trigger_source: &str,
+) -> Result<bool> {
+    let state_path = runtime_cleanup_state_path(env);
+    if runtime_cleanup_recent(&state_path) {
+        return Ok(false);
+    }
+    if let Some(parent) = state_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut command = Command::new(binary);
+    command
+        .arg("runtime-cleanup")
+        .arg("--quiet")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let Ok(child) = command.spawn() else {
+        return Ok(false);
+    };
+    let state = RuntimeCleanupState {
+        started_at: now_rfc3339(),
+        pid: Some(child.id()),
+        trigger_source: trigger_source.to_string(),
+    };
+    fs::write(
+        &state_path,
+        format!("{}\n", serde_json::to_string_pretty(&state)?),
+    )?;
+    Ok(true)
 }
 
 fn maybe_start_quota_prewarm(env: &Env) -> Result<bool> {
@@ -6959,12 +8937,16 @@ fn maybe_start_quota_prewarm(env: &Env) -> Result<bool> {
 }
 
 fn should_use_active_account_for_smart_resume(env: &Env, account: &str) -> Result<bool> {
-    let summary = cached_quota_summary(env, account)?;
+    let summary = cached_or_missing_app_server_probe(env, account)
+        .as_ref()
+        .and_then(app_server_quota_summary_from_probe)
+        .map(Some)
+        .unwrap_or(cached_quota_summary(env, account)?);
     Ok(summary.as_ref().is_some_and(|summary| {
         matches!(summary.state.as_str(), "OK" | "WARN")
             && matches!(
                 summary.evidence_level.as_str(),
-                "live_verified" | "fallback_verified"
+                "app_server_live" | "live_verified" | "fallback_verified"
             )
     }))
 }
@@ -6983,6 +8965,8 @@ fn smart_resume_candidate_from_row(row: &PickerRow) -> Option<SmartResumeCandida
         state_rank,
         -row.five_remaining.max(-1),
         -row.seven_remaining.max(-1),
+        -row.learned_score,
+        -row.live_pressure_score,
         if row.favorite { 0 } else { 1 },
         row.acct.to_ascii_lowercase(),
     ))
@@ -7001,8 +8985,12 @@ where
                     candidate.2,
                     candidate.3,
                     candidate.4,
-                    &candidate.5,
-                ) < (current.1, current.2, current.3, current.4, &current.5)
+                    candidate.5,
+                    candidate.6,
+                    &candidate.7,
+                ) < (
+                    current.1, current.2, current.3, current.4, current.5, current.6, &current.7,
+                )
         }) {
             best = Some(candidate);
         }
@@ -7384,6 +9372,8 @@ fn uninstall(env: &Env, args: &InstallArgs) -> Result<()> {
     let target = resolve_install_target(env, args)?;
     let bin_dir = target.bin_dir;
     for name in [
+        "cdx",
+        "cdxr",
         "codex-account",
         "codex-auth",
         "codex-session",
@@ -7415,10 +9405,8 @@ fn resolve_install_target(env: &Env, args: &InstallArgs) -> Result<InstallTarget
         .unwrap_or_else(|| detect_bin_dir(&env.base_home));
     let profile = if args.no_profile {
         None
-    } else if let Some(profile) = args.profile.clone() {
-        Some(profile)
     } else {
-        None
+        args.profile.clone()
     };
     Ok(InstallTarget {
         shell,
@@ -7703,6 +9691,9 @@ fn fallback_to_legacy(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
     let mut command = Command::new(legacy);
     command.args(args);
     command.env("REAL_HOME", &env.base_home);
+    if let Some(real_codex) = resolve_real_codex_bin() {
+        command.env("REAL_CODEX_BIN", real_codex);
+    }
     if env::var_os("CODEX_QUOTA_TOOL").is_none()
         && let Some(path) = quota_tool()
     {
@@ -8138,6 +10129,79 @@ mod tests {
         .expect("write metadata");
     }
 
+    fn write_shared_auth(env: &Env, email: &str, plan: &str, account_id: &str) {
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(br#"{"alg":"none","typ":"JWT"}"#);
+        let payload = serde_json::json!({
+            "email": email,
+            "https://api.openai.com/auth": {
+                "chatgpt_plan_type": plan,
+            }
+        });
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&payload).expect("serialize payload"));
+        let id_token = format!("{header}.{payload}.sig");
+        let auth = serde_json::json!({
+            "tokens": {
+                "id_token": id_token,
+                "account_id": account_id,
+            }
+        });
+        fs::create_dir_all(&env.global_codex_dir).expect("create global codex dir");
+        fs::write(
+            env.global_codex_dir.join("auth.json"),
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&auth).expect("serialize auth")
+            ),
+        )
+        .expect("write shared auth");
+    }
+
+    fn write_shared_auth_with_workspace(
+        env: &Env,
+        email: &str,
+        plan: &str,
+        account_id: &str,
+        user_id: &str,
+        workspace_id: &str,
+        workspace_title: &str,
+    ) {
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(br#"{"alg":"none","typ":"JWT"}"#);
+        let payload = serde_json::json!({
+            "email": email,
+            "https://api.openai.com/auth": {
+                "chatgpt_plan_type": plan,
+                "chatgpt_account_id": account_id,
+                "chatgpt_user_id": user_id,
+                "organizations": [{
+                    "id": workspace_id,
+                    "is_default": true,
+                    "title": workspace_title,
+                }]
+            }
+        });
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&payload).expect("serialize payload"));
+        let id_token = format!("{header}.{payload}.sig");
+        let auth = serde_json::json!({
+            "tokens": {
+                "id_token": id_token,
+                "account_id": account_id,
+            }
+        });
+        fs::create_dir_all(&env.global_codex_dir).expect("create global codex dir");
+        fs::write(
+            env.global_codex_dir.join("auth.json"),
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&auth).expect("serialize auth")
+            ),
+        )
+        .expect("write shared auth");
+    }
+
     fn write_cliproxy_export(path: &Path, payload: &Value) {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).expect("create export parent");
@@ -8166,6 +10230,138 @@ mod tests {
         .expect("write snapshot");
     }
 
+    #[test]
+    fn reconcile_login_account_prefers_shared_auth_email_over_colliding_account_id() {
+        let env = test_env("reconcile-login-account");
+        write_test_account(
+            &env,
+            "auth-dot-openai-dot-com-dot-2ba3r-at-passfwd-dot-com--team--personal-org-eddu",
+            &serde_json::json!({
+                "email": "auth.openai.com.2ba3r@passfwd.com",
+                "lane_key": "team",
+                "workspace_key": "org:org-eddu",
+                "workspace_title": "Personal",
+            }),
+        );
+        write_test_account(
+            &env,
+            "chat-dot-z-dot-ai-dot-opbce-at-southernwind-dot-xyz--team--personal-org-luDM",
+            &serde_json::json!({
+                "email": "chat.z.ai.opbce@southernwind.xyz",
+                "lane_key": "team",
+                "account_id": "3da8329e-2b25-4aee-9564-4e94250ed398",
+                "identity_key": "user:user-BXhXl1DjvXX4u2Z6qglkyMij",
+                "imported_from": "cli-proxy-plus",
+                "auth_source": "cliproxy_import",
+                "workspace_key": "org:org-luDM",
+                "workspace_title": "Personal",
+            }),
+        );
+        write_shared_auth(
+            &env,
+            "auth.openai.com.2ba3r@passfwd.com",
+            "business",
+            "3da8329e-2b25-4aee-9564-4e94250ed398",
+        );
+
+        let chosen = reconcile_login_account(&env).expect("reconcile");
+
+        assert_eq!(
+            chosen.as_deref(),
+            Some("auth-dot-openai-dot-com-dot-2ba3r-at-passfwd-dot-com--team--personal-org-eddu")
+        );
+        assert_eq!(
+            active_account(&env).as_deref(),
+            Some("auth-dot-openai-dot-com-dot-2ba3r-at-passfwd-dot-com--team--personal-org-eddu")
+        );
+        assert_eq!(
+            touched_account(&env).as_deref(),
+            Some("auth-dot-openai-dot-com-dot-2ba3r-at-passfwd-dot-com--team--personal-org-eddu")
+        );
+    }
+
+    #[test]
+    fn reconcile_login_account_prefers_matching_workspace_for_same_email_and_lane() {
+        let env = test_env("reconcile-login-account-workspace");
+        write_test_account(
+            &env,
+            "demo--team--org-alpha",
+            &serde_json::json!({
+                "email": "multi@example.com",
+                "lane_key": "team",
+                "identity_key": "user:user-multi",
+                "workspace_key": "org:org-alpha",
+                "workspace_title": "Alpha",
+                "auth_source": "fresh_login",
+            }),
+        );
+        write_test_account(
+            &env,
+            "demo--team--org-beta",
+            &serde_json::json!({
+                "email": "multi@example.com",
+                "lane_key": "team",
+                "identity_key": "user:user-multi",
+                "workspace_key": "org:org-beta",
+                "workspace_title": "Beta",
+                "auth_source": "fresh_login",
+            }),
+        );
+        write_shared_auth_with_workspace(
+            &env,
+            "multi@example.com",
+            "team",
+            "acct-multi",
+            "user-multi",
+            "org-beta",
+            "Beta",
+        );
+
+        let chosen = reconcile_login_account(&env).expect("reconcile");
+
+        assert_eq!(chosen.as_deref(), Some("demo--team--org-beta"));
+        assert_eq!(
+            active_account(&env).as_deref(),
+            Some("demo--team--org-beta")
+        );
+        assert_eq!(
+            touched_account(&env).as_deref(),
+            Some("demo--team--org-beta")
+        );
+    }
+
+    #[test]
+    fn reconcile_login_account_does_not_snap_free_login_to_paid_lane() {
+        let env = test_env("reconcile-login-account-free");
+        write_test_account(
+            &env,
+            "demo--plus",
+            &serde_json::json!({
+                "email": "demo@example.com",
+                "lane_key": "plus",
+                "identity_key": "user:user-demo",
+                "workspace_key": "org:org-demo",
+                "workspace_title": "Demo",
+                "auth_source": "fresh_login",
+            }),
+        );
+        write_shared_auth_with_workspace(
+            &env,
+            "demo@example.com",
+            "free",
+            "acct-demo",
+            "user-demo",
+            "org-demo",
+            "Demo",
+        );
+
+        let chosen = reconcile_login_account(&env).expect("reconcile");
+
+        assert_eq!(chosen, None);
+        assert_eq!(active_account(&env), None);
+        assert_eq!(touched_account(&env), None);
+    }
+
     fn fake_jwt(claims: &Value) -> String {
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(serde_json::to_vec(claims).expect("serialize claims"));
@@ -8186,8 +10382,161 @@ mod tests {
         read_metadata(&path)
     }
 
+    fn test_account_record(account: &str) -> AccountRecord {
+        AccountRecord {
+            account: account.to_string(),
+            label: account.to_string(),
+            email: String::new(),
+            auth_source: String::new(),
+            identity_key: String::new(),
+            workspace_key: String::new(),
+            workspace_title: String::new(),
+            proven_lane: false,
+            note: String::new(),
+            favorite: false,
+            active: false,
+            touched: false,
+            sessions: 0,
+            last_session: String::new(),
+            sessions_are_shared: true,
+            last_known_plan_type: String::new(),
+            free_plan_since: String::new(),
+            route_blocked_reason: String::new(),
+            quota_state: String::new(),
+            quota_5h: String::new(),
+            quota_7d: String::new(),
+            quota_5h_reset: String::new(),
+            quota_7d_reset: String::new(),
+            app_server_live_sockets: 0,
+            app_server_listeners: 0,
+            app_server_managed_instances: 0,
+            app_server_stdio_instances: 0,
+            app_server_ws_instances: 0,
+            app_server_unmanaged_total: 0,
+            app_server_summary: String::new(),
+            recent_hot_activity: 0,
+            recent_warm_activity: 0,
+            recent_activity_summary: String::new(),
+            active_hot_sessions: 0,
+            active_warm_sessions: 0,
+            pinned_sessions: 0,
+            session_pressure_summary: String::new(),
+            live_codex_processes: 0,
+            process_pressure_summary: String::new(),
+            combined_pressure_score: 0,
+            combined_pressure_summary: String::new(),
+            routing_learned_score: 0,
+            routing_launch_count: 0,
+            routing_success_count: 0,
+            routing_failure_count: 0,
+            routing_last_selected_at: String::new(),
+            routing_last_success_at: String::new(),
+            routing_last_failure_at: String::new(),
+            routing_live_pressure_score: 0,
+            routing_score_summary: String::new(),
+        }
+    }
+
+    #[test]
+    fn usage_summary_from_rows_counts_live_states() {
+        let mut ok = test_account_record("ok");
+        ok.quota_state = "OK".to_string();
+        ok.active = true;
+        ok.live_codex_processes = 1;
+
+        let mut stop = test_account_record("stop");
+        stop.quota_state = "STOP".to_string();
+        stop.touched = true;
+
+        let mut blocked = test_account_record("blocked");
+        blocked.quota_state = "ERR".to_string();
+        blocked.route_blocked_reason = "free_plan".to_string();
+        blocked.live_codex_processes = 2;
+
+        let summary = usage_summary_from_rows(&[ok, stop, blocked]);
+
+        assert_eq!(
+            summary,
+            UsageSummary {
+                total: 3,
+                usable: 1,
+                stopped: 1,
+                blocked: 1,
+                active: 1,
+                touched: 1,
+                live_processes: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn render_usage_summary_text_marks_live_local_source() {
+        let mut row = test_account_record("demo");
+        row.last_known_plan_type = "team".to_string();
+        row.quota_state = "OK".to_string();
+        row.quota_5h = "100%".to_string();
+        row.quota_7d = "84%".to_string();
+
+        let rendered = render_usage_summary_text(&[row]);
+
+        assert!(rendered.contains("CODX · live local/app-server"));
+        assert!(rendered.contains("usable 1/1"));
+        assert!(rendered.contains("demo | team | OK | 100% | 84%"));
+    }
+
+    #[test]
+    fn mark_account_fresh_login_clears_import_lineage() {
+        let _guard = env_lock();
+        let env = test_env("fresh-login-clears-import-lineage");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "auth_source": "cliproxy_import",
+                "imported_from": "cli-proxy-plus",
+                "imported_at": "2026-04-08T00:00:00Z",
+                "import_source": "cliproxy",
+                "import_source_path": "/tmp/proxy.json",
+                "source_account": "proxy-demo"
+            }),
+        );
+
+        mark_account_fresh_login(&env, "demo").expect("mark fresh login");
+        let value: Value = serde_json::from_str(
+            &fs::read_to_string(env.metadata_file("demo")).expect("read metadata"),
+        )
+        .expect("parse metadata");
+
+        assert_eq!(
+            value.get("auth_source").and_then(Value::as_str),
+            Some("fresh_login")
+        );
+        assert_eq!(value.get("imported_from"), None);
+        assert_eq!(value.get("imported_at"), None);
+        assert_eq!(value.get("import_source"), None);
+        assert_eq!(value.get("import_source_path"), None);
+        assert_eq!(value.get("source_account"), None);
+        assert!(
+            !value
+                .get("last_login_machine")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .is_empty()
+        );
+        assert!(
+            !value
+                .get("last_login_at")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .is_empty()
+        );
+    }
+
     #[test]
     fn scrub_provider_env_removes_host_openai_overrides() {
+        let _guard = env_lock();
         let mut command = Command::new("true");
         scrub_provider_env(&mut command);
         let envs = command
@@ -8210,6 +10559,7 @@ mod tests {
 
     #[test]
     fn scrub_provider_env_can_be_disabled_explicitly() {
+        let _guard = env_lock();
         unsafe {
             std::env::set_var(PRESERVE_PROVIDER_ENV_FLAG, "1");
         }
@@ -8416,6 +10766,46 @@ mod tests {
             visible_accounts,
             vec!["pweter".to_string(), "pweter--team-2".to_string()]
         );
+    }
+
+    #[test]
+    fn resolved_account_metas_prefer_fresh_plus_root_over_imported_sibling() {
+        let env = test_env("visible-account-prefers-fresh-plus");
+        write_test_account(
+            &env,
+            "vikione88-at-gmail-dot-com",
+            &json!({
+                "label": "vikione88@gmail.com",
+                "email": "vikione88@gmail.com",
+                "auth_source": "cliproxy_import",
+                "imported_from": "cli-proxy-plus",
+                "identity_key": "user:user-Z3ZY",
+                "workspace_key": "org:org-HliE",
+                "workspace_title": "Personal",
+                "lane_key": "plus",
+                "last_known_plan_type": "plus",
+                "last_plan_seen_at": "2026-04-08T10:00:00Z"
+            }),
+        );
+        write_test_account(
+            &env,
+            "vikione88-at-gmail-dot-com-2",
+            &json!({
+                "label": "vikione",
+                "email": "vikione88@gmail.com",
+                "auth_source": "fresh_login",
+                "identity_key": "email:vikione88@gmail.com",
+                "lane_key": "plus",
+                "last_known_plan_type": "plus",
+                "last_plan_seen_at": "2026-04-08T09:00:00Z"
+            }),
+        );
+
+        let visible = resolved_account_metas(&env).expect("visible account metas");
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].account, "vikione88-at-gmail-dot-com-2");
+        assert_eq!(visible[0].metadata.identity_key, "user:user-Z3ZY");
+        assert_eq!(visible[0].metadata.workspace_key, "org:org-HliE");
     }
 
     #[test]
@@ -8661,6 +11051,88 @@ mod tests {
     }
 
     #[test]
+    fn smart_resume_active_account_prefers_live_probe_over_stale_cached_stop() {
+        let _guard = env_lock();
+        let env = test_env("smart-resume-active-live-probe-wins");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+
+        let cache_path = env.root.join("snapshot.json");
+        fs::write(
+            &cache_path,
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "email": "demo@example.com",
+                        "identity_key": "account:demo",
+                        "lane_key": "team",
+                        "record_key": "account:demo::team",
+                        "quota": {
+                            "plan_type": "team",
+                            "allowed": false,
+                            "limit_reached": true,
+                            "primary_window": {"remaining_percent": 100},
+                            "secondary_window": {"remaining_percent": 0}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize cache"),
+        )
+        .expect("write cache");
+        write_probe(
+            &probe_path(&env.base_home, "demo"),
+            &AppServerProbeRecord {
+                fetched_at: now_rfc3339(),
+                account_id: "demo".to_string(),
+                account: Some(AppServerAccountSnapshot {
+                    email: Some("demo@example.com".to_string()),
+                    plan_type: Some("team".to_string()),
+                    ..AppServerAccountSnapshot::default()
+                }),
+                rate_limits: Some(AppServerRateLimitSnapshot {
+                    plan_type: Some("team".to_string()),
+                    primary: Some(AppServerRateWindow {
+                        remaining_percent: Some(100),
+                        resets_at: Some("2026-04-14T23:00:00Z".to_string()),
+                        ..AppServerRateWindow::default()
+                    }),
+                    secondary: Some(AppServerRateWindow {
+                        remaining_percent: Some(84),
+                        resets_at: Some("2026-04-20T23:00:00Z".to_string()),
+                        ..AppServerRateWindow::default()
+                    }),
+                    ..AppServerRateLimitSnapshot::default()
+                }),
+                ..AppServerProbeRecord::default()
+            },
+        )
+        .expect("write live probe");
+
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+            std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "9999");
+        }
+        assert!(
+            should_use_active_account_for_smart_resume(&env, "demo")
+                .expect("live probe should override stale cached STOP")
+        );
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+            std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
+        }
+    }
+
+    #[test]
     fn best_account_for_smart_resume_prefers_ok_then_headroom_then_favorite() {
         let _guard = env_lock();
         let env = test_env("smart-resume-best-account");
@@ -8760,6 +11232,256 @@ mod tests {
         unsafe {
             std::env::remove_var("CODEX_USAGE_CACHE_FILE");
             std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
+        }
+    }
+
+    #[test]
+    fn best_account_for_smart_resume_prefers_higher_learned_score_when_otherwise_equal() {
+        let _guard = env_lock();
+        let env = test_env("smart-resume-learned-score");
+        write_test_account(
+            &env,
+            "alpha",
+            &json!({
+                "label": "alpha",
+                "email": "alpha@example.com",
+                "identity_key": "account:alpha",
+                "lane_key": "plus"
+            }),
+        );
+        write_test_account(
+            &env,
+            "beta",
+            &json!({
+                "label": "beta",
+                "email": "beta@example.com",
+                "identity_key": "account:beta",
+                "lane_key": "plus"
+            }),
+        );
+
+        let cache_path = env.root.join("snapshot.json");
+        fs::write(
+            &cache_path,
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "source_account": "alpha",
+                        "email": "alpha@example.com",
+                        "identity_key": "account:alpha",
+                        "lane_key": "plus",
+                        "record_key": "account:alpha::plus",
+                        "quota": {
+                            "plan_type": "plus",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 80},
+                            "secondary_window": {"remaining_percent": 80}
+                        },
+                        "alerts": []
+                    },
+                    {
+                        "source_account": "beta",
+                        "email": "beta@example.com",
+                        "identity_key": "account:beta",
+                        "lane_key": "plus",
+                        "record_key": "account:beta::plus",
+                        "quota": {
+                            "plan_type": "plus",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 80},
+                            "secondary_window": {"remaining_percent": 80}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize cache"),
+        )
+        .expect("write cache");
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+            std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "9999");
+        }
+
+        let memory = RoutingMemory {
+            accounts: std::collections::BTreeMap::from([
+                (
+                    "alpha".to_string(),
+                    RoutingAccountMemory {
+                        trust_score_milli: 50,
+                        ..RoutingAccountMemory::default()
+                    },
+                ),
+                (
+                    "beta".to_string(),
+                    RoutingAccountMemory {
+                        trust_score_milli: 420,
+                        ..RoutingAccountMemory::default()
+                    },
+                ),
+            ]),
+        };
+        save_routing_memory(&env, &memory).expect("save memory");
+
+        assert_eq!(
+            best_account_for_smart_resume(&env).expect("best account"),
+            Some("beta".to_string())
+        );
+
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+            std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
+        }
+    }
+
+    #[test]
+    fn routing_memory_updates_scores_slowly() {
+        let _guard = env_lock();
+        let env = test_env("routing-memory-updates");
+
+        update_routing_memory_for_exit_code(&env, "demo", Some(0)).expect("record success");
+        let memory = load_routing_memory(&env);
+        let after_success = memory.accounts.get("demo").expect("demo entry");
+        assert_eq!(after_success.success_count, 1);
+        assert_eq!(after_success.failure_count, 0);
+        assert_eq!(after_success.trust_score_milli, 120);
+        assert!(!after_success.last_success_at.is_empty());
+
+        update_routing_memory_for_exit_code(&env, "demo", Some(1)).expect("record failure");
+        let memory = load_routing_memory(&env);
+        let after_failure = memory.accounts.get("demo").expect("demo entry");
+        assert_eq!(after_failure.success_count, 1);
+        assert_eq!(after_failure.failure_count, 1);
+        assert_eq!(after_failure.trust_score_milli, -60);
+        assert!(!after_failure.last_failure_at.is_empty());
+
+        update_routing_memory_for_exit_code(&env, "demo", Some(130))
+            .expect("ctrl-c should be ignored");
+        let memory = load_routing_memory(&env);
+        let after_interrupt = memory.accounts.get("demo").expect("demo entry");
+        assert_eq!(after_interrupt.success_count, 1);
+        assert_eq!(after_interrupt.failure_count, 1);
+        assert_eq!(after_interrupt.trust_score_milli, -60);
+    }
+
+    #[test]
+    fn touch_routing_memory_on_launch_records_statefully() {
+        let _guard = env_lock();
+        let env = test_env("routing-memory-touch");
+
+        touch_routing_memory_on_launch(&env, "demo").expect("first touch");
+        let memory = load_routing_memory(&env);
+        let entry = memory.accounts.get("demo").expect("demo entry");
+        assert_eq!(entry.launch_count, 1);
+        assert!(!entry.last_selected_at.is_empty());
+
+        touch_routing_memory_on_launch(&env, "demo").expect("second touch");
+        let memory = load_routing_memory(&env);
+        let entry = memory.accounts.get("demo").expect("demo entry");
+        assert_eq!(entry.launch_count, 2);
+    }
+
+    #[test]
+    fn best_account_for_smart_resume_prefers_lower_live_pressure_when_otherwise_equal() {
+        let _guard = env_lock();
+        let env = test_env("smart-resume-live-pressure");
+        write_test_account(
+            &env,
+            "busy",
+            &json!({
+                "label": "busy",
+                "email": "busy@example.com",
+                "identity_key": "account:busy",
+                "lane_key": "plus"
+            }),
+        );
+        write_test_account(
+            &env,
+            "calm",
+            &json!({
+                "label": "calm",
+                "email": "calm@example.com",
+                "identity_key": "account:calm",
+                "lane_key": "plus"
+            }),
+        );
+
+        let cache_path = env.root.join("snapshot.json");
+        fs::write(
+            &cache_path,
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "source_account": "busy",
+                        "email": "busy@example.com",
+                        "identity_key": "account:busy",
+                        "lane_key": "plus",
+                        "record_key": "account:busy::plus",
+                        "quota": {
+                            "plan_type": "plus",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 80},
+                            "secondary_window": {"remaining_percent": 80}
+                        },
+                        "alerts": []
+                    },
+                    {
+                        "source_account": "calm",
+                        "email": "calm@example.com",
+                        "identity_key": "account:calm",
+                        "lane_key": "plus",
+                        "record_key": "account:calm::plus",
+                        "quota": {
+                            "plan_type": "plus",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 80},
+                            "secondary_window": {"remaining_percent": 80}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize cache"),
+        )
+        .expect("write cache");
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+            std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "9999");
+        }
+
+        fs::create_dir_all(env.global_cache_dir.as_path()).expect("create cache dir");
+        fs::write(
+            env.global_cache_dir.join("cdx-v2-processes.json"),
+            serde_json::to_string_pretty(&json!({
+                "entries": [
+                    {"account": "busy", "pid": std::process::id(), "started_at": Utc::now().timestamp()},
+                    {"account": "busy", "pid": std::process::id(), "started_at": Utc::now().timestamp()}
+                ]
+            }))
+            .expect("serialize process usage"),
+        )
+        .expect("write process usage");
+        unsafe {
+            std::env::set_var("CODEX_BASE_HOME", &env.base_home);
+            std::env::set_var("CODEX_ACCOUNT_ROOT", &env.root);
+            std::env::set_var("CLIPROXY_STATE_HOME", env.base_home.join("cli-proxy-plus"));
+        }
+
+        assert_eq!(
+            best_account_for_smart_resume(&env).expect("best account"),
+            Some("calm".to_string())
+        );
+
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+            std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
+            std::env::remove_var("CODEX_BASE_HOME");
+            std::env::remove_var("CODEX_ACCOUNT_ROOT");
+            std::env::remove_var("CLIPROXY_STATE_HOME");
         }
     }
 
@@ -8873,6 +11595,90 @@ mod tests {
     }
 
     #[test]
+    fn cached_quota_summary_does_not_override_newer_paid_app_server_metadata_with_free() {
+        let _guard = env_lock();
+        let env = test_env("cached-quota-preserve-paid-app-server");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team",
+                "lane_source": "app_server",
+                "lane_last_confirmed_at": "2026-04-11T21:41:44Z",
+                "last_known_plan_type": "team",
+                "last_known_plan_tier": "team",
+                "last_plan_seen_at": "2026-04-11T21:41:44Z",
+                "route_blocked_reason": "free_plan",
+                "free_plan_since": "2026-04-10T19:55:45Z",
+                "entitlements": [
+                    {
+                        "entitlement_key": "free",
+                        "lane_key": "free",
+                        "lane_source": "quota_cache",
+                        "lane_last_confirmed_at": "2026-04-10T19:55:45Z",
+                        "last_known_plan_type": "free"
+                    },
+                    {
+                        "entitlement_key": "team",
+                        "lane_key": "team",
+                        "lane_source": "app_server",
+                        "lane_last_confirmed_at": "2026-04-11T21:41:44Z",
+                        "last_known_plan_type": "team",
+                        "workspace_key": "org:org-demo",
+                        "workspace_title": "Personal"
+                    }
+                ]
+            }),
+        );
+
+        let cache_path = env.root.join("snapshot.json");
+        fs::write(
+            &cache_path,
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "source_account": "demo",
+                        "email": "demo@example.com",
+                        "identity_key": "account:demo",
+                        "lane_key": "free",
+                        "record_key": "account:demo::free",
+                        "quota": {
+                            "fetched_at": "2026-04-10T19:55:45Z",
+                            "plan_type": "free",
+                            "primary_window": {"remaining_percent": 100}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize cache"),
+        )
+        .expect("write cache");
+
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+        }
+        let summary = cached_quota_summary(&env, "demo")
+            .expect("summary result")
+            .expect("summary exists");
+        assert_eq!(summary.state, "FREE");
+
+        let updated = read_metadata(&env.metadata_file("demo"));
+        assert_eq!(updated.last_known_plan_type, "team");
+        assert_eq!(updated.last_known_plan_tier, "team");
+        assert_eq!(updated.lane_key, "team");
+        assert_eq!(updated.route_blocked_reason, "");
+        assert_eq!(updated.free_plan_since, "");
+
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+        }
+    }
+
+    #[test]
     fn cached_quota_summary_marks_email_only_live_rows_as_weak_cached() {
         let _guard = env_lock();
         let env = test_env("cached-quota-weak-match");
@@ -8924,6 +11730,288 @@ mod tests {
         assert_eq!(summary.state, "OK");
         assert_eq!(summary.evidence_level, "weak_cached");
         assert_eq!(summary.verified_at.as_deref(), Some("2026-04-04T10:00:00Z"));
+    }
+
+    #[test]
+    fn app_server_quota_summary_prefers_live_rate_limits() {
+        let probe = AppServerProbeRecord {
+            fetched_at: "2026-04-08T06:30:00Z".to_string(),
+            account: Some(AppServerAccountSnapshot {
+                email: Some("demo@example.com".to_string()),
+                plan_type: Some("team".to_string()),
+                ..AppServerAccountSnapshot::default()
+            }),
+            rate_limits: Some(AppServerRateLimitSnapshot {
+                plan_type: Some("team".to_string()),
+                primary: Some(AppServerRateWindow {
+                    remaining_percent: Some(100),
+                    resets_at: Some("2026-04-08T08:00:00Z".to_string()),
+                    ..AppServerRateWindow::default()
+                }),
+                secondary: Some(AppServerRateWindow {
+                    remaining_percent: Some(42),
+                    resets_at: Some("2026-04-12T12:00:00Z".to_string()),
+                    ..AppServerRateWindow::default()
+                }),
+                ..AppServerRateLimitSnapshot::default()
+            }),
+            ..AppServerProbeRecord::default()
+        };
+
+        let summary = app_server_quota_summary_from_probe(&probe).expect("summary exists");
+        assert_eq!(summary.state, "OK");
+        assert_eq!(summary.five_remaining, 100);
+        assert_eq!(summary.seven_remaining, 42);
+        assert_eq!(summary.evidence_level, "app_server_live");
+        assert_eq!(summary.verified_at.as_deref(), Some("2026-04-08T06:30:00Z"));
+        assert_eq!(
+            summary.five_reset_at.as_deref(),
+            Some("2026-04-08T08:00:00Z")
+        );
+        assert_eq!(
+            summary.seven_reset_at.as_deref(),
+            Some("2026-04-12T12:00:00Z")
+        );
+    }
+
+    #[test]
+    fn app_server_quota_summary_marks_exhausted_limits_as_stop() {
+        let probe = AppServerProbeRecord {
+            fetched_at: "2026-04-08T06:30:00Z".to_string(),
+            rate_limits: Some(AppServerRateLimitSnapshot {
+                plan_type: Some("business".to_string()),
+                primary: Some(AppServerRateWindow {
+                    remaining_percent: Some(0),
+                    ..AppServerRateWindow::default()
+                }),
+                secondary: Some(AppServerRateWindow {
+                    remaining_percent: Some(26),
+                    ..AppServerRateWindow::default()
+                }),
+                ..AppServerRateLimitSnapshot::default()
+            }),
+            ..AppServerProbeRecord::default()
+        };
+
+        let summary = app_server_quota_summary_from_probe(&probe).expect("summary exists");
+        assert_eq!(summary.state, "STOP");
+        assert_eq!(summary.five_remaining, 0);
+        assert_eq!(summary.seven_remaining, 26);
+    }
+
+    #[test]
+    fn app_server_quota_summary_prefers_best_rate_limit_from_map() {
+        let mut by_limit = std::collections::BTreeMap::new();
+        by_limit.insert(
+            "free".to_string(),
+            AppServerRateLimitSnapshot {
+                plan_type: Some("free".to_string()),
+                primary: Some(AppServerRateWindow {
+                    remaining_percent: Some(0),
+                    ..AppServerRateWindow::default()
+                }),
+                ..AppServerRateLimitSnapshot::default()
+            },
+        );
+        by_limit.insert(
+            "team".to_string(),
+            AppServerRateLimitSnapshot {
+                plan_type: Some("team".to_string()),
+                primary: Some(AppServerRateWindow {
+                    remaining_percent: Some(100),
+                    ..AppServerRateWindow::default()
+                }),
+                secondary: Some(AppServerRateWindow {
+                    remaining_percent: Some(35),
+                    ..AppServerRateWindow::default()
+                }),
+                ..AppServerRateLimitSnapshot::default()
+            },
+        );
+
+        let probe = AppServerProbeRecord {
+            fetched_at: "2026-04-08T06:30:00Z".to_string(),
+            rate_limits_by_limit_id: by_limit,
+            ..AppServerProbeRecord::default()
+        };
+
+        let summary = app_server_quota_summary_from_probe(&probe).expect("summary exists");
+        assert_eq!(summary.state, "OK");
+        assert_eq!(summary.five_remaining, 100);
+        assert_eq!(summary.seven_remaining, 35);
+    }
+
+    #[test]
+    fn app_server_quota_summary_keeps_live_free_style_limits_for_paid_account() {
+        let probe = AppServerProbeRecord {
+            fetched_at: "2026-04-08T06:30:00Z".to_string(),
+            account: Some(AppServerAccountSnapshot {
+                email: Some("demo@example.com".to_string()),
+                plan_type: Some("plus".to_string()),
+                ..AppServerAccountSnapshot::default()
+            }),
+            rate_limits: Some(AppServerRateLimitSnapshot {
+                plan_type: Some("free".to_string()),
+                primary: Some(AppServerRateWindow {
+                    remaining_percent: Some(100),
+                    ..AppServerRateWindow::default()
+                }),
+                secondary: None,
+                ..AppServerRateLimitSnapshot::default()
+            }),
+            ..AppServerProbeRecord::default()
+        };
+
+        let summary = app_server_quota_summary_from_probe(&probe).expect("summary exists");
+        assert_eq!(summary.state, "FREE");
+        assert_eq!(summary.five_remaining, 100);
+        assert_eq!(summary.seven_remaining, -1);
+    }
+
+    #[test]
+    fn update_metadata_from_probe_clears_stale_free_plan_block_for_paid_probe() {
+        let _guard = env_lock();
+        let env = test_env("probe-clears-stale-free-block");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team",
+                "lane_source": "quota_cache",
+                "last_known_plan_type": "team",
+                "last_known_plan_tier": "team",
+                "route_blocked_reason": "free_plan",
+                "free_plan_since": "2026-04-10T19:55:45Z",
+                "entitlements": [
+                    {
+                        "entitlement_key": "free",
+                        "lane_key": "free",
+                        "lane_source": "quota_cache",
+                        "lane_last_confirmed_at": "2026-04-10T19:55:45Z",
+                        "last_known_plan_type": "free"
+                    }
+                ]
+            }),
+        );
+
+        let existing = read_metadata(&env.metadata_file("demo"));
+        let probe = AppServerProbeRecord {
+            fetched_at: "2026-04-11T21:41:44Z".to_string(),
+            account: Some(AppServerAccountSnapshot {
+                email: Some("demo@example.com".to_string()),
+                plan_type: Some("team".to_string()),
+                ..AppServerAccountSnapshot::default()
+            }),
+            ..AppServerProbeRecord::default()
+        };
+
+        update_metadata_from_probe(&env, "demo", &existing, &probe).expect("probe update");
+
+        let updated = read_metadata(&env.metadata_file("demo"));
+        assert_eq!(updated.last_known_plan_type, "team");
+        assert_eq!(updated.route_blocked_reason, "");
+        assert_eq!(updated.free_plan_since, "");
+        assert!(
+            updated
+                .entitlements
+                .iter()
+                .any(|item| item.lane_key == "team" && item.lane_source == "app_server")
+        );
+    }
+
+    #[test]
+    fn cached_quota_summary_can_fall_back_to_merged_cliproxy_snapshot() {
+        let _guard = env_lock();
+        let env = test_env("cached-quota-merged-cliproxy-fallback");
+        write_test_account(
+            &env,
+            "demo-team",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo-team",
+                "lane_key": "team",
+                "last_known_plan_type": "team"
+            }),
+        );
+
+        let state_home = env.base_home.join("cli-proxy-plus");
+        let repo_home = env.base_home.join("Developer").join("cli-proxy-plus");
+        fs::create_dir_all(state_home.join("logs")).expect("create state logs");
+        fs::create_dir_all(repo_home.join("logs")).expect("create repo logs");
+
+        fs::write(
+            repo_home.join("logs").join("codex-usage.latest.json"),
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "email": "demo@example.com",
+                        "identity_key": "account:demo-plus",
+                        "lane_key": "plus",
+                        "record_key": "account:demo-plus::plus",
+                        "quota": {
+                            "plan_type": "plus",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 88},
+                            "secondary_window": {"remaining_percent": 55}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize repo snapshot"),
+        )
+        .expect("write repo snapshot");
+
+        fs::write(
+            state_home.join("logs").join("codex-usage.latest.json"),
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "email": "demo@example.com",
+                        "source_account": "demo-team",
+                        "planType": "team",
+                        "planTier": "team",
+                        "quota": {
+                            "plan_type": "team",
+                            "plan_tier": "team",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 77},
+                            "secondary_window": {"remaining_percent": 44}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize state snapshot"),
+        )
+        .expect("write state snapshot");
+
+        unsafe {
+            std::env::set_var("CLIPROXY_STATE_HOME", &state_home);
+            std::env::set_var("CLIPROXY_REPO_HOME", &repo_home);
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+            std::env::remove_var("CLIPROXY_CODEX_USAGE_SNAPSHOT");
+            std::env::remove_var("CLIPROXY_HOME");
+        }
+
+        let summary = cached_quota_summary(&env, "demo-team")
+            .expect("summary result")
+            .expect("summary exists");
+
+        unsafe {
+            std::env::remove_var("CLIPROXY_STATE_HOME");
+            std::env::remove_var("CLIPROXY_REPO_HOME");
+        }
+
+        assert_eq!(summary.state, "OK");
+        assert_eq!(summary.five_remaining, 77);
+        assert_eq!(summary.seven_remaining, 44);
     }
 
     #[test]
@@ -9199,6 +12287,54 @@ mod tests {
     }
 
     #[test]
+    fn runtime_cleanup_starts_in_background_and_throttles_repeats() {
+        let _guard = env_lock();
+        let env = test_env("runtime-cleanup-prewarm");
+        let cleanup_bin = env.base_home.join("runtime-cleanup-tool.sh");
+        let marker = env.base_home.join("runtime-cleanup.log");
+        fs::write(
+            &cleanup_bin,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                marker.display()
+            ),
+        )
+        .expect("write runtime cleanup tool");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&cleanup_bin)
+                .expect("runtime cleanup tool meta")
+                .permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&cleanup_bin, perms).expect("set runtime cleanup perms");
+        }
+
+        assert!(
+            maybe_start_runtime_cleanup_with_binary(&env, &cleanup_bin, "launch")
+                .expect("start runtime cleanup"),
+            "first launch should start background runtime cleanup"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let first = fs::read_to_string(&marker).expect("read runtime cleanup marker");
+        assert!(
+            first.contains("runtime-cleanup --quiet"),
+            "unexpected runtime cleanup args: {first}"
+        );
+
+        assert!(
+            !maybe_start_runtime_cleanup_with_binary(&env, &cleanup_bin, "launch")
+                .expect("throttled runtime cleanup"),
+            "repeat call should throttle while cleanup is still warm"
+        );
+        let second = fs::read_to_string(&marker).expect("read throttled runtime cleanup marker");
+        assert_eq!(
+            first, second,
+            "throttled runtime cleanup should not spawn a second process"
+        );
+    }
+
+    #[test]
     fn cached_error_probes_expire_faster_than_healthy_probes() {
         let fresh_ok = AppServerProbeRecord {
             fetched_at: now_rfc3339(),
@@ -9216,6 +12352,127 @@ mod tests {
         assert!(
             !probe_is_fresh(&cached_error, 60),
             "error probes should stop being treated as fresh after the short retry window"
+        );
+    }
+
+    #[test]
+    fn account_list_reuses_cached_app_server_probe_instead_of_blocking_on_refresh() {
+        let _guard = env_lock();
+        let env = test_env("refresh-stale-list-probe");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+        let stale_probe_time = (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+        write_probe(
+            &probe_path(&env.base_home, "demo"),
+            &AppServerProbeRecord {
+                fetched_at: stale_probe_time.clone(),
+                account_id: "demo".to_string(),
+                account: Some(AppServerAccountSnapshot {
+                    email: Some("demo@example.com".to_string()),
+                    plan_type: Some("team".to_string()),
+                    ..AppServerAccountSnapshot::default()
+                }),
+                ..AppServerProbeRecord::default()
+            },
+        )
+        .expect("write stale probe");
+
+        let refreshed = cached_or_missing_app_server_probe(&env, "demo").expect("probe result");
+
+        assert_eq!(
+            refreshed.fetched_at, stale_probe_time,
+            "account list should reuse cached probes instead of blocking on a live refresh"
+        );
+    }
+
+    #[test]
+    fn account_list_refreshes_stopped_probe_once_reset_has_passed() {
+        let _guard = env_lock();
+        let env = test_env("refresh-reset-passed-list-probe");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+        write_probe(
+            &probe_path(&env.base_home, "demo"),
+            &AppServerProbeRecord {
+                fetched_at: now_rfc3339(),
+                account_id: "demo".to_string(),
+                account: Some(AppServerAccountSnapshot {
+                    email: Some("demo@example.com".to_string()),
+                    plan_type: Some("team".to_string()),
+                    ..AppServerAccountSnapshot::default()
+                }),
+                rate_limits: Some(AppServerRateLimitSnapshot {
+                    plan_type: Some("team".to_string()),
+                    primary: Some(AppServerRateWindow {
+                        remaining_percent: Some(0),
+                        resets_at: Some((Utc::now() - chrono::Duration::minutes(5)).to_rfc3339()),
+                        ..AppServerRateWindow::default()
+                    }),
+                    secondary: Some(AppServerRateWindow {
+                        remaining_percent: Some(54),
+                        resets_at: Some((Utc::now() + chrono::Duration::days(5)).to_rfc3339()),
+                        ..AppServerRateWindow::default()
+                    }),
+                    ..AppServerRateLimitSnapshot::default()
+                }),
+                ..AppServerProbeRecord::default()
+            },
+        )
+        .expect("write stale stop probe");
+
+        let refreshed_probe = AppServerProbeRecord {
+            fetched_at: "2026-04-13T18:12:49Z".to_string(),
+            account_id: "demo".to_string(),
+            account: Some(AppServerAccountSnapshot {
+                email: Some("demo@example.com".to_string()),
+                plan_type: Some("team".to_string()),
+                ..AppServerAccountSnapshot::default()
+            }),
+            rate_limits: Some(AppServerRateLimitSnapshot {
+                plan_type: Some("team".to_string()),
+                primary: Some(AppServerRateWindow {
+                    remaining_percent: Some(100),
+                    resets_at: Some("2026-04-13T23:12:49Z".to_string()),
+                    ..AppServerRateWindow::default()
+                }),
+                secondary: Some(AppServerRateWindow {
+                    remaining_percent: Some(54),
+                    resets_at: Some("2026-04-18T21:49:45Z".to_string()),
+                    ..AppServerRateWindow::default()
+                }),
+                ..AppServerRateLimitSnapshot::default()
+            }),
+            ..AppServerProbeRecord::default()
+        };
+        test_set_account_list_probe_refresh_override(refreshed_probe.clone());
+
+        let refreshed = cached_or_missing_app_server_probe(&env, "demo").expect("probe result");
+
+        assert_eq!(
+            refreshed.fetched_at, refreshed_probe.fetched_at,
+            "account list should refresh a STOP probe once its reset time has already passed"
+        );
+        assert_eq!(
+            app_server_quota_summary_from_probe(&refreshed)
+                .expect("refreshed quota summary")
+                .state,
+            "OK"
         );
     }
 
@@ -9363,6 +12620,162 @@ mod tests {
     }
 
     #[test]
+    fn cliproxy_usage_snapshot_prefers_richer_repo_snapshot_over_sparse_state_snapshot() {
+        let _guard = env_lock();
+        let env = test_env("cliproxy-usage-snapshot-prefer-rich");
+        let state_home = env.base_home.join("cli-proxy-plus-state");
+        let repo_home = env.base_home.join("Developer").join("cli-proxy-plus");
+        fs::create_dir_all(state_home.join("logs")).expect("create state logs");
+        fs::create_dir_all(repo_home.join("logs")).expect("create repo logs");
+
+        fs::write(
+            state_home.join("logs").join("codex-usage.latest.json"),
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "label": "demo",
+                        "email": "demo@example.com",
+                        "source_account": "demo"
+                    }
+                ]
+            }))
+            .expect("serialize sparse cache"),
+        )
+        .expect("write sparse cache");
+        fs::write(
+            repo_home.join("logs").join("codex-usage.latest.json"),
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "label": "demo [plus]",
+                        "email": "demo@example.com",
+                        "source_account": "demo-plus",
+                        "lane_key": "plus",
+                        "record_key": "email:demo@example.com::plus",
+                        "quota": {
+                            "plan_type": "plus",
+                            "primary_window": {"remaining_percent": 80},
+                            "secondary_window": {"remaining_percent": 50}
+                        }
+                    },
+                    {
+                        "label": "demo [team]",
+                        "email": "demo@example.com",
+                        "source_account": "demo-team",
+                        "lane_key": "team",
+                        "record_key": "email:demo@example.com::team",
+                        "quota": {
+                            "plan_type": "team",
+                            "primary_window": {"remaining_percent": 40},
+                            "secondary_window": {"remaining_percent": 90}
+                        }
+                    }
+                ]
+            }))
+            .expect("serialize rich cache"),
+        )
+        .expect("write rich cache");
+
+        unsafe {
+            std::env::set_var("CLIPROXY_STATE_HOME", &state_home);
+            std::env::set_var("CLIPROXY_REPO_HOME", &repo_home);
+            std::env::remove_var("CLIPROXY_CODEX_USAGE_SNAPSHOT");
+            std::env::remove_var("CLIPROXY_HOME");
+        }
+
+        let snapshot = load_cliproxy_usage_snapshot(&env).expect("usage snapshot");
+        assert_eq!(snapshot.accounts.len(), 2);
+        assert_eq!(snapshot.accounts[0].source_account, "demo-plus");
+        assert_eq!(snapshot.accounts[1].source_account, "demo-team");
+
+        unsafe {
+            std::env::remove_var("CLIPROXY_STATE_HOME");
+            std::env::remove_var("CLIPROXY_REPO_HOME");
+        }
+    }
+
+    #[test]
+    fn cliproxy_usage_snapshot_overlays_live_quota_from_secondary_snapshot() {
+        let _guard = env_lock();
+        let env = test_env("cliproxy-usage-snapshot-overlay-quota");
+        let state_home = env.base_home.join("cli-proxy-plus-state");
+        let repo_home = env.base_home.join("Developer").join("cli-proxy-plus");
+        fs::create_dir_all(state_home.join("logs")).expect("create state logs");
+        fs::create_dir_all(repo_home.join("logs")).expect("create repo logs");
+
+        fs::write(
+            repo_home.join("logs").join("codex-usage.latest.json"),
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "label": "demo [plus]",
+                        "email": "demo@example.com",
+                        "source_account": "demo-plus",
+                        "lane_key": "plus",
+                        "record_key": "email:demo@example.com::plus",
+                        "planType": "plus",
+                        "planTier": "plus",
+                        "quota": null,
+                        "alerts": []
+                    }
+                ]
+            }))
+            .expect("serialize repo snapshot"),
+        )
+        .expect("write repo snapshot");
+        fs::write(
+            state_home.join("logs").join("codex-usage.latest.json"),
+            serde_json::to_string_pretty(&json!({
+                "accounts": [
+                    {
+                        "label": "demo",
+                        "email": "demo@example.com",
+                        "source_account": "demo-plus",
+                        "planType": "plus",
+                        "planTier": "plus",
+                        "quota": {
+                            "plan_type": "plus",
+                            "plan_tier": "plus",
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 81},
+                            "secondary_window": {"remaining_percent": 44}
+                        },
+                        "alerts": ["low-5h:81%"]
+                    }
+                ]
+            }))
+            .expect("serialize state snapshot"),
+        )
+        .expect("write state snapshot");
+
+        unsafe {
+            std::env::set_var("CLIPROXY_STATE_HOME", &state_home);
+            std::env::set_var("CLIPROXY_REPO_HOME", &repo_home);
+            std::env::remove_var("CLIPROXY_CODEX_USAGE_SNAPSHOT");
+            std::env::remove_var("CLIPROXY_HOME");
+        }
+
+        let snapshot = load_cliproxy_usage_snapshot(&env).expect("usage snapshot");
+        let account = snapshot
+            .accounts
+            .into_iter()
+            .find(|row| row.email == "demo@example.com")
+            .expect("merged account");
+        assert_eq!(cliproxy_window_remaining(&account.quota.primary_window), 81);
+        assert_eq!(
+            cliproxy_window_remaining(&account.quota.secondary_window),
+            44
+        );
+        assert_eq!(account.alerts, vec!["low-5h:81%".to_string()]);
+
+        unsafe {
+            std::env::remove_var("CLIPROXY_STATE_HOME");
+            std::env::remove_var("CLIPROXY_REPO_HOME");
+        }
+    }
+
+    #[test]
     fn install_target_respects_explicit_flags_and_no_profile() {
         let _guard = env_lock();
         let env = test_env("install-target-explicit");
@@ -9404,8 +12817,8 @@ mod tests {
             std::env::set_var("CDX_WRAPPER_SHELL", "zsh");
         }
 
-        let target = resolve_install_target(&env, &InstallArgs::default())
-            .expect("resolve install target");
+        let target =
+            resolve_install_target(&env, &InstallArgs::default()).expect("resolve install target");
 
         assert_eq!(target.shell, ShellKind::Zsh);
         assert_eq!(target.bin_dir, env.base_home.join("ignored-bin"));
@@ -10276,8 +13689,14 @@ mod tests {
             }),
         );
 
-        maybe_auto_import_cliproxy(&env, Some(&Commands::List { json: false }))
-            .expect("auto import succeeds");
+        maybe_auto_import_cliproxy(
+            &env,
+            Some(&Commands::List {
+                json: false,
+                all: false,
+            }),
+        )
+        .expect("auto import succeeds");
 
         let visible = resolved_account_metas(&env).expect("resolved accounts");
         let rendered = visible
@@ -10339,8 +13758,14 @@ mod tests {
         unsafe {
             std::env::set_var("CLIPROXY_HOME", env.base_home.join("cli-proxy-plus"));
         }
-        maybe_auto_import_cliproxy(&env, Some(&Commands::List { json: false }))
-            .expect("auto import succeeds");
+        maybe_auto_import_cliproxy(
+            &env,
+            Some(&Commands::List {
+                json: false,
+                all: false,
+            }),
+        )
+        .expect("auto import succeeds");
         unsafe {
             std::env::remove_var("CLIPROXY_HOME");
         }
@@ -10348,6 +13773,61 @@ mod tests {
         assert!(env.auth_file("auto-foreign-account").exists());
         assert!(
             list_accounts(&env)
+                .expect("list accounts")
+                .contains(&"auto-foreign-account".to_string())
+        );
+    }
+
+    #[test]
+    fn login_command_does_not_trigger_cliproxy_auto_import() {
+        let _guard = env_lock();
+        let env = test_env("cliproxy-login-no-auto-import");
+        let cliproxy = env.base_home.join("cli-proxy-plus").join("auths");
+        fs::create_dir_all(env.base_home.join("cli-proxy-plus")).expect("create cliproxy root");
+        fs::write(
+            env.base_home.join("cli-proxy-plus").join("codex-usage"),
+            "#!/bin/sh\n",
+        )
+        .expect("write codex-usage");
+        write_cliproxy_export(
+            &cliproxy.join("codex-auto.json"),
+            &json!({
+                "type": "codex",
+                "provider": "codex",
+                "source": "cdx",
+                "source_account": "auto-foreign-account",
+                "email": "auto@example.com",
+                "label": "auto@example.com",
+                "account_id": "acct-auto",
+                "auth_mode": "chatgpt",
+                "last_refresh": "2026-04-03T00:00:00Z",
+                "access_token": "access",
+                "refresh_token": "refresh",
+                "id_token": "header.payload.sig",
+                "lane_key": "plus",
+                "last_known_plan_type": "plus"
+            }),
+        );
+
+        unsafe {
+            std::env::set_var("CLIPROXY_HOME", env.base_home.join("cli-proxy-plus"));
+        }
+        maybe_auto_import_cliproxy(
+            &env,
+            Some(&Commands::Login {
+                browser: true,
+                device: false,
+                account: None,
+            }),
+        )
+        .expect("login path skips auto import");
+        unsafe {
+            std::env::remove_var("CLIPROXY_HOME");
+        }
+
+        assert!(!env.auth_file("auto-foreign-account").exists());
+        assert!(
+            !list_accounts(&env)
                 .expect("list accounts")
                 .contains(&"auto-foreign-account".to_string())
         );
@@ -10399,8 +13879,14 @@ mod tests {
         unsafe {
             std::env::set_var("CLIPROXY_HOME", &cliproxy_root);
         }
-        maybe_auto_import_cliproxy(&env, Some(&Commands::List { json: false }))
-            .expect("auto import succeeds");
+        maybe_auto_import_cliproxy(
+            &env,
+            Some(&Commands::List {
+                json: false,
+                all: false,
+            }),
+        )
+        .expect("auto import succeeds");
         unsafe {
             std::env::remove_var("CLIPROXY_HOME");
         }
@@ -10492,8 +13978,14 @@ mod tests {
         unsafe {
             std::env::set_var("CLIPROXY_HOME", &cliproxy_root);
         }
-        maybe_auto_import_cliproxy(&env, Some(&Commands::List { json: false }))
-            .expect("auto import succeeds");
+        maybe_auto_import_cliproxy(
+            &env,
+            Some(&Commands::List {
+                json: false,
+                all: false,
+            }),
+        )
+        .expect("auto import succeeds");
         unsafe {
             std::env::remove_var("CLIPROXY_HOME");
         }
@@ -10591,8 +14083,14 @@ mod tests {
         unsafe {
             std::env::set_var("CLIPROXY_HOME", &cliproxy_root);
         }
-        maybe_auto_import_cliproxy(&env, Some(&Commands::List { json: false }))
-            .expect("auto import succeeds");
+        maybe_auto_import_cliproxy(
+            &env,
+            Some(&Commands::List {
+                json: false,
+                all: false,
+            }),
+        )
+        .expect("auto import succeeds");
         unsafe {
             std::env::remove_var("CLIPROXY_HOME");
         }
@@ -10607,6 +14105,1509 @@ mod tests {
                 .iter()
                 .any(|account| account == "unknown-demo--plus"),
             "unknown canonical should not spawn lane shadow: {accounts:?}"
+        );
+    }
+
+    #[test]
+    fn app_server_usage_counts_managed_connections_and_raw_instances_separately() {
+        let env = test_env("app-server-usage-report");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+
+        write_instance(
+            &instance_path(&env.base_home, "demo-listener"),
+            &AppServerInstanceLedger {
+                version: 1,
+                source: "app_server".to_string(),
+                instance_id: "demo-listener".to_string(),
+                managed: true,
+                transport: "ws".to_string(),
+                coverage: "listener".to_string(),
+                pid: None,
+                source_account: "demo".to_string(),
+                label: "demo".to_string(),
+                ..AppServerInstanceLedger::default()
+            },
+        )
+        .expect("write listener ledger");
+        write_instance(
+            &instance_path(&env.base_home, "demo-listener-conn-1"),
+            &AppServerInstanceLedger {
+                version: 1,
+                source: "app_server".to_string(),
+                instance_id: "demo-listener-conn-1".to_string(),
+                managed: true,
+                transport: "ws".to_string(),
+                coverage: "telemetry".to_string(),
+                pid: None,
+                source_account: "demo".to_string(),
+                label: "demo".to_string(),
+                turn_count: 3,
+                total_tokens: 42,
+                ..AppServerInstanceLedger::default()
+            },
+        )
+        .expect("write connection ledger");
+
+        let report = build_app_server_usage_report(&env, true, true, false, false, &[])
+            .expect("usage report");
+        assert_eq!(report.accounts.len(), 1);
+        assert_eq!(report.accounts[0].managed_listener_count, 1);
+        assert_eq!(report.accounts[0].managed_live_socket_count, 1);
+        assert_eq!(report.accounts[0].managed_instance_count, 1);
+        assert_eq!(report.accounts[0].managed_turn_count, 3);
+        assert_eq!(report.summary.total_live_sockets, 1);
+    }
+
+    #[test]
+    fn account_records_include_app_server_summary_fields() {
+        let env = test_env("account-records-app-server");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+        write_instance(
+            &instance_path(&env.base_home, "demo-stdio"),
+            &AppServerInstanceLedger {
+                version: 1,
+                source: "app_server".to_string(),
+                instance_id: "demo-stdio".to_string(),
+                managed: true,
+                transport: "stdio".to_string(),
+                coverage: "telemetry".to_string(),
+                pid: None,
+                source_account: "demo".to_string(),
+                label: "demo".to_string(),
+                ..AppServerInstanceLedger::default()
+            },
+        )
+        .expect("write stdio ledger");
+
+        let rows = account_records(&env).expect("account records");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].app_server_managed_instances, 1);
+        assert_eq!(rows[0].app_server_stdio_instances, 1);
+        assert_eq!(rows[0].app_server_summary, "app:1");
+    }
+
+    #[test]
+    fn account_records_prefer_cached_probe_plan_type_over_stale_metadata() {
+        let _guard = env_lock();
+        let env = test_env("account-records-probe-plan-type");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus",
+                "last_known_plan_type": "plus"
+            }),
+        );
+        write_probe(
+            &probe_path(&env.base_home, "demo"),
+            &AppServerProbeRecord {
+                fetched_at: now_rfc3339(),
+                account_id: "demo".to_string(),
+                account: Some(AppServerAccountSnapshot {
+                    plan_type: Some("team".to_string()),
+                    ..AppServerAccountSnapshot::default()
+                }),
+                rate_limits: Some(AppServerRateLimitSnapshot {
+                    plan_type: Some("team".to_string()),
+                    primary: Some(AppServerRateWindow {
+                        remaining_percent: Some(100),
+                        ..AppServerRateWindow::default()
+                    }),
+                    secondary: Some(AppServerRateWindow {
+                        remaining_percent: Some(19),
+                        ..AppServerRateWindow::default()
+                    }),
+                    ..AppServerRateLimitSnapshot::default()
+                }),
+                ..AppServerProbeRecord::default()
+            },
+        )
+        .expect("write probe");
+
+        let rows = account_records(&env).expect("account records");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].last_known_plan_type, "team");
+        assert_eq!(rows[0].quota_5h, "100%");
+        assert_eq!(rows[0].quota_7d, "19%");
+    }
+
+    #[test]
+    fn update_metadata_from_probe_inherits_plus_scope_from_imported_sibling() {
+        let _guard = env_lock();
+        let env = test_env("probe-inherits-plus-scope");
+        write_test_account(
+            &env,
+            "vikione88-at-gmail-dot-com",
+            &json!({
+                "label": "vikione88@gmail.com",
+                "email": "vikione88@gmail.com",
+                "auth_source": "cliproxy_import",
+                "imported_from": "cli-proxy-plus",
+                "identity_key": "user:user-Z3ZY",
+                "workspace_key": "org:org-HliE",
+                "workspace_title": "Personal",
+                "lane_key": "plus",
+                "last_known_plan_type": "plus"
+            }),
+        );
+        write_test_account(
+            &env,
+            "vikione88-at-gmail-dot-com-2",
+            &json!({
+                "label": "vikione",
+                "email": "vikione88@gmail.com",
+                "auth_source": "fresh_login",
+                "identity_key": "email:vikione88@gmail.com",
+                "lane_key": "plus",
+                "last_known_plan_type": "plus"
+            }),
+        );
+
+        let existing = read_metadata(&env.metadata_file("vikione88-at-gmail-dot-com-2"));
+        let probe = AppServerProbeRecord {
+            fetched_at: "2026-04-08T10:00:00Z".to_string(),
+            account: Some(AppServerAccountSnapshot {
+                email: Some("vikione88@gmail.com".to_string()),
+                plan_type: Some("plus".to_string()),
+                ..AppServerAccountSnapshot::default()
+            }),
+            ..AppServerProbeRecord::default()
+        };
+
+        update_metadata_from_probe(&env, "vikione88-at-gmail-dot-com-2", &existing, &probe)
+            .expect("update metadata");
+
+        let updated = read_metadata(&env.metadata_file("vikione88-at-gmail-dot-com-2"));
+        assert_eq!(updated.auth_source, "fresh_login");
+        assert_eq!(updated.identity_key, "user:user-Z3ZY");
+        assert_eq!(updated.workspace_key, "org:org-HliE");
+        assert_eq!(updated.workspace_title, "Personal");
+    }
+
+    #[test]
+    fn account_records_include_recent_activity_fields() {
+        let _guard = env_lock();
+        let env = test_env("account-records-recent-activity");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+        fs::create_dir_all(env.global_cache_dir.as_path()).expect("create cache dir");
+        fs::write(
+            env.global_cache_dir.join("cdx-v2-activity.json"),
+            json!({
+                "events": [
+                    {"account": "demo", "at_unix": Utc::now().timestamp()},
+                    {"account": "demo", "at_unix": Utc::now().timestamp()},
+                ]
+            })
+            .to_string(),
+        )
+        .expect("write activity ledger");
+        unsafe {
+            std::env::set_var("CODEX_BASE_HOME", &env.base_home);
+            std::env::set_var("CODEX_ACCOUNT_ROOT", &env.root);
+            std::env::set_var("CLIPROXY_STATE_HOME", env.base_home.join("cli-proxy-plus"));
+        }
+
+        let rows = account_records(&env).expect("account records");
+
+        unsafe {
+            std::env::remove_var("CODEX_BASE_HOME");
+            std::env::remove_var("CODEX_ACCOUNT_ROOT");
+            std::env::remove_var("CLIPROXY_STATE_HOME");
+        }
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].recent_hot_activity, 2);
+        assert_eq!(rows[0].recent_warm_activity, 2);
+        assert_eq!(rows[0].recent_activity_summary, "recent hot:2 warm:2");
+    }
+
+    #[test]
+    fn account_records_include_session_pressure_fields() {
+        let _guard = env_lock();
+        let env = test_env("account-records-session-pressure");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+        if let Some(parent) = env.global_session_index_file.parent() {
+            fs::create_dir_all(parent).expect("create session index dir");
+        }
+        fs::write(
+            &env.global_session_index_file,
+            format!(
+                "{}\n{}\n",
+                json!({
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "thread_name": "alpha",
+                    "updated_at": Utc::now().to_rfc3339(),
+                }),
+                json!({
+                    "id": "22222222-2222-2222-2222-222222222222",
+                    "thread_name": "beta",
+                    "updated_at": (Utc::now() - chrono::TimeDelta::minutes(45)).to_rfc3339(),
+                })
+            ),
+        )
+        .expect("write session index");
+        fs::create_dir_all(env.global_cache_dir.as_path()).expect("create cache dir");
+        fs::write(
+            env.global_cache_dir.join("cdx-v2-session-pins.json"),
+            json!({
+                "11111111-1111-1111-1111-111111111111": {
+                    "account": "demo",
+                    "updated_at": Utc::now().to_rfc3339(),
+                },
+                "22222222-2222-2222-2222-222222222222": {
+                    "account": "demo",
+                    "updated_at": Utc::now().to_rfc3339(),
+                }
+            })
+            .to_string(),
+        )
+        .expect("write session pins");
+        unsafe {
+            std::env::set_var("CODEX_BASE_HOME", &env.base_home);
+            std::env::set_var("CODEX_ACCOUNT_ROOT", &env.root);
+            std::env::set_var("CLIPROXY_STATE_HOME", env.base_home.join("cli-proxy-plus"));
+        }
+
+        let rows = account_records(&env).expect("account records");
+
+        unsafe {
+            std::env::remove_var("CODEX_BASE_HOME");
+            std::env::remove_var("CODEX_ACCOUNT_ROOT");
+            std::env::remove_var("CLIPROXY_STATE_HOME");
+        }
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].active_hot_sessions, 1);
+        assert_eq!(rows[0].active_warm_sessions, 2);
+        assert_eq!(rows[0].pinned_sessions, 2);
+        assert_eq!(
+            rows[0].session_pressure_summary,
+            "sessions live:1 warm:2 pins:2"
+        );
+    }
+
+    #[test]
+    fn account_records_include_live_process_fields() {
+        let _guard = env_lock();
+        let env = test_env("account-records-live-process");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+        fs::create_dir_all(env.global_cache_dir.as_path()).expect("create cache dir");
+        fs::write(
+            env.global_cache_dir.join("cdx-v2-processes.json"),
+            json!({
+                "entries": [
+                    {"account": "demo", "pid": std::process::id(), "started_at": Utc::now().timestamp()}
+                ]
+            })
+            .to_string(),
+        )
+        .expect("write process ledger");
+        unsafe {
+            std::env::set_var("CODEX_BASE_HOME", &env.base_home);
+            std::env::set_var("CODEX_ACCOUNT_ROOT", &env.root);
+            std::env::set_var("CLIPROXY_STATE_HOME", env.base_home.join("cli-proxy-plus"));
+        }
+
+        let rows = account_records(&env).expect("account records");
+
+        unsafe {
+            std::env::remove_var("CODEX_BASE_HOME");
+            std::env::remove_var("CODEX_ACCOUNT_ROOT");
+            std::env::remove_var("CLIPROXY_STATE_HOME");
+        }
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].live_codex_processes, 1);
+        assert_eq!(rows[0].process_pressure_summary, "codex-live:1");
+        assert_eq!(rows[0].combined_pressure_score, 10_000);
+        assert_eq!(rows[0].combined_pressure_summary, "pressure 10000 cdx:1");
+    }
+
+    #[test]
+    fn account_records_include_routing_score_fields() {
+        let _guard = env_lock();
+        let env = test_env("account-records-routing-score");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+        fs::create_dir_all(env.global_cache_dir.as_path()).expect("create cache dir");
+        save_routing_memory(
+            &env,
+            &RoutingMemory {
+                accounts: std::collections::BTreeMap::from([(
+                    "demo".to_string(),
+                    RoutingAccountMemory {
+                        launch_count: 3,
+                        success_count: 2,
+                        failure_count: 1,
+                        trust_score_milli: 240,
+                        last_selected_at: "2026-04-14T01:00:00Z".to_string(),
+                        last_success_at: "2026-04-14T01:05:00Z".to_string(),
+                        last_failure_at: "2026-04-14T01:10:00Z".to_string(),
+                    },
+                )]),
+            },
+        )
+        .expect("save routing memory");
+        fs::write(
+            env.global_cache_dir.join("cdx-v2-processes.json"),
+            json!({
+                "entries": [
+                    {"account": "demo", "pid": std::process::id(), "started_at": Utc::now().timestamp()}
+                ]
+            })
+            .to_string(),
+        )
+        .expect("write process ledger");
+        unsafe {
+            std::env::set_var("CODEX_BASE_HOME", &env.base_home);
+            std::env::set_var("CODEX_ACCOUNT_ROOT", &env.root);
+            std::env::set_var("CLIPROXY_STATE_HOME", env.base_home.join("cli-proxy-plus"));
+        }
+
+        let rows = account_records(&env).expect("account records");
+
+        unsafe {
+            std::env::remove_var("CODEX_BASE_HOME");
+            std::env::remove_var("CODEX_ACCOUNT_ROOT");
+            std::env::remove_var("CLIPROXY_STATE_HOME");
+        }
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].routing_learned_score, 240);
+        assert_eq!(rows[0].routing_launch_count, 3);
+        assert_eq!(rows[0].routing_success_count, 2);
+        assert_eq!(rows[0].routing_failure_count, 1);
+        assert_eq!(rows[0].routing_last_selected_at, "2026-04-14T01:00:00Z");
+        assert_eq!(rows[0].routing_last_success_at, "2026-04-14T01:05:00Z");
+        assert_eq!(rows[0].routing_last_failure_at, "2026-04-14T01:10:00Z");
+        assert_eq!(rows[0].routing_live_pressure_score, -10000);
+        assert!(
+            rows[0].routing_score_summary.contains("learned:240"),
+            "unexpected routing summary: {}",
+            rows[0].routing_score_summary
+        );
+    }
+
+    #[test]
+    fn account_record_json_keeps_empty_routing_timestamps() {
+        let row = test_account_record("demo");
+
+        let value = serde_json::to_value(&row).expect("serialize row");
+
+        assert_eq!(value["routing_last_selected_at"], "");
+        assert_eq!(value["routing_last_success_at"], "");
+        assert_eq!(value["routing_last_failure_at"], "");
+    }
+
+    #[test]
+    fn account_records_hide_route_blocked_rows_by_default() {
+        let _guard = env_lock();
+        let env = test_env("account-records-hide-blocked");
+        write_test_account(
+            &env,
+            "paid",
+            &json!({
+                "label": "paid",
+                "email": "paid@example.com",
+                "identity_key": "account:paid",
+                "lane_key": "plus",
+                "auth_source": "cliproxy_import"
+            }),
+        );
+        write_test_account(
+            &env,
+            "freebie",
+            &json!({
+                "label": "freebie",
+                "email": "free@example.com",
+                "identity_key": "account:free",
+                "lane_key": "free",
+                "auth_source": "fresh_login",
+                "route_blocked_reason": "free_plan"
+            }),
+        );
+
+        let filtered = account_records(&env).expect("filtered account records");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].account, "paid");
+
+        let all_rows = account_records_all(&env).expect("all account records");
+        assert_eq!(all_rows.len(), 2);
+    }
+
+    #[test]
+    fn account_records_keep_imported_rows_when_native_pool_is_large() {
+        let _guard = env_lock();
+        let env = test_env("account-records-keep-imported-when-native-large");
+        write_test_account(
+            &env,
+            "imported",
+            &json!({
+                "label": "imported",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "plus",
+                "auth_source": "cliproxy_import"
+            }),
+        );
+        write_test_account(
+            &env,
+            "fresh-a",
+            &json!({
+                "label": "fresh-a",
+                "email": "fresh-a@example.com",
+                "identity_key": "account:fresh-a",
+                "lane_key": "plus",
+                "auth_source": "fresh_login"
+            }),
+        );
+        write_test_account(
+            &env,
+            "fresh-b",
+            &json!({
+                "label": "fresh-b",
+                "email": "fresh-b@example.com",
+                "identity_key": "account:fresh-b",
+                "lane_key": "plus",
+                "auth_source": "native_login"
+            }),
+        );
+        write_test_account(
+            &env,
+            "fresh-c",
+            &json!({
+                "label": "fresh-c",
+                "email": "fresh-c@example.com",
+                "identity_key": "account:fresh-c",
+                "lane_key": "plus",
+                "auth_source": "fresh_login"
+            }),
+        );
+
+        let filtered = account_records(&env).expect("filtered account records");
+        assert_eq!(filtered.len(), 4);
+        assert!(filtered.iter().any(|row| row.account == "imported"));
+        assert_eq!(filtered.len(), 4);
+
+        let all_rows = account_records_all(&env).expect("all account records");
+        assert_eq!(all_rows.len(), 4);
+    }
+
+    #[test]
+    fn account_records_fall_back_to_imported_pool_when_native_pool_is_too_small() {
+        let _guard = env_lock();
+        let env = test_env("account-records-fallback-imported");
+        write_test_account(
+            &env,
+            "imported",
+            &json!({
+                "label": "imported",
+                "email": "imported@example.com",
+                "identity_key": "account:imported",
+                "lane_key": "plus",
+                "auth_source": "cliproxy_import"
+            }),
+        );
+        write_test_account(
+            &env,
+            "fresh-only",
+            &json!({
+                "label": "fresh-only",
+                "email": "fresh-only@example.com",
+                "identity_key": "account:fresh-only",
+                "lane_key": "plus",
+                "auth_source": "fresh_login"
+            }),
+        );
+
+        let filtered = account_records(&env).expect("filtered account records");
+        assert_eq!(filtered.len(), 2);
+        assert!(filtered.iter().any(|row| row.account == "imported"));
+        assert!(filtered.iter().any(|row| row.account == "fresh-only"));
+    }
+
+    #[test]
+    fn account_records_all_ignores_proxy_only_rows() {
+        let _guard = env_lock();
+        let env = test_env("account-records-all-ignores-proxy-only");
+        write_test_account(
+            &env,
+            "local-demo",
+            &json!({
+                "label": "local-demo",
+                "email": "local@example.com",
+                "identity_key": "user:local",
+                "lane_key": "team",
+                "auth_source": "fresh_login"
+            }),
+        );
+        let snapshot_path = env
+            .base_home
+            .join("cli-proxy-plus")
+            .join("logs")
+            .join("codex-usage.latest.json");
+        write_cliproxy_usage_snapshot(
+            &snapshot_path,
+            &json!({
+                "snapshot_at": "2026-04-12T08:00:00+07:00",
+                "accounts": [
+                    {
+                        "identity": "email:proxy@example.com",
+                        "email": "proxy@example.com",
+                        "label": "proxy-only",
+                        "source_account": "proxy-only",
+                        "planType": "plus",
+                        "planTier": "plus",
+                        "quota": {
+                            "allowed": true,
+                            "limit_reached": false,
+                            "primary_window": {"remaining_percent": 90},
+                            "secondary_window": {"remaining_percent": 80}
+                        },
+                        "alerts": []
+                    }
+                ]
+            }),
+        );
+
+        unsafe {
+            std::env::set_var("CLIPROXY_CODEX_USAGE_SNAPSHOT", &snapshot_path);
+        }
+        let rows = account_records_all(&env).expect("account records");
+        unsafe {
+            std::env::remove_var("CLIPROXY_CODEX_USAGE_SNAPSHOT");
+        }
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].account, "local-demo");
+    }
+
+    #[test]
+    fn account_records_all_keeps_physical_inventory_roots() {
+        let _guard = env_lock();
+        let env = test_env("account-records-all-physical-roots");
+        write_test_account(
+            &env,
+            "demo-a",
+            &json!({
+                "label": "demo-a",
+                "email": "demo@example.com",
+                "identity_key": "user:demo",
+                "lane_key": "team",
+                "workspace_key": "org:personal",
+                "workspace_title": "Personal",
+                "auth_source": "fresh_login"
+            }),
+        );
+        write_test_account(
+            &env,
+            "demo-b",
+            &json!({
+                "label": "demo-b",
+                "email": "demo@example.com",
+                "identity_key": "user:demo",
+                "lane_key": "team",
+                "workspace_key": "org:personal",
+                "workspace_title": "Personal",
+                "auth_source": "fresh_login"
+            }),
+        );
+
+        let rows = account_records_all(&env).expect("account records");
+
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|row| row.account == "demo-a"));
+        assert!(rows.iter().any(|row| row.account == "demo-b"));
+    }
+
+    #[test]
+    fn account_record_quota_rank_prefers_healthier_live_row() {
+        let healthier = AccountRecord {
+            account: "healthy".to_string(),
+            label: "healthy".to_string(),
+            email: "healthy@example.com".to_string(),
+            auth_source: String::new(),
+            identity_key: "email:healthy@example.com".to_string(),
+            workspace_key: String::new(),
+            workspace_title: String::new(),
+            proven_lane: true,
+            note: String::new(),
+            favorite: false,
+            active: false,
+            touched: false,
+            sessions: 0,
+            last_session: String::new(),
+            sessions_are_shared: true,
+            last_known_plan_type: "team".to_string(),
+            free_plan_since: String::new(),
+            route_blocked_reason: String::new(),
+            quota_state: "OK".to_string(),
+            quota_5h: "100%".to_string(),
+            quota_7d: "35%".to_string(),
+            quota_5h_reset: String::new(),
+            quota_7d_reset: String::new(),
+            app_server_live_sockets: 0,
+            app_server_listeners: 0,
+            app_server_managed_instances: 0,
+            app_server_stdio_instances: 0,
+            app_server_ws_instances: 0,
+            app_server_unmanaged_total: 0,
+            app_server_summary: String::new(),
+            recent_hot_activity: 0,
+            recent_warm_activity: 0,
+            recent_activity_summary: String::new(),
+            active_hot_sessions: 0,
+            active_warm_sessions: 0,
+            pinned_sessions: 0,
+            session_pressure_summary: String::new(),
+            live_codex_processes: 0,
+            process_pressure_summary: String::new(),
+            combined_pressure_score: 0,
+            combined_pressure_summary: String::new(),
+            routing_learned_score: 0,
+            routing_launch_count: 0,
+            routing_success_count: 0,
+            routing_failure_count: 0,
+            routing_last_selected_at: String::new(),
+            routing_last_success_at: String::new(),
+            routing_last_failure_at: String::new(),
+            routing_live_pressure_score: 0,
+            routing_score_summary: String::new(),
+        };
+        let worse = AccountRecord {
+            account: "worse".to_string(),
+            label: "worse".to_string(),
+            email: "worse@example.com".to_string(),
+            auth_source: String::new(),
+            identity_key: "email:worse@example.com".to_string(),
+            workspace_key: String::new(),
+            workspace_title: String::new(),
+            proven_lane: true,
+            note: String::new(),
+            favorite: false,
+            active: false,
+            touched: false,
+            sessions: 0,
+            last_session: String::new(),
+            sessions_are_shared: true,
+            last_known_plan_type: "team".to_string(),
+            free_plan_since: String::new(),
+            route_blocked_reason: String::new(),
+            quota_state: "STOP".to_string(),
+            quota_5h: "0%".to_string(),
+            quota_7d: "-".to_string(),
+            quota_5h_reset: String::new(),
+            quota_7d_reset: String::new(),
+            app_server_live_sockets: 0,
+            app_server_listeners: 0,
+            app_server_managed_instances: 0,
+            app_server_stdio_instances: 0,
+            app_server_ws_instances: 0,
+            app_server_unmanaged_total: 0,
+            app_server_summary: String::new(),
+            recent_hot_activity: 0,
+            recent_warm_activity: 0,
+            recent_activity_summary: String::new(),
+            active_hot_sessions: 0,
+            active_warm_sessions: 0,
+            pinned_sessions: 0,
+            session_pressure_summary: String::new(),
+            live_codex_processes: 0,
+            process_pressure_summary: String::new(),
+            combined_pressure_score: 0,
+            combined_pressure_summary: String::new(),
+            routing_learned_score: 0,
+            routing_launch_count: 0,
+            routing_success_count: 0,
+            routing_failure_count: 0,
+            routing_last_selected_at: String::new(),
+            routing_last_success_at: String::new(),
+            routing_last_failure_at: String::new(),
+            routing_live_pressure_score: 0,
+            routing_score_summary: String::new(),
+        };
+
+        assert!(account_record_quota_rank(&healthier) > account_record_quota_rank(&worse));
+    }
+
+    #[test]
+    fn metadata_lane_key_prefers_meaningful_entitlement_over_newer_unknown() {
+        let meta = Metadata {
+            label: "demo".to_string(),
+            email: "demo@example.com".to_string(),
+            account_id: String::new(),
+            auth_source: String::new(),
+            imported_from: String::new(),
+            identity_key: "email:demo@example.com".to_string(),
+            workspace_key: String::new(),
+            workspace_title: String::new(),
+            lane_key: "unknown".to_string(),
+            lane_source: "quota_cache".to_string(),
+            lane_last_confirmed_at: "2026-04-08T08:21:00Z".to_string(),
+            entitlements: vec![
+                MetadataEntitlement {
+                    entitlement_key: "plus".to_string(),
+                    lane_key: "plus".to_string(),
+                    workspace_key: String::new(),
+                    workspace_title: String::new(),
+                    lane_source: "app_server".to_string(),
+                    lane_last_confirmed_at: "2026-04-08T08:20:00Z".to_string(),
+                    last_known_plan_type: "plus".to_string(),
+                },
+                MetadataEntitlement {
+                    entitlement_key: "unknown".to_string(),
+                    lane_key: "unknown".to_string(),
+                    workspace_key: String::new(),
+                    workspace_title: String::new(),
+                    lane_source: "quota_cache".to_string(),
+                    lane_last_confirmed_at: "2026-04-08T08:21:00Z".to_string(),
+                    last_known_plan_type: String::new(),
+                },
+            ],
+            last_known_plan_tier: "unknown".to_string(),
+            note: String::new(),
+            favorite: false,
+            last_used_machine: String::new(),
+            last_used_at: String::new(),
+            last_known_plan_type: String::new(),
+            last_plan_seen_at: String::new(),
+            free_plan_since: String::new(),
+            route_blocked_reason: String::new(),
+        };
+
+        assert_eq!(metadata_lane_key(&meta), "plus");
+    }
+
+    #[test]
+    fn cached_quota_summary_does_not_downgrade_existing_lane_to_unknown() {
+        let _guard = env_lock();
+        let env = test_env("quota-cache-preserve-lane");
+        let account = "demo";
+        write_test_account(
+            &env,
+            account,
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "email:demo@example.com",
+                "lane_key": "team",
+                "lane_source": "app_server",
+                "lane_last_confirmed_at": "2026-04-08T08:20:00Z",
+                "last_known_plan_tier": "team",
+                "last_known_plan_type": "team",
+                "last_plan_seen_at": "2026-04-08T08:20:00Z",
+                "entitlements": [{
+                    "entitlement_key": "team",
+                    "lane_key": "team",
+                    "lane_source": "app_server",
+                    "lane_last_confirmed_at": "2026-04-08T08:20:00Z",
+                    "last_known_plan_type": "team"
+                }]
+            }),
+        );
+
+        let cache_path = env.base_home.join("usage-cache.json");
+        fs::write(
+            &cache_path,
+            json!({
+                "accounts": [{
+                    "email": "demo@example.com",
+                    "lane_key": "team",
+                    "quota": {
+                        "plan_type": "",
+                        "primary_window": { "remaining_percent": 100 },
+                        "secondary_window": { "remaining_percent": 35 }
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .expect("write cache");
+
+        unsafe {
+            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
+            std::env::set_var("CODEX_BASE_HOME", &env.base_home);
+            std::env::set_var("CODEX_ACCOUNT_ROOT", &env.root);
+        }
+        let summary = cached_quota_summary(&env, account)
+            .expect("cached quota")
+            .expect("summary");
+        unsafe {
+            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
+            std::env::remove_var("CODEX_BASE_HOME");
+            std::env::remove_var("CODEX_ACCOUNT_ROOT");
+        }
+
+        assert_eq!(summary.five_remaining, 100);
+        assert_eq!(summary.seven_remaining, 35);
+        let updated = read_metadata(&env.metadata_file(account));
+        assert_eq!(updated.lane_key, "team");
+        assert_eq!(updated.last_known_plan_type, "team");
+        assert_eq!(metadata_lane_key(&updated), "team");
+    }
+
+    #[test]
+    fn proxy_local_match_rejects_same_account_when_plans_conflict() {
+        let proxy = AccountRecord {
+            account: "shared".to_string(),
+            last_known_plan_type: "plus".to_string(),
+            ..AccountRecord {
+                label: "proxy".to_string(),
+                email: "demo@example.com".to_string(),
+                auth_source: String::new(),
+                identity_key: String::new(),
+                workspace_key: String::new(),
+                workspace_title: String::new(),
+                proven_lane: false,
+                note: String::new(),
+                favorite: false,
+                active: false,
+                touched: false,
+                sessions: 0,
+                last_session: String::new(),
+                sessions_are_shared: true,
+                free_plan_since: String::new(),
+                route_blocked_reason: String::new(),
+                quota_state: String::new(),
+                quota_5h: String::new(),
+                quota_7d: String::new(),
+                quota_5h_reset: String::new(),
+                quota_7d_reset: String::new(),
+                app_server_live_sockets: 0,
+                app_server_listeners: 0,
+                app_server_managed_instances: 0,
+                app_server_stdio_instances: 0,
+                app_server_ws_instances: 0,
+                app_server_unmanaged_total: 0,
+                app_server_summary: String::new(),
+                recent_hot_activity: 0,
+                recent_warm_activity: 0,
+                recent_activity_summary: String::new(),
+                active_hot_sessions: 0,
+                active_warm_sessions: 0,
+                pinned_sessions: 0,
+                session_pressure_summary: String::new(),
+                live_codex_processes: 0,
+                process_pressure_summary: String::new(),
+                combined_pressure_score: 0,
+                combined_pressure_summary: String::new(),
+                routing_learned_score: 0,
+                routing_launch_count: 0,
+                routing_success_count: 0,
+                routing_failure_count: 0,
+                routing_last_selected_at: String::new(),
+                routing_last_success_at: String::new(),
+                routing_last_failure_at: String::new(),
+                routing_live_pressure_score: 0,
+                routing_score_summary: String::new(),
+                last_known_plan_type: String::new(),
+                account: String::new(),
+            }
+        };
+        let local = AccountRecord {
+            account: "shared".to_string(),
+            last_known_plan_type: "team".to_string(),
+            ..AccountRecord {
+                label: "local".to_string(),
+                email: "demo@example.com".to_string(),
+                auth_source: String::new(),
+                identity_key: String::new(),
+                workspace_key: String::new(),
+                workspace_title: String::new(),
+                proven_lane: true,
+                note: String::new(),
+                favorite: false,
+                active: false,
+                touched: false,
+                sessions: 0,
+                last_session: String::new(),
+                sessions_are_shared: true,
+                free_plan_since: String::new(),
+                route_blocked_reason: String::new(),
+                quota_state: String::new(),
+                quota_5h: String::new(),
+                quota_7d: String::new(),
+                quota_5h_reset: String::new(),
+                quota_7d_reset: String::new(),
+                app_server_live_sockets: 0,
+                app_server_listeners: 0,
+                app_server_managed_instances: 0,
+                app_server_stdio_instances: 0,
+                app_server_ws_instances: 0,
+                app_server_unmanaged_total: 0,
+                app_server_summary: String::new(),
+                recent_hot_activity: 0,
+                recent_warm_activity: 0,
+                recent_activity_summary: String::new(),
+                active_hot_sessions: 0,
+                active_warm_sessions: 0,
+                pinned_sessions: 0,
+                session_pressure_summary: String::new(),
+                live_codex_processes: 0,
+                process_pressure_summary: String::new(),
+                combined_pressure_score: 0,
+                combined_pressure_summary: String::new(),
+                routing_learned_score: 0,
+                routing_launch_count: 0,
+                routing_success_count: 0,
+                routing_failure_count: 0,
+                routing_last_selected_at: String::new(),
+                routing_last_success_at: String::new(),
+                routing_last_failure_at: String::new(),
+                routing_live_pressure_score: 0,
+                routing_score_summary: String::new(),
+                last_known_plan_type: String::new(),
+                account: String::new(),
+            }
+        };
+
+        let proxy_matches_local = |proxy: &AccountRecord, local: &AccountRecord| {
+            let proxy_plan = proxy.last_known_plan_type.trim().to_ascii_lowercase();
+            let local_plan = local.last_known_plan_type.trim().to_ascii_lowercase();
+            if proxy.account == local.account {
+                if !proxy_plan.is_empty() && !local_plan.is_empty() && proxy_plan != local_plan {
+                    return false;
+                }
+                return true;
+            }
+            let same_email = !proxy.email.is_empty()
+                && !local.email.is_empty()
+                && proxy.email.eq_ignore_ascii_case(&local.email);
+            if !same_email {
+                return false;
+            }
+            if !proxy_plan.is_empty() && !local_plan.is_empty() {
+                proxy_plan == local_plan
+            } else {
+                true
+            }
+        };
+
+        assert!(!proxy_matches_local(&proxy, &local));
+    }
+
+    #[test]
+    fn plus_identity_collapse_prefers_scoped_proven_row() {
+        let scoped = AccountRecord {
+            account: "scoped".to_string(),
+            label: "scoped".to_string(),
+            email: "demo@example.com".to_string(),
+            auth_source: String::new(),
+            identity_key: "user:demo".to_string(),
+            workspace_key: "org:personal".to_string(),
+            workspace_title: "Personal".to_string(),
+            proven_lane: true,
+            note: "imported from cli-proxy-plus".to_string(),
+            favorite: false,
+            active: false,
+            touched: false,
+            sessions: 0,
+            last_session: String::new(),
+            sessions_are_shared: true,
+            last_known_plan_type: "plus".to_string(),
+            free_plan_since: String::new(),
+            route_blocked_reason: String::new(),
+            quota_state: "OK".to_string(),
+            quota_5h: "100%".to_string(),
+            quota_7d: "100%".to_string(),
+            quota_5h_reset: String::new(),
+            quota_7d_reset: String::new(),
+            app_server_live_sockets: 0,
+            app_server_listeners: 0,
+            app_server_managed_instances: 0,
+            app_server_stdio_instances: 0,
+            app_server_ws_instances: 0,
+            app_server_unmanaged_total: 0,
+            app_server_summary: String::new(),
+            recent_hot_activity: 0,
+            recent_warm_activity: 0,
+            recent_activity_summary: String::new(),
+            active_hot_sessions: 0,
+            active_warm_sessions: 0,
+            pinned_sessions: 0,
+            session_pressure_summary: String::new(),
+            live_codex_processes: 0,
+            process_pressure_summary: String::new(),
+            combined_pressure_score: 0,
+            combined_pressure_summary: String::new(),
+            routing_learned_score: 0,
+            routing_launch_count: 0,
+            routing_success_count: 0,
+            routing_failure_count: 0,
+            routing_last_selected_at: String::new(),
+            routing_last_success_at: String::new(),
+            routing_last_failure_at: String::new(),
+            routing_live_pressure_score: 0,
+            routing_score_summary: String::new(),
+        };
+        let legacy = AccountRecord {
+            account: "legacy".to_string(),
+            label: "legacy".to_string(),
+            email: "demo@example.com".to_string(),
+            auth_source: String::new(),
+            identity_key: "user:demo".to_string(),
+            workspace_key: String::new(),
+            workspace_title: String::new(),
+            proven_lane: true,
+            note: String::new(),
+            favorite: false,
+            active: false,
+            touched: false,
+            sessions: 0,
+            last_session: String::new(),
+            sessions_are_shared: true,
+            last_known_plan_type: "plus".to_string(),
+            free_plan_since: String::new(),
+            route_blocked_reason: String::new(),
+            quota_state: "OK".to_string(),
+            quota_5h: "100%".to_string(),
+            quota_7d: "31%".to_string(),
+            quota_5h_reset: String::new(),
+            quota_7d_reset: String::new(),
+            app_server_live_sockets: 0,
+            app_server_listeners: 0,
+            app_server_managed_instances: 0,
+            app_server_stdio_instances: 0,
+            app_server_ws_instances: 0,
+            app_server_unmanaged_total: 0,
+            app_server_summary: String::new(),
+            recent_hot_activity: 0,
+            recent_warm_activity: 0,
+            recent_activity_summary: String::new(),
+            active_hot_sessions: 0,
+            active_warm_sessions: 0,
+            pinned_sessions: 0,
+            session_pressure_summary: String::new(),
+            live_codex_processes: 0,
+            process_pressure_summary: String::new(),
+            combined_pressure_score: 0,
+            combined_pressure_summary: String::new(),
+            routing_learned_score: 0,
+            routing_launch_count: 0,
+            routing_success_count: 0,
+            routing_failure_count: 0,
+            routing_last_selected_at: String::new(),
+            routing_last_success_at: String::new(),
+            routing_last_failure_at: String::new(),
+            routing_live_pressure_score: 0,
+            routing_score_summary: String::new(),
+        };
+
+        let winner = vec![legacy, scoped]
+            .into_iter()
+            .max_by(|left, right| {
+                (
+                    left.proven_lane,
+                    !left.workspace_key.trim().is_empty(),
+                    left.active,
+                    left.touched,
+                    left.favorite,
+                    account_record_quota_rank(left),
+                    left.note.contains("cli-proxy-plus"),
+                    left.note == "proxy",
+                    !left.route_blocked_reason.is_empty(),
+                    std::cmp::Reverse(left.account.len()),
+                    std::cmp::Reverse(left.account.as_str()),
+                )
+                    .cmp(&(
+                        right.proven_lane,
+                        !right.workspace_key.trim().is_empty(),
+                        right.active,
+                        right.touched,
+                        right.favorite,
+                        account_record_quota_rank(right),
+                        right.note.contains("cli-proxy-plus"),
+                        right.note == "proxy",
+                        !right.route_blocked_reason.is_empty(),
+                        std::cmp::Reverse(right.account.len()),
+                        std::cmp::Reverse(right.account.as_str()),
+                    ))
+            })
+            .expect("winner");
+
+        assert_eq!(winner.account, "scoped");
+    }
+
+    #[test]
+    fn plus_identity_collapse_prefers_local_row_over_proxy_shadow() {
+        let local = AccountRecord {
+            account: "local-plus".to_string(),
+            label: "local plus".to_string(),
+            email: "demo@example.com".to_string(),
+            auth_source: String::new(),
+            identity_key: "email:demo@example.com".to_string(),
+            workspace_key: String::new(),
+            workspace_title: String::new(),
+            proven_lane: true,
+            note: String::new(),
+            favorite: false,
+            active: false,
+            touched: false,
+            sessions: 0,
+            last_session: String::new(),
+            sessions_are_shared: true,
+            last_known_plan_type: "plus".to_string(),
+            free_plan_since: String::new(),
+            route_blocked_reason: String::new(),
+            quota_state: "OK".to_string(),
+            quota_5h: "100%".to_string(),
+            quota_7d: "19%".to_string(),
+            quota_5h_reset: String::new(),
+            quota_7d_reset: String::new(),
+            app_server_live_sockets: 0,
+            app_server_listeners: 0,
+            app_server_managed_instances: 0,
+            app_server_stdio_instances: 0,
+            app_server_ws_instances: 0,
+            app_server_unmanaged_total: 0,
+            app_server_summary: String::new(),
+            recent_hot_activity: 0,
+            recent_warm_activity: 0,
+            recent_activity_summary: String::new(),
+            active_hot_sessions: 0,
+            active_warm_sessions: 0,
+            pinned_sessions: 0,
+            session_pressure_summary: String::new(),
+            live_codex_processes: 0,
+            process_pressure_summary: String::new(),
+            combined_pressure_score: 0,
+            combined_pressure_summary: String::new(),
+            routing_learned_score: 0,
+            routing_launch_count: 0,
+            routing_success_count: 0,
+            routing_failure_count: 0,
+            routing_last_selected_at: String::new(),
+            routing_last_success_at: String::new(),
+            routing_last_failure_at: String::new(),
+            routing_live_pressure_score: 0,
+            routing_score_summary: String::new(),
+        };
+        let proxy = AccountRecord {
+            account: "team-lane".to_string(),
+            label: "proxy plus".to_string(),
+            email: "demo@example.com".to_string(),
+            auth_source: String::new(),
+            identity_key: "email:demo@example.com".to_string(),
+            workspace_key: String::new(),
+            workspace_title: String::new(),
+            proven_lane: true,
+            note: "proxy".to_string(),
+            favorite: false,
+            active: false,
+            touched: false,
+            sessions: 0,
+            last_session: String::new(),
+            sessions_are_shared: true,
+            last_known_plan_type: "plus".to_string(),
+            free_plan_since: String::new(),
+            route_blocked_reason: String::new(),
+            quota_state: "OK".to_string(),
+            quota_5h: "100%".to_string(),
+            quota_7d: "19%".to_string(),
+            quota_5h_reset: String::new(),
+            quota_7d_reset: String::new(),
+            app_server_live_sockets: 0,
+            app_server_listeners: 0,
+            app_server_managed_instances: 0,
+            app_server_stdio_instances: 0,
+            app_server_ws_instances: 0,
+            app_server_unmanaged_total: 0,
+            app_server_summary: String::new(),
+            recent_hot_activity: 0,
+            recent_warm_activity: 0,
+            recent_activity_summary: String::new(),
+            active_hot_sessions: 0,
+            active_warm_sessions: 0,
+            pinned_sessions: 0,
+            session_pressure_summary: String::new(),
+            live_codex_processes: 0,
+            process_pressure_summary: String::new(),
+            combined_pressure_score: 0,
+            combined_pressure_summary: String::new(),
+            routing_learned_score: 0,
+            routing_launch_count: 0,
+            routing_success_count: 0,
+            routing_failure_count: 0,
+            routing_last_selected_at: String::new(),
+            routing_last_success_at: String::new(),
+            routing_last_failure_at: String::new(),
+            routing_live_pressure_score: 0,
+            routing_score_summary: String::new(),
+        };
+
+        let winner = vec![proxy, local]
+            .into_iter()
+            .max_by(|left, right| {
+                (
+                    left.proven_lane,
+                    !left.workspace_key.trim().is_empty(),
+                    left.active,
+                    left.touched,
+                    left.favorite,
+                    account_record_quota_rank(left),
+                    left.note != "proxy",
+                    left.note.contains("cli-proxy-plus"),
+                    !left.route_blocked_reason.is_empty(),
+                    std::cmp::Reverse(left.account.len()),
+                    std::cmp::Reverse(left.account.as_str()),
+                )
+                    .cmp(&(
+                        right.proven_lane,
+                        !right.workspace_key.trim().is_empty(),
+                        right.active,
+                        right.touched,
+                        right.favorite,
+                        account_record_quota_rank(right),
+                        right.note != "proxy",
+                        right.note.contains("cli-proxy-plus"),
+                        !right.route_blocked_reason.is_empty(),
+                        std::cmp::Reverse(right.account.len()),
+                        std::cmp::Reverse(right.account.as_str()),
+                    ))
+            })
+            .expect("winner");
+
+        assert_eq!(winner.account, "local-plus");
+    }
+
+    #[test]
+    fn account_records_include_quota_reset_fields_from_live_probe() {
+        let _guard = env_lock();
+        let env = test_env("account-records-quota-resets");
+        write_test_account(
+            &env,
+            "demo",
+            &json!({
+                "label": "demo",
+                "email": "demo@example.com",
+                "identity_key": "account:demo",
+                "lane_key": "team"
+            }),
+        );
+        write_probe(
+            &probe_path(&env.base_home, "demo"),
+            &AppServerProbeRecord {
+                fetched_at: now_rfc3339(),
+                account_id: "demo".to_string(),
+                account: Some(AppServerAccountSnapshot {
+                    plan_type: Some("team".to_string()),
+                    ..AppServerAccountSnapshot::default()
+                }),
+                rate_limits: Some(AppServerRateLimitSnapshot {
+                    plan_type: Some("team".to_string()),
+                    primary: Some(AppServerRateWindow {
+                        remaining_percent: Some(100),
+                        resets_at: Some("2026-04-09T20:00:00Z".to_string()),
+                        ..AppServerRateWindow::default()
+                    }),
+                    secondary: Some(AppServerRateWindow {
+                        remaining_percent: Some(19),
+                        resets_at: Some("2026-04-13T08:30:00Z".to_string()),
+                        ..AppServerRateWindow::default()
+                    }),
+                    ..AppServerRateLimitSnapshot::default()
+                }),
+                ..AppServerProbeRecord::default()
+            },
+        )
+        .expect("write probe");
+
+        let rows = account_records(&env).expect("account records");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].quota_5h, "100%");
+        assert_eq!(rows[0].quota_7d, "19%");
+        assert_eq!(rows[0].quota_5h_reset, "2026-04-09T20:00:00Z");
+        assert_eq!(rows[0].quota_7d_reset, "2026-04-13T08:30:00Z");
+    }
+
+    #[test]
+    fn collapse_account_record_duplicates_prefers_proven_local_row() {
+        let imported = AccountRecord {
+            account: "demo".to_string(),
+            label: "demo [plus]".to_string(),
+            email: "demo@example.com".to_string(),
+            auth_source: "cliproxy_import".to_string(),
+            workspace_key: "org:personal".to_string(),
+            workspace_title: "Personal".to_string(),
+            note: "proxy".to_string(),
+            last_known_plan_type: "plus".to_string(),
+            quota_state: "STOP".to_string(),
+            ..test_account_record("demo")
+        };
+        let local = AccountRecord {
+            account: "demo".to_string(),
+            label: "demo".to_string(),
+            email: "demo@example.com".to_string(),
+            auth_source: "fresh_login".to_string(),
+            workspace_key: "org:personal".to_string(),
+            workspace_title: "Personal".to_string(),
+            proven_lane: true,
+            last_known_plan_type: "team".to_string(),
+            quota_state: "OK".to_string(),
+            ..test_account_record("demo")
+        };
+
+        let rows = collapse_duplicate_account_records(vec![imported, local]);
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].account, "demo");
+        assert_eq!(rows[0].auth_source, "fresh_login");
+        assert_eq!(rows[0].last_known_plan_type, "team");
+    }
+
+    #[test]
+    fn collapse_account_record_duplicates_keeps_distinct_saved_accounts() {
+        let plus = AccountRecord {
+            account: "demo-plus".to_string(),
+            label: "demo plus".to_string(),
+            email: "demo@example.com".to_string(),
+            auth_source: "cliproxy_import".to_string(),
+            last_known_plan_type: "plus".to_string(),
+            quota_state: "OK".to_string(),
+            ..test_account_record("demo-plus")
+        };
+        let team = AccountRecord {
+            account: "demo-team".to_string(),
+            label: "demo team".to_string(),
+            email: "demo@example.com".to_string(),
+            auth_source: "fresh_login".to_string(),
+            proven_lane: true,
+            last_known_plan_type: "team".to_string(),
+            quota_state: "OK".to_string(),
+            ..test_account_record("demo-team")
+        };
+
+        let rows = collapse_duplicate_account_records(vec![plus, team]);
+
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn render_combined_pressure_summary_merges_signals() {
+        let row = AccountRecord {
+            live_codex_processes: 1,
+            active_hot_sessions: 1,
+            active_warm_sessions: 2,
+            pinned_sessions: 3,
+            recent_hot_activity: 1,
+            recent_warm_activity: 2,
+            app_server_live_sockets: 1,
+            app_server_listeners: 1,
+            app_server_managed_instances: 2,
+            ..AccountRecord {
+                account: "demo".to_string(),
+                label: "demo".to_string(),
+                email: "demo@example.com".to_string(),
+                auth_source: String::new(),
+                identity_key: String::new(),
+                workspace_key: String::new(),
+                workspace_title: String::new(),
+                proven_lane: true,
+                note: String::new(),
+                favorite: false,
+                active: false,
+                touched: false,
+                sessions: 0,
+                last_session: String::new(),
+                sessions_are_shared: true,
+                last_known_plan_type: String::new(),
+                free_plan_since: String::new(),
+                route_blocked_reason: String::new(),
+                quota_state: String::new(),
+                quota_5h: String::new(),
+                quota_7d: String::new(),
+                quota_5h_reset: String::new(),
+                quota_7d_reset: String::new(),
+                app_server_stdio_instances: 0,
+                app_server_ws_instances: 0,
+                app_server_unmanaged_total: 0,
+                app_server_summary: String::new(),
+                app_server_live_sockets: 0,
+                app_server_listeners: 0,
+                app_server_managed_instances: 0,
+                recent_activity_summary: String::new(),
+                recent_hot_activity: 0,
+                recent_warm_activity: 0,
+                active_hot_sessions: 0,
+                active_warm_sessions: 0,
+                pinned_sessions: 0,
+                live_codex_processes: 0,
+                session_pressure_summary: String::new(),
+                process_pressure_summary: String::new(),
+                combined_pressure_score: 0,
+                combined_pressure_summary: String::new(),
+                routing_learned_score: 0,
+                routing_launch_count: 0,
+                routing_success_count: 0,
+                routing_failure_count: 0,
+                routing_last_selected_at: String::new(),
+                routing_last_success_at: String::new(),
+                routing_last_failure_at: String::new(),
+                routing_live_pressure_score: 0,
+                routing_score_summary: String::new(),
+            }
+        };
+
+        assert_eq!(combined_pressure_score(&row), 12_450);
+        assert_eq!(
+            render_combined_pressure_summary(&row),
+            "pressure 12450 cdx:1 sess:1/2/3 recent:1/2 app:1/1/2"
         );
     }
 
@@ -10641,11 +15642,34 @@ mod tests {
     }
 
     #[test]
-    fn websocket_bridge_config_accepts_loopback_without_auth() {
+    fn websocket_bridge_config_requires_capability_token_even_on_loopback() {
         let args = vec![
             OsString::from("app-server"),
             OsString::from("--listen"),
             OsString::from("ws://127.0.0.1:4555"),
+        ];
+
+        let err = app_server_ws_bridge_config(&args).expect_err("missing auth should fail");
+        assert!(
+            err.to_string()
+                .contains("requires --ws-auth capability-token"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn websocket_bridge_config_accepts_capability_token_on_loopback() {
+        let token_dir = temp_test_dir("ws-capability-token");
+        let token_file = token_dir.join("token.txt");
+        fs::write(&token_file, "super-secret-token\n").expect("write token");
+        let args = vec![
+            OsString::from("app-server"),
+            OsString::from("--listen"),
+            OsString::from("ws://127.0.0.1:4555"),
+            OsString::from("--ws-auth"),
+            OsString::from("capability-token"),
+            OsString::from("--ws-token-file"),
+            token_file.clone().into_os_string(),
         ];
 
         let config = app_server_ws_bridge_config(&args)
@@ -10653,7 +15677,10 @@ mod tests {
             .expect("websocket config");
 
         assert_eq!(config.bind_target, "127.0.0.1:4555");
-        assert!(matches!(config.auth, AppServerWsAuth::None));
+        assert!(matches!(
+            config.auth,
+            AppServerWsAuth::CapabilityToken { ref token } if token == "super-secret-token"
+        ));
     }
 
     #[test]

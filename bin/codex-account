@@ -41,6 +41,12 @@ SCRUBBED_PROVIDER_ENV_VARS=(
   OPENAI_ORG_ID
   OPENAI_PROJECT
 )
+CODEX_OAUTH_CLIENT_ID="${CODEX_OAUTH_CLIENT_ID:-app_EMoamEEZ73f0CkXaXp7hrann}"
+CODEX_OAUTH_AUTH_URL="${CODEX_OAUTH_AUTH_URL:-https://auth.openai.com/oauth/authorize}"
+CODEX_OAUTH_TOKEN_URL="${CODEX_OAUTH_TOKEN_URL:-https://auth.openai.com/oauth/token}"
+CODEX_OAUTH_REDIRECT_URI="${CODEX_OAUTH_REDIRECT_URI:-http://localhost:1455/auth/callback}"
+CODEX_OAUTH_SCOPE="${CODEX_OAUTH_SCOPE:-openid profile email offline_access api.connectors.read api.connectors.invoke}"
+CODEX_OAUTH_ORIGINATOR="${CODEX_OAUTH_ORIGINATOR:-codex_cli_rs}"
 
 usage() {
   cat <<'EOF'
@@ -127,8 +133,9 @@ points at one shared global Codex state.
 If no account name is given to `login`, the account is auto-labeled from
 the ChatGPT login identity, usually the email address.
 
-`login` uses browser auth by default. Pass `--device` if localhost
-callback handling is giving you trouble.
+`login` uses browser auth by default and now supports pasting the final
+callback URL back into the terminal if localhost handoff is flaky.
+Pass `--device` to use the upstream device-code flow instead.
 EOF
 }
 
@@ -786,6 +793,16 @@ ensure_shared_config() {
   ensure_shared_dir_link "$account_tmp" "$GLOBAL_TMP_DIR" "account-local"
 }
 
+sync_global_auth_from_home() {
+  local home_dir="$1"
+  local source_auth target_auth
+  source_auth="$(auth_file "$home_dir")"
+  [[ -f "$source_auth" ]] || return 1
+  target_auth="$GLOBAL_CODEX_DIR/auth.json"
+  mkdir -p "$GLOBAL_CODEX_DIR"
+  cp "$source_auth" "$target_auth"
+}
+
 ensure_shared_runtime_home() {
   local home_dir="$1"
   local account_config_dir account_ssh_dir account_npmrc account_acpx_dir
@@ -1001,16 +1018,274 @@ payload = token.split(".")[1]
 payload += "=" * (-len(payload) % 4)
 claims = json.loads(base64.urlsafe_b64decode(payload))
 auth_claims = claims.get("https://api.openai.com/auth", {})
+orgs = auth_claims.get("organizations") or []
+selected_org = None
+if isinstance(orgs, list):
+    for org in orgs:
+        if isinstance(org, dict) and org.get("is_default") is True:
+            selected_org = org
+            break
+    if selected_org is None and orgs:
+        first = orgs[0]
+        if isinstance(first, dict):
+            selected_org = first
+if selected_org is None:
+    selected_org = {}
+
+workspace_id = str(selected_org.get("id") or "").strip()
+workspace_title = str(selected_org.get("title") or "").strip()
+workspace_key = f"org:{workspace_id}" if workspace_id else (f"org-title:{workspace_title.lower()}" if workspace_title else "")
+user_id = str(
+    auth_claims.get("chatgpt_user_id")
+    or auth_claims.get("chatgpt_account_user_id")
+    or auth_claims.get("user_id")
+    or ""
+).strip()
 
 values = {
     "email": claims.get("email", ""),
     "name": claims.get("name", ""),
-    "account_id": data.get("tokens", {}).get("account_id", ""),
+    "account_id": auth_claims.get("chatgpt_account_id", "") or data.get("tokens", {}).get("account_id", ""),
     "plan": auth_claims.get("chatgpt_plan_type", ""),
+    "user_id": user_id,
+    "workspace_key": workspace_key,
+    "workspace_title": workspace_title,
 }
 
 print(values.get(field, ""))
 PY
+}
+
+open_browser_url() {
+  local url="$1"
+  [[ -n "$url" ]] || return 0
+  if [[ -n "${CDX_NO_BROWSER:-}" ]]; then
+    return 0
+  fi
+  if command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$url" >/dev/null 2>&1 &
+    return 0
+  fi
+  if command -v open >/dev/null 2>&1; then
+    open "$url" >/dev/null 2>&1 &
+    return 0
+  fi
+  python3 - "$url" <<'PY' >/dev/null 2>&1 || true
+import sys
+import webbrowser
+
+url = sys.argv[1].strip()
+if url:
+    webbrowser.open(url)
+PY
+}
+
+manual_callback_oauth_prepare() {
+  python3 - <<'PY'
+import base64
+import hashlib
+import json
+import os
+import secrets
+import urllib.parse
+
+client_id = os.environ["CODEX_OAUTH_CLIENT_ID"].strip()
+auth_url = os.environ["CODEX_OAUTH_AUTH_URL"].strip()
+redirect_uri = os.environ["CODEX_OAUTH_REDIRECT_URI"].strip()
+scope = os.environ["CODEX_OAUTH_SCOPE"].strip()
+originator = os.environ["CODEX_OAUTH_ORIGINATOR"].strip()
+
+verifier = base64.urlsafe_b64encode(secrets.token_bytes(48)).decode().rstrip("=")
+challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+state = secrets.token_urlsafe(32)
+
+params = {
+    "response_type": "code",
+    "client_id": client_id,
+    "redirect_uri": redirect_uri,
+    "scope": scope,
+    "code_challenge": challenge,
+    "code_challenge_method": "S256",
+    "id_token_add_organizations": "true",
+    "codex_cli_simplified_flow": "true",
+    "state": state,
+    "originator": originator,
+}
+url = auth_url + "?" + urllib.parse.urlencode(params)
+print(json.dumps({
+    "auth_url": url,
+    "state": state,
+    "code_verifier": verifier,
+}))
+PY
+}
+
+exchange_manual_callback_to_auth() {
+  local callback_url="$1"
+  local expected_state="$2"
+  local code_verifier="$3"
+  local out_path="$4"
+  python3 - "$callback_url" "$expected_state" "$code_verifier" "$out_path" <<'PY'
+import base64
+import json
+import os
+import pathlib
+import sys
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+
+callback_url = sys.argv[1].strip()
+expected_state = sys.argv[2].strip()
+code_verifier = sys.argv[3].strip()
+out_path = pathlib.Path(sys.argv[4])
+
+if not callback_url:
+    raise SystemExit("empty callback URL")
+
+parsed = urllib.parse.urlparse(callback_url)
+query = urllib.parse.parse_qs(parsed.query)
+error = (query.get("error") or [""])[0].strip()
+if error:
+    description = (query.get("error_description") or [""])[0].strip()
+    raise SystemExit(description or error)
+
+state = (query.get("state") or [""])[0].strip()
+if not state or state != expected_state:
+    raise SystemExit("state mismatch")
+
+code = (query.get("code") or [""])[0].strip()
+if not code:
+    raise SystemExit("callback URL missing authorization code")
+
+token_url = os.environ["CODEX_OAUTH_TOKEN_URL"].strip()
+client_id = os.environ["CODEX_OAUTH_CLIENT_ID"].strip()
+redirect_uri = os.environ["CODEX_OAUTH_REDIRECT_URI"].strip()
+
+data = urllib.parse.urlencode({
+    "grant_type": "authorization_code",
+    "client_id": client_id,
+    "code": code,
+    "redirect_uri": redirect_uri,
+    "code_verifier": code_verifier,
+}).encode()
+
+req = urllib.request.Request(
+    token_url,
+    data=data,
+    headers={
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+    },
+    method="POST",
+)
+
+try:
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        body = resp.read()
+except urllib.error.HTTPError as exc:
+    body = exc.read().decode("utf-8", "replace").strip()
+    raise SystemExit(f"token exchange failed with status {exc.code}: {body or 'empty response body'}")
+
+payload = json.loads(body.decode("utf-8"))
+id_token = str(payload.get("id_token") or "").strip()
+access_token = str(payload.get("access_token") or "").strip()
+refresh_token = str(payload.get("refresh_token") or "").strip()
+if not access_token or not refresh_token or not id_token:
+    raise SystemExit("token exchange response missing required fields")
+
+parts = id_token.split(".")
+account_id = ""
+if len(parts) >= 2:
+    body = parts[1] + "=" * (-len(parts[1]) % 4)
+    claims = json.loads(base64.urlsafe_b64decode(body))
+    auth_claims = claims.get("https://api.openai.com/auth") or {}
+    account_id = str(
+        auth_claims.get("chatgpt_account_id")
+        or auth_claims.get("account_id")
+        or ""
+    ).strip()
+
+auth_payload = {
+    "OPENAI_API_KEY": None,
+    "auth_mode": "chatgpt",
+    "last_refresh": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+    "tokens": {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "id_token": id_token,
+        "account_id": account_id,
+    },
+}
+
+out_path.parent.mkdir(parents=True, exist_ok=True)
+tmp_path = out_path.with_suffix(".tmp")
+tmp_path.write_text(json.dumps(auth_payload, indent=2) + "\n")
+try:
+    os.chmod(tmp_path, 0o600)
+except OSError:
+    pass
+tmp_path.replace(out_path)
+try:
+    os.chmod(out_path, 0o600)
+except OSError:
+    pass
+PY
+}
+
+run_manual_callback_login() {
+  local target_home="$1"
+  local auth_json callback_url auth_url state code_verifier prepared_json
+  auth_json="$(auth_file "$target_home")"
+  prepared_json="$(manual_callback_oauth_prepare)"
+  auth_url="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["auth_url"])' <<<"$prepared_json")"
+  state="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["state"])' <<<"$prepared_json")"
+  code_verifier="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["code_verifier"])' <<<"$prepared_json")"
+
+  printf 'Starting Codex browser authentication in manual callback mode.\n'
+  printf 'Open this URL to authenticate:\n\n%s\n\n' "$auth_url"
+  printf 'If your browser does not open automatically, copy the URL above.\n'
+  printf 'After login, paste the full callback URL here.\n'
+  open_browser_url "$auth_url"
+
+  while true; do
+    printf 'Paste the Codex callback URL (blank to cancel): '
+    IFS= read -r callback_url || return 1
+    callback_url="${callback_url#"${callback_url%%[![:space:]]*}"}"
+    callback_url="${callback_url%"${callback_url##*[![:space:]]}"}"
+    if [[ -z "$callback_url" ]]; then
+      printf 'Login cancelled.\n' >&2
+      return 1
+    fi
+    if exchange_manual_callback_to_auth "$callback_url" "$state" "$code_verifier" "$auth_json"; then
+      return 0
+    fi
+    printf 'That callback did not work. Double-check that you copied the full URL after login and try again.\n' >&2
+  done
+}
+
+perform_login() {
+  local target_home="$1"
+  local login_flag="${2:-}"
+  local -a login_env_args=("HOME=$target_home")
+  local -a unset_env_args=()
+  local key
+  for key in "${SCRUBBED_PROVIDER_ENV_VARS[@]}"; do
+    unset_env_args+=("-u" "$key")
+  done
+
+  if [[ "$login_flag" == "--device-auth" ]]; then
+    env "${unset_env_args[@]}" "${login_env_args[@]}" codex login "$login_flag"
+  else
+    env "${unset_env_args[@]}" "${login_env_args[@]}" \
+      CODEX_OAUTH_CLIENT_ID="$CODEX_OAUTH_CLIENT_ID" \
+      CODEX_OAUTH_AUTH_URL="$CODEX_OAUTH_AUTH_URL" \
+      CODEX_OAUTH_TOKEN_URL="$CODEX_OAUTH_TOKEN_URL" \
+      CODEX_OAUTH_REDIRECT_URI="$CODEX_OAUTH_REDIRECT_URI" \
+      CODEX_OAUTH_SCOPE="$CODEX_OAUTH_SCOPE" \
+      CODEX_OAUTH_ORIGINATOR="$CODEX_OAUTH_ORIGINATOR" \
+      bash -c "$(declare -f auth_file open_browser_url manual_callback_oauth_prepare exchange_manual_callback_to_auth run_manual_callback_login); run_manual_callback_login \"\$0\"" "$target_home"
+  fi
 }
 
 quota_tool() {
@@ -1369,6 +1644,45 @@ print(matches[0][2])
 PY
 }
 
+find_existing_account_by_email_and_lane() {
+  local email="$1"
+  local lane_key="$2"
+  [[ -n "$email" && -n "$lane_key" ]] || return 1
+  python3 - "$ROOT" "$email" "$lane_key" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+email = sys.argv[2].strip().lower()
+lane_key = sys.argv[3].strip()
+
+def load_meta(path: pathlib.Path) -> dict:
+    try:
+        return json.loads(path.read_text() or "{}")
+    except Exception:
+        return {}
+
+matches = []
+for path in sorted(root.iterdir()) if root.exists() else []:
+    if not path.is_dir() or path.name.startswith(".pending."):
+        continue
+    if not (path / ".codex" / "auth.json").exists():
+        continue
+    meta = load_meta(path / ".codex-account.json")
+    if str(meta.get("email") or "").strip().lower() != email:
+        continue
+    if str(meta.get("lane_key") or "").strip() != lane_key:
+        continue
+    matches.append(path.name)
+
+if not matches:
+    raise SystemExit(1)
+
+print(sorted(matches)[0])
+PY
+}
+
 normalize_lane_key() {
   local raw="${1:-}"
   python3 - "$raw" <<'PY'
@@ -1380,7 +1694,7 @@ if "business" in raw:
 elif "team" in raw:
     print("team")
 elif raw == "pro" or " pro" in raw or raw.startswith("pro-") or raw.endswith("-pro"):
-    print("pro")
+    print("plus")
 elif "plus" in raw:
     print("plus")
 elif "free" in raw:
@@ -1392,19 +1706,120 @@ PY
 
 auth_identity_key() {
   local auth_json="$1"
-  local account_id email
-  account_id="$(auth_field "$auth_json" account_id)"
+  local account_id email user_id
   email="$(auth_field "$auth_json" email)"
-  if [[ -n "$account_id" ]]; then
+  user_id="$(auth_field "$auth_json" user_id)"
+  account_id="$(auth_field "$auth_json" account_id)"
+  if [[ -n "$user_id" ]]; then
+    printf 'user:%s\n' "$user_id"
+  elif [[ -n "$email" ]]; then
+    printf 'email:%s\n' "${email,,}"
+  elif [[ -n "$account_id" ]]; then
     printf 'account:%s\n' "$account_id"
   else
-    printf 'email:%s\n' "${email,,}"
+    printf '\n'
   fi
 }
 
 auth_lane_key() {
   local auth_json="$1"
   normalize_lane_key "$(auth_field "$auth_json" plan)"
+}
+
+auth_workspace_key() {
+  local auth_json="$1"
+  auth_field "$auth_json" workspace_key
+}
+
+auth_workspace_title() {
+  local auth_json="$1"
+  auth_field "$auth_json" workspace_title
+}
+
+find_existing_account_by_identity_workspace_and_lane() {
+  local identity_key="$1"
+  local workspace_key="$2"
+  local lane_key="$3"
+  [[ -n "$identity_key" && -n "$workspace_key" && -n "$lane_key" ]] || return 1
+  python3 - "$ROOT" "$identity_key" "$workspace_key" "$lane_key" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+identity_key = sys.argv[2].strip()
+workspace_key = sys.argv[3].strip()
+lane_key = sys.argv[4].strip()
+
+def load_meta(path: pathlib.Path) -> dict:
+    try:
+        return json.loads(path.read_text() or "{}")
+    except Exception:
+        return {}
+
+matches = []
+for path in sorted(root.iterdir()) if root.exists() else []:
+    if not path.is_dir() or path.name.startswith(".pending."):
+        continue
+    if not (path / ".codex" / "auth.json").exists():
+        continue
+    meta = load_meta(path / ".codex-account.json")
+    if str(meta.get("identity_key") or "").strip() != identity_key:
+        continue
+    if str(meta.get("workspace_key") or "").strip() != workspace_key:
+        continue
+    if str(meta.get("lane_key") or "").strip() != lane_key:
+        continue
+    matches.append(path.name)
+
+if not matches:
+    raise SystemExit(1)
+
+print(sorted(matches)[0])
+PY
+}
+
+find_existing_account_by_email_workspace_and_lane() {
+  local email="$1"
+  local workspace_key="$2"
+  local lane_key="$3"
+  [[ -n "$email" && -n "$workspace_key" && -n "$lane_key" ]] || return 1
+  python3 - "$ROOT" "$email" "$workspace_key" "$lane_key" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+email = sys.argv[2].strip().lower()
+workspace_key = sys.argv[3].strip()
+lane_key = sys.argv[4].strip()
+
+def load_meta(path: pathlib.Path) -> dict:
+    try:
+        return json.loads(path.read_text() or "{}")
+    except Exception:
+        return {}
+
+matches = []
+for path in sorted(root.iterdir()) if root.exists() else []:
+    if not path.is_dir() or path.name.startswith(".pending."):
+        continue
+    if not (path / ".codex" / "auth.json").exists():
+        continue
+    meta = load_meta(path / ".codex-account.json")
+    if str(meta.get("email") or "").strip().lower() != email:
+        continue
+    if str(meta.get("workspace_key") or "").strip() != workspace_key:
+        continue
+    if str(meta.get("lane_key") or "").strip() != lane_key:
+        continue
+    matches.append(path.name)
+
+if not matches:
+    raise SystemExit(1)
+
+print(sorted(matches)[0])
+PY
 }
 
 find_existing_account_by_identity_and_lane() {
@@ -1545,20 +1960,22 @@ write_metadata() {
   local label="$2"
   local auth_json
   auth_json="$(auth_file "$home_dir")"
-  local email name plan machine account_id identity_key lane_key
+  local email name plan machine account_id identity_key lane_key workspace_key workspace_title
   email="$(auth_field "$auth_json" email)"
   name="$(auth_field "$auth_json" name)"
   plan="$(auth_field "$auth_json" plan)"
   account_id="$(auth_field "$auth_json" account_id)"
   identity_key="$(auth_identity_key "$auth_json")"
   lane_key="$(auth_lane_key "$auth_json")"
+  workspace_key="$(auth_workspace_key "$auth_json")"
+  workspace_title="$(auth_workspace_title "$auth_json")"
   machine="$(current_machine)"
-  python3 - "$home_dir" "$label" "$email" "$name" "$plan" "$machine" "$account_id" "$identity_key" "$lane_key" <<'PY'
+  python3 - "$home_dir" "$label" "$email" "$name" "$plan" "$machine" "$account_id" "$identity_key" "$lane_key" "$workspace_key" "$workspace_title" <<'PY'
 import json
 import pathlib
 import sys
 
-home_dir, label, email, name, plan, machine, account_id, identity_key, lane_key = sys.argv[1:10]
+home_dir, label, email, name, plan, machine, account_id, identity_key, lane_key, workspace_key, workspace_title = sys.argv[1:12]
 path = pathlib.Path(home_dir) / ".codex-account.json"
 existing = {}
 if path.exists():
@@ -1574,7 +1991,7 @@ def normalize_lane(raw: str) -> str:
     if "team" in value:
         return "team"
     if value == "pro" or " pro" in value or value.startswith("pro-") or value.endswith("-pro"):
-        return "pro"
+        return "plus"
     if "plus" in value:
         return "plus"
     if "free" in value:
@@ -1593,6 +2010,8 @@ def normalize_entitlements(payload: dict) -> list[dict]:
             {
                 "entitlement_key": str(item.get("entitlement_key") or lane).strip() or lane,
                 "lane_key": lane,
+                "workspace_key": str(item.get("workspace_key") or "").strip(),
+                "workspace_title": str(item.get("workspace_title") or "").strip(),
                 "lane_source": str(item.get("lane_source") or "").strip(),
                 "lane_last_confirmed_at": str(item.get("lane_last_confirmed_at") or "").strip(),
                 "last_known_plan_type": str(item.get("last_known_plan_type") or "").strip(),
@@ -1604,6 +2023,8 @@ def normalize_entitlements(payload: dict) -> list[dict]:
             {
                 "entitlement_key": legacy_lane,
                 "lane_key": legacy_lane,
+                "workspace_key": str(payload.get("workspace_key") or "").strip(),
+                "workspace_title": str(payload.get("workspace_title") or "").strip(),
                 "lane_source": str(payload.get("lane_source") or "").strip(),
                 "lane_last_confirmed_at": str(payload.get("lane_last_confirmed_at") or "").strip(),
                 "last_known_plan_type": str(payload.get("last_known_plan_type") or payload.get("plan") or "").strip(),
@@ -1613,8 +2034,10 @@ def normalize_entitlements(payload: dict) -> list[dict]:
     if current_lane != "unknown" or str(plan).strip():
         entitlements.append(
             {
-                "entitlement_key": current_lane,
+                "entitlement_key": f"{current_lane}::{workspace_key}" if workspace_key else current_lane,
                 "lane_key": current_lane,
+                "workspace_key": str(workspace_key).strip(),
+                "workspace_title": str(workspace_title).strip(),
                 "lane_source": str(payload.get("lane_source") or "auth_claim").strip() or "auth_claim",
                 "lane_last_confirmed_at": str(payload.get("lane_last_confirmed_at") or "").strip(),
                 "last_known_plan_type": str(plan).strip(),
@@ -1629,16 +2052,18 @@ entitlements = normalize_entitlements(existing)
 
 existing.update({
     "label": existing.get("label") or label,
-    "email": existing.get("email") or email,
-    "name": existing.get("name") or name,
-    "plan": existing.get("plan") or plan,
-    "account_id": existing.get("account_id") or account_id,
-    "identity_key": existing.get("identity_key") or identity_key,
-    "lane_key": existing.get("lane_key") or lane_key,
-    "lane_source": existing.get("lane_source") or "auth_claim",
+    "email": email or existing.get("email") or "",
+    "name": name or existing.get("name") or "",
+    "plan": plan or existing.get("plan") or "",
+    "account_id": account_id or existing.get("account_id") or "",
+    "identity_key": identity_key or existing.get("identity_key") or "",
+    "lane_key": lane_key if lane_key != "unknown" else (existing.get("lane_key") or ""),
+    "workspace_key": workspace_key or existing.get("workspace_key") or "",
+    "workspace_title": workspace_title or existing.get("workspace_title") or "",
+    "lane_source": "auth_claim" if lane_key != "unknown" else (existing.get("lane_source") or "auth_claim"),
     "lane_last_confirmed_at": existing.get("lane_last_confirmed_at") or "",
-    "last_known_plan_tier": existing.get("last_known_plan_tier") or lane_key,
-    "last_known_plan_type": existing.get("last_known_plan_type") or plan,
+    "last_known_plan_tier": lane_key if lane_key != "unknown" else (existing.get("last_known_plan_tier") or ""),
+    "last_known_plan_type": plan or existing.get("last_known_plan_type") or "",
     "owner_machine": existing.get("owner_machine") or "unknown",
     "last_login_machine": existing.get("last_login_machine") or "",
     "last_login_at": existing.get("last_login_at") or "",
@@ -1694,10 +2119,6 @@ def fp(value: str) -> str:
 meta = load(meta_path)
 auth = load(auth_json)
 tokens = auth.get("tokens") or {}
-email = str(meta.get("email") or auth.get("email") or "").strip().lower()
-name = str(meta.get("name") or auth.get("name") or "").strip()
-plan = str(meta.get("plan") or tokens.get("chatgpt_plan_type") or "").strip()
-account_id = str(meta.get("account_id") or tokens.get("account_id") or "").strip()
 
 def normalize_lane(value: str) -> str:
     raw = (value or "").strip().lower()
@@ -1706,17 +2127,69 @@ def normalize_lane(value: str) -> str:
     if "team" in raw:
         return "team"
     if raw == "pro" or " pro" in raw or raw.startswith("pro-") or raw.endswith("-pro"):
-        return "pro"
+        return "plus"
     if "plus" in raw:
         return "plus"
     if "free" in raw:
         return "free"
     return "unknown"
 
+def pick_workspace(auth_claims: dict) -> tuple[str, str]:
+    orgs = auth_claims.get("organizations") or []
+    selected = None
+    if isinstance(orgs, list):
+        for org in orgs:
+            if isinstance(org, dict) and org.get("is_default") is True:
+                selected = org
+                break
+        if selected is None and orgs:
+            first = orgs[0]
+            if isinstance(first, dict):
+                selected = first
+    if not isinstance(selected, dict):
+        selected = {}
+    workspace_id = str(selected.get("id") or "").strip()
+    workspace_title = str(selected.get("title") or "").strip()
+    workspace_key = f"org:{workspace_id}" if workspace_id else (f"org-title:{workspace_title.lower()}" if workspace_title else "")
+    return workspace_key, workspace_title
+
+id_token = str(tokens.get("id_token") or "").strip()
+claims = {}
+auth_claims = {}
+if id_token.count(".") >= 2:
+    try:
+        import base64
+        payload = id_token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+        auth_claims = claims.get("https://api.openai.com/auth") or {}
+    except Exception:
+        claims = {}
+        auth_claims = {}
+
+workspace_key, workspace_title = pick_workspace(auth_claims)
+user_id = str(
+    auth_claims.get("chatgpt_user_id")
+    or auth_claims.get("chatgpt_account_user_id")
+    or auth_claims.get("user_id")
+    or ""
+).strip()
+email = str(claims.get("email") or auth.get("email") or meta.get("email") or "").strip().lower()
+name = str(claims.get("name") or auth.get("name") or meta.get("name") or "").strip()
+plan = str(auth_claims.get("chatgpt_plan_type") or meta.get("plan") or tokens.get("chatgpt_plan_type") or "").strip()
+account_id = str(
+    auth_claims.get("chatgpt_account_id")
+    or tokens.get("account_id")
+    or meta.get("account_id")
+    or ""
+).strip()
 identity_key = str(meta.get("identity_key") or "").strip()
 if not identity_key:
-    identity_key = f"account:{account_id}" if account_id else (f"email:{email}" if email else "")
-lane_key = normalize_lane(str(meta.get("lane_key") or meta.get("last_known_plan_tier") or plan))
+    if user_id:
+        identity_key = f"user:{user_id}"
+    else:
+        identity_key = f"account:{account_id}" if account_id else (f"email:{email}" if email else "")
+lane_key = normalize_lane(str(plan or meta.get("lane_key") or meta.get("last_known_plan_tier") or ""))
 
 refresh_fp = fp(str(tokens.get("refresh_token") or ""))
 access_fp = fp(str(tokens.get("access_token") or ""))
@@ -1733,6 +2206,8 @@ meta.update({
     "account_id": account_id,
     "identity_key": identity_key,
     "lane_key": lane_key,
+    "workspace_key": str(workspace_key or meta.get("workspace_key") or "").strip(),
+    "workspace_title": str(workspace_title or meta.get("workspace_title") or "").strip(),
     "lane_source": "auth_claim",
     "last_known_plan_tier": lane_key,
     "last_known_plan_type": plan,
@@ -1913,6 +2388,40 @@ else:
 PY
 }
 
+login_display_name() {
+  local account="$1"
+  ensure_metadata "$account"
+  python3 - "$ROOT" "$account" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+account = sys.argv[2]
+path = root / account / ".codex-account.json"
+
+try:
+    meta = json.loads(path.read_text() or "{}")
+except Exception:
+    print(account)
+    raise SystemExit
+
+label = str(meta.get("label") or account).strip() or account
+lane = str(meta.get("lane_key") or meta.get("plan") or "unknown").strip() or "unknown"
+workspace = str(meta.get("workspace_title") or "").strip()
+
+parts = [label]
+suffix = []
+if lane and lane != "unknown":
+    suffix.append(lane)
+if workspace:
+    suffix.append(workspace)
+if suffix:
+    parts.append(f"[{' @ '.join(suffix[:1] + suffix[1:])}]")
+print(" ".join(parts))
+PY
+}
+
 list_accounts() {
   mkdir -p "$ROOT"
   find "$ROOT" -mindepth 1 -maxdepth 1 -type d ! -name '.pending.*' | while IFS= read -r dir; do
@@ -2039,36 +2548,49 @@ auto_login() {
   mkdir -p "$ROOT"
   local tmp_home
   tmp_home="$(mktemp -d "$ROOT/.pending.XXXXXX")"
-
-  local -a login_env_args=("HOME=$tmp_home")
-  local -a unset_env_args=()
-  local key
-  for key in "${SCRUBBED_PROVIDER_ENV_VARS[@]}"; do
-    unset_env_args+=("-u" "$key")
-  done
-
-  if [[ -n "$login_flag" ]]; then
-    if ! env "${unset_env_args[@]}" "${login_env_args[@]}" codex login "$login_flag"; then
-      rm -rf "$tmp_home"
-      exit 1
-    fi
-  else
-    if ! env "${unset_env_args[@]}" "${login_env_args[@]}" codex login; then
-      rm -rf "$tmp_home"
-      exit 1
-    fi
+  if ! perform_login "$tmp_home" "$login_flag"; then
+    rm -rf "$tmp_home"
+    exit 1
   fi
 
   local auth_json
   auth_json="$(auth_file "$tmp_home")"
   [[ -f "$auth_json" ]] || die "login finished but auth file was not created"
 
-  local label email identity_key lane_key existing_account final_label final_home final_auth_json
+  local label email identity_key lane_key workspace_key existing_account final_label final_home final_auth_json
   label="$(detect_label_from_auth "$auth_json")"
   email="$(auth_field "$auth_json" email)"
   identity_key="$(auth_identity_key "$auth_json")"
   lane_key="$(auth_lane_key "$auth_json")"
-  existing_account="$(find_existing_account_by_identity "$identity_key" || true)"
+  workspace_key="$(auth_workspace_key "$auth_json")"
+  if [[ "$lane_key" == "free" ]]; then
+    local workspace_title
+    workspace_title="$(auth_workspace_title "$auth_json")"
+    rm -rf "$tmp_home"
+    if [[ -n "$workspace_title" ]]; then
+      die "fresh login resolved to free for ${email:-$label} [$workspace_title]; refusing to add free accounts to the native cdx pool"
+    fi
+    die "fresh login resolved to free for ${email:-$label}; refusing to add free accounts to the native cdx pool"
+  fi
+  existing_account=""
+  if [[ -n "$identity_key" && -n "$workspace_key" && -n "$lane_key" && "$lane_key" != "unknown" ]]; then
+    existing_account="$(find_existing_account_by_identity_workspace_and_lane "$identity_key" "$workspace_key" "$lane_key" || true)"
+  fi
+  if [[ -z "$existing_account" && -n "$identity_key" && -n "$lane_key" && "$lane_key" != "unknown" ]]; then
+    existing_account="$(find_existing_account_by_identity_and_lane "$identity_key" "$lane_key" || true)"
+  fi
+  if [[ -z "$existing_account" && ( -z "$lane_key" || "$lane_key" == "unknown" ) && -n "$identity_key" ]]; then
+    existing_account="$(find_existing_account_by_identity "$identity_key" || true)"
+  fi
+  if [[ -z "$existing_account" && -n "$email" && -n "$workspace_key" && -n "$lane_key" && "$lane_key" != "unknown" ]]; then
+    existing_account="$(find_existing_account_by_email_workspace_and_lane "$email" "$workspace_key" "$lane_key" || true)"
+  fi
+  if [[ -z "$existing_account" && -n "$email" && -n "$lane_key" && "$lane_key" != "unknown" ]]; then
+    existing_account="$(find_existing_account_by_email_and_lane "$email" "$lane_key" || true)"
+  fi
+  if [[ -z "$existing_account" && ( -z "$lane_key" || "$lane_key" == "unknown" ) && -n "$email" ]]; then
+    existing_account="$(find_existing_account_by_email "$email" || true)"
+  fi
 
   if [[ -n "$existing_account" ]]; then
     final_label="$existing_account"
@@ -2083,15 +2605,16 @@ auto_login() {
     mv "$tmp_home" "$final_home"
   fi
   ensure_shared_config "$final_home"
+  sync_global_auth_from_home "$final_home" || true
   write_metadata "$final_home" "$final_label"
   update_auth_metadata "$final_home" "fresh_login"
   set_active_account "$final_label"
   set_touched_account "$final_label"
   mark_account_used "$final_label"
   if [[ -n "$existing_account" ]]; then
-    printf 'Updated account from fresh login: %s\n' "$(display_name "$final_label")"
+    printf 'Updated account from fresh login: %s\n' "$(login_display_name "$final_label")"
   else
-    printf 'Saved account as: %s\n' "$final_label"
+    printf 'Saved account as: %s\n' "$(login_display_name "$final_label")"
   fi
 }
 
@@ -3468,12 +3991,16 @@ case "$cmd" in
       auto_login "$login_flag"
     else
       account="$(resolve_account "$1")"
-      if [[ -n "$login_flag" ]]; then
-        run_codex "$account" "" login "$login_flag"
-      else
-        run_codex "$account" "" login
+      if ! perform_login "$(account_home "$account")" "$login_flag"; then
+        exit 1
       fi
+      ensure_shared_config "$(account_home "$account")"
+      sync_global_auth_from_home "$(account_home "$account")" || true
+      write_metadata "$(account_home "$account")" "$account"
       update_auth_metadata "$(account_home "$account")" "fresh_login"
+      set_active_account "$account"
+      set_touched_account "$account"
+      mark_account_used "$account"
     fi
     ;;
 

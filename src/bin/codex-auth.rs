@@ -7,7 +7,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE;
-use cdx_wrapper::default_base_home;
+use cdx_wrapper::{default_base_home, ensure_owner_only_file, resolve_real_codex_bin};
 use chrono::{DateTime, Duration, Utc};
 use clap::{Parser, Subcommand};
 use regex::Regex;
@@ -572,18 +572,8 @@ fn cache_entry_is_fresh(env: &Env, row: &AccountRow) -> bool {
 }
 
 fn real_codex_bin() -> Result<PathBuf> {
-    if let Ok(candidate) = std::env::var("REAL_CODEX_BIN") {
-        let path = PathBuf::from(candidate);
-        if path.is_file() {
-            return Ok(path);
-        }
-    }
-    if let Ok(path) = which::which("codex") {
+    if let Some(path) = resolve_real_codex_bin() {
         return Ok(path);
-    }
-    let fallback = PathBuf::from("/bin/codex");
-    if fallback.is_file() {
-        return Ok(fallback);
     }
     bail!("codex-auth: real codex binary not found")
 }
@@ -894,11 +884,13 @@ fn command_mirror_base(env: &Env, account: Option<String>, as_json: bool) -> Res
             Utc::now().format("%Y%m%d%H%M%S")
         ));
         fs::copy(&dst, &backup)?;
+        ensure_owner_only_file(&backup)?;
         Some(backup)
     } else {
         None
     };
     fs::copy(&src, &dst)?;
+    ensure_owner_only_file(&dst)?;
 
     let payload = json!({
         "account": account,

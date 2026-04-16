@@ -2,6 +2,32 @@
 
 Local Codex CLI account wrapper for switching ChatGPT-backed Codex identities without constant browser login churn.
 
+## Quickstart
+
+Requirements: Rust 1.87+ (`edition = "2024"`), `codex` on `PATH`, and either `bash`/`zsh` (macOS/Linux) or native PowerShell (Windows).
+
+```bash
+git clone https://github.com/Finesssee/cdx-wrapper ~/cdx-wrapper
+cd ~/cdx-wrapper
+cargo build --release --bin codex-account --bin codex-auth --bin codex-session --bin cdx-panel --bin droid-account
+./scripts/install.sh          # or ./scripts/install.ps1 on Windows
+source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
+
+cdxlogin                      # log a new Codex account into the wrapper
+cdx                           # account picker → launch Codex under the selected account
+cdxr weekly-review            # smart-resume: pinned account → healthy active → cached → picker
+cdxpanel                      # full keyboard-driven account panel
+```
+
+Deeper docs:
+
+- [`docs/architecture.md`](docs/architecture.md) — how the Rust binaries and legacy Bash fallback fit together
+- [`docs/legacy.md`](docs/legacy.md) — legacy `bin/*` scripts and their Rust replacements
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — dev setup, testing, PR checklist
+- [`CHANGELOG.md`](CHANGELOG.md) — user-facing change history
+
+## Overview
+
 This repo currently provides:
 
 - `bin/codex-account`
@@ -109,6 +135,7 @@ Current machine paths:
 - shared Codex state: `~/.codex`
 - per-account auth roots: `~/.codex-accounts`
 - per-account Droid roots: `~/.droid-accounts`
+- v2 launchers also respect `CODEX_ACCOUNT_ROOT`; on shared multi-user setups, if local `~/.codex-accounts` is missing but a readable shared store exists, the launcher can fall back to that shared account root while keeping the current user's own `~/.codex` as the active auth/session home.
 
 Shell support:
 
@@ -209,10 +236,11 @@ Notes:
 - `aiu` and VMC fan those preserved entitlements back out into separate tracking rows like `name [plus]` and `name [team]`. The wrapper itself still switches auth/accounts, not fake per-lane shell identities.
 - `codex app-server` is wrapped now too. When an active Codex account is selected, plain `codex app-server ...` launches under that account instead of bypassing the wrapper.
 - Wrapper-owned app-server caches live under `$CODEX_APP_SERVER_CACHE_DIR` when set, or `~/.cache/codex-account-tracking/app-server` by default. Probe snapshots seed lane and rate-limit truth, and instance ledgers capture recent app-server activity for `aiu` and VMC.
+- Native `cdx` / `cdxr` selection is app-server-first now. Fresh probe truth can override stale saved lane metadata during discovery, bounded preselection probe refreshes keep missing or stale app-server snapshots from lingering too long, live app-server plan truth can reject `free` lanes before launch, and runtime scoring now treats app-server load as the dominant live pressure signal instead of a late tiebreaker.
 - Wrapped app-server websocket listeners are bridged through the selected account too. `ws://127.0.0.1:PORT` works out of the box, and `--ws-auth capability-token --ws-token-file ...` is supported for guarded listeners. The wrapper currently rejects `--ws-auth signed-bearer-token` instead of pretending to support it.
 - The websocket bridge keeps the upstream Codex child on `stdio://` internally, hides wrapper-owned sideband account/rate-limit/thread-list requests from clients, and seeds per-connection ledgers after `initialize` so `aiu` and VMC can track app-server usage without waiting for the client to ask for account state itself.
 - Account sessions now use a shared dev-environment layer from the real home: interactive account shells use a tiny wrapper around the host shell (`zsh` on macOS, `bash` fallback elsewhere) so they still source the real shell config but restore account-local history, `XDG_CONFIG_HOME` and `GH_CONFIG_DIR` point at the real `~/.config`, and real-home `.ssh`, `.npmrc`, and `.acpx` are shared only if they actually exist. `REAL_HOME` is also exported to the real machine home so agents can safely target paths like `$REAL_HOME/Desktop/...` while `HOME` stays account-local. Codex auth and `.codex` state still stay account-local under `~/.codex-accounts/<account>`.
-- Wrapped Codex launches now also scrub host-level OpenAI provider overrides like `OPENAI_API_KEY` and `OPENAI_BASE_URL` before spawning `codex`, so a machine-global `/etc/environment` or shell export cannot silently hijack `cdx` into a dead localhost proxy or the wrong provider mode.
+- Wrapped Codex launches now also scrub host-level OpenAI provider overrides like `OPENAI_API_KEY` and `OPENAI_BASE_URL` before spawning `codex`, so a machine-global `/etc/environment` or shell export cannot silently hijack `cdx` into a dead localhost proxy or the wrong provider mode. If you intentionally want `cdx` to honor those variables for a custom proxy/provider setup, launch it with `CDX_PRESERVE_PROVIDER_ENV=1`.
 - Old account-local shell/config files are intentionally left in place as backups when the wrapper switches a path over to the shared model. They are no longer the active source of truth once the shared env layer is in effect.
 - If copied auth tokens are rejected on the VPS, just re-run `cdxlogin` there for the affected accounts.
 - Panel state is richer now: favorites, filter, active badge, touched badge, quota colors, quota-aware sorting, and a help overlay on `?`.

@@ -56,6 +56,38 @@ struct Account {
     quota_alert: bool,
     #[serde(default)]
     quota_totals_summary: String,
+    #[serde(default)]
+    app_server_live_sockets: u64,
+    #[serde(default)]
+    app_server_listeners: u64,
+    #[serde(default)]
+    app_server_managed_instances: u64,
+    #[serde(default)]
+    app_server_unmanaged_total: u64,
+    #[serde(default)]
+    app_server_summary: String,
+    #[serde(default)]
+    recent_hot_activity: u64,
+    #[serde(default)]
+    recent_warm_activity: u64,
+    #[serde(default)]
+    recent_activity_summary: String,
+    #[serde(default)]
+    active_hot_sessions: u64,
+    #[serde(default)]
+    active_warm_sessions: u64,
+    #[serde(default)]
+    pinned_sessions: u64,
+    #[serde(default)]
+    session_pressure_summary: String,
+    #[serde(default)]
+    live_codex_processes: u64,
+    #[serde(default)]
+    process_pressure_summary: String,
+    #[serde(default)]
+    combined_pressure_score: u64,
+    #[serde(default)]
+    combined_pressure_summary: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -354,47 +386,95 @@ impl App {
     }
 
     fn sort_accounts(&mut self) {
-        self.accounts.sort_by_key(|row| {
-            let label = row.label.to_ascii_lowercase();
-            let favorite_bucket = if row.favorite { 0 } else { 1 };
-            let active_bucket = if row.active { 0 } else { 1 };
-            let touched_bucket = if row.touched { 0 } else { 1 };
-            let urgency = quota_state_rank(&row.quota_state);
-            let five_hour = parse_percent(&row.quota_5h);
-            let seven_day = parse_percent(&row.quota_7d);
+        self.accounts.sort_by(|left, right| {
+            let left_label = left.label.to_ascii_lowercase();
+            let right_label = right.label.to_ascii_lowercase();
+            let left_favorite = if left.favorite { 0 } else { 1 };
+            let right_favorite = if right.favorite { 0 } else { 1 };
+            let left_active = if left.active { 0 } else { 1 };
+            let right_active = if right.active { 0 } else { 1 };
+            let left_touched = if left.touched { 0 } else { 1 };
+            let right_touched = if right.touched { 0 } else { 1 };
+            let left_urgency = quota_state_rank(&left.quota_state);
+            let right_urgency = quota_state_rank(&right.quota_state);
+            let left_five = parse_percent(&left.quota_5h).max(0);
+            let right_five = parse_percent(&right.quota_5h).max(0);
+            let left_seven = parse_percent(&left.quota_7d).max(0);
+            let right_seven = parse_percent(&right.quota_7d).max(0);
+
             match self.sort_mode {
                 SortMode::FiveHour => (
-                    five_hour.max(0),
-                    urgency,
-                    favorite_bucket,
-                    active_bucket,
-                    touched_bucket,
-                    label,
-                ),
+                    left_five,
+                    left_urgency,
+                    std::cmp::Reverse(left.combined_pressure_score),
+                    left_favorite,
+                    left_active,
+                    left_touched,
+                    left_label,
+                )
+                    .cmp(&(
+                        right_five,
+                        right_urgency,
+                        std::cmp::Reverse(right.combined_pressure_score),
+                        right_favorite,
+                        right_active,
+                        right_touched,
+                        right_label,
+                    )),
                 SortMode::SevenDay => (
-                    seven_day.max(0),
-                    urgency,
-                    favorite_bucket,
-                    active_bucket,
-                    touched_bucket,
-                    label,
-                ),
+                    left_seven,
+                    left_urgency,
+                    std::cmp::Reverse(left.combined_pressure_score),
+                    left_favorite,
+                    left_active,
+                    left_touched,
+                    left_label,
+                )
+                    .cmp(&(
+                        right_seven,
+                        right_urgency,
+                        std::cmp::Reverse(right.combined_pressure_score),
+                        right_favorite,
+                        right_active,
+                        right_touched,
+                        right_label,
+                    )),
                 SortMode::Label => (
-                    favorite_bucket,
-                    active_bucket,
-                    touched_bucket,
-                    urgency,
-                    five_hour.max(0),
-                    label,
-                ),
+                    left_favorite,
+                    left_active,
+                    left_touched,
+                    left_urgency,
+                    std::cmp::Reverse(left.combined_pressure_score),
+                    left_five,
+                    left_label,
+                )
+                    .cmp(&(
+                        right_favorite,
+                        right_active,
+                        right_touched,
+                        right_urgency,
+                        std::cmp::Reverse(right.combined_pressure_score),
+                        right_five,
+                        right_label,
+                    )),
                 SortMode::Urgency => (
-                    urgency,
-                    five_hour.max(0),
-                    favorite_bucket,
-                    active_bucket,
-                    touched_bucket,
-                    label,
-                ),
+                    left_urgency,
+                    std::cmp::Reverse(left.combined_pressure_score),
+                    left_five,
+                    left_favorite,
+                    left_active,
+                    left_touched,
+                    left_label,
+                )
+                    .cmp(&(
+                        right_urgency,
+                        std::cmp::Reverse(right.combined_pressure_score),
+                        right_five,
+                        right_favorite,
+                        right_active,
+                        right_touched,
+                        right_label,
+                    )),
             }
         });
     }
@@ -610,6 +690,14 @@ impl App {
                     self.mode = Mode::Popup(PopupState {
                         title: format!("quota · {}", account.label),
                         lines: quota_popup_lines(account),
+                    });
+                }
+            }
+            KeyCode::Char('A') => {
+                if let Some(account) = self.selected_account() {
+                    self.mode = Mode::Popup(PopupState {
+                        title: format!("app-server · {}", account.label),
+                        lines: app_server_popup_lines(account),
                     });
                 }
             }
@@ -902,7 +990,7 @@ impl App {
         let subtitle = if !self.filter_query.is_empty() {
             format!("/ filter: {}", self.filter_query)
         } else {
-            "Enter launch  r resume  R resume-id  u quota  w usage  * favorite  F free  / filter  ? help  q quit"
+            "Enter launch  r resume  R resume-id  u quota  A app-server  w usage  * favorite  F free  / filter  ? help  q quit"
                 .to_string()
         };
         frame.render_widget(
@@ -938,13 +1026,13 @@ impl App {
             "Enter launch selected account",
             "r resume selected account   R resume selected account into a pasted session id",
             "w live usage board",
-            "s status   u quota      t sessions   l login new account",
+            "s status   u quota   A app-server   t sessions   l login new account",
             "e rename   n note       * favorite toggle",
             "o logout   x remove     c clone",
             "E export   I import archive",
             "/ filter   C clear filter",
             "a audit    d doctor     g reload cache   G live quota refresh",
-            "S cycle sort: urgency -> label -> 5h -> 7d",
+            "S cycle sort: urgency(with pressure) -> label -> 5h -> 7d",
             "F toggle free-plan accounts (hidden by default)",
             "? toggle help           q quit",
         ];
@@ -960,13 +1048,29 @@ impl App {
             .iter()
             .map(|idx| &self.accounts[*idx])
             .map(|account| {
-                let note_value = if account.quota_detail.trim().is_empty() {
-                    account.note.clone()
-                } else if account.note.trim().is_empty() {
-                    account.quota_detail.clone()
-                } else {
-                    format!("{} | {}", account.note, account.quota_detail)
-                };
+                let mut detail_parts = Vec::new();
+                if !account.combined_pressure_summary.trim().is_empty() {
+                    detail_parts.push(account.combined_pressure_summary.clone());
+                }
+                if !account.process_pressure_summary.trim().is_empty() {
+                    detail_parts.push(account.process_pressure_summary.clone());
+                }
+                if !account.session_pressure_summary.trim().is_empty() {
+                    detail_parts.push(account.session_pressure_summary.clone());
+                }
+                if !account.recent_activity_summary.trim().is_empty() {
+                    detail_parts.push(account.recent_activity_summary.clone());
+                }
+                if !account.app_server_summary.trim().is_empty() {
+                    detail_parts.push(account.app_server_summary.clone());
+                }
+                if !account.note.trim().is_empty() {
+                    detail_parts.push(account.note.clone());
+                }
+                if !account.quota_detail.trim().is_empty() {
+                    detail_parts.push(account.quota_detail.clone());
+                }
+                let note_value = detail_parts.join(" | ");
                 let style = quota_style(account);
                 Row::new(vec![
                     Cell::from(account.label.clone()),
@@ -1076,6 +1180,19 @@ impl App {
             bits.push(format!("touched: {touched}"));
         }
         bits.push("sessions: shared".to_string());
+        let live_sockets: u64 = self
+            .accounts
+            .iter()
+            .map(|row| row.app_server_live_sockets)
+            .sum();
+        let listeners: u64 = self
+            .accounts
+            .iter()
+            .map(|row| row.app_server_listeners)
+            .sum();
+        if live_sockets > 0 || listeners > 0 {
+            bits.push(format!("app-server ws:{live_sockets} listen:{listeners}"));
+        }
         bits.join("  |  ")
     }
 
@@ -1099,10 +1216,22 @@ impl App {
         } else {
             String::new()
         };
+        let raw_unmanaged = self
+            .accounts
+            .iter()
+            .map(|row| row.app_server_unmanaged_total)
+            .max()
+            .unwrap_or(0);
+        let app_server_suffix = if raw_unmanaged > 0 {
+            format!("  |  raw app-server: {raw_unmanaged}")
+        } else {
+            String::new()
+        };
         format!(
-            "{quota_status}  |  sort: {}{}",
+            "{quota_status}  |  sort: {}{}{}",
             self.sort_mode.label(),
-            free_suffix
+            free_suffix,
+            app_server_suffix
         )
     }
 }
@@ -1232,6 +1361,11 @@ fn table_layout(width: u16) -> TableLayout {
 
 fn badges(account: &Account) -> String {
     let mut items = Vec::new();
+    if account.combined_pressure_score >= 10_000 {
+        items.push("hot");
+    } else if account.combined_pressure_score > 0 {
+        items.push("busy");
+    }
     if account.favorite {
         items.push("fav");
     }
@@ -1381,6 +1515,11 @@ fn quota_style(account: &Account) -> Style {
         "FREE" => Style::default().fg(Color::DarkGray),
         _ => Style::default(),
     };
+    if account.combined_pressure_score >= 10_000 {
+        style = style.bg(Color::Red).fg(Color::White);
+    } else if account.combined_pressure_score > 0 {
+        style = style.fg(Color::Cyan);
+    }
     if account.quota_alert {
         style = style.add_modifier(Modifier::BOLD);
     }
@@ -1403,6 +1542,73 @@ fn quota_popup_lines(account: &Account) -> Vec<String> {
             } else {
                 &account.quota_detail
             }
+        ),
+    ]
+}
+
+fn app_server_popup_lines(account: &Account) -> Vec<String> {
+    vec![
+        format!("label: {}", account.label),
+        format!("email: {}", account.email),
+        format!(
+            "combined pressure: {}",
+            if account.combined_pressure_summary.is_empty() {
+                "-"
+            } else {
+                &account.combined_pressure_summary
+            }
+        ),
+        format!(
+            "combined pressure score: {}",
+            account.combined_pressure_score
+        ),
+        format!(
+            "live codex processes: {}",
+            if account.process_pressure_summary.is_empty() {
+                "-"
+            } else {
+                &account.process_pressure_summary
+            }
+        ),
+        format!("live process count: {}", account.live_codex_processes),
+        format!(
+            "session pressure: {}",
+            if account.session_pressure_summary.is_empty() {
+                "-"
+            } else {
+                &account.session_pressure_summary
+            }
+        ),
+        format!("active hot sessions: {}", account.active_hot_sessions),
+        format!("active warm sessions: {}", account.active_warm_sessions),
+        format!("pinned sessions: {}", account.pinned_sessions),
+        format!(
+            "recent activity: {}",
+            if account.recent_activity_summary.is_empty() {
+                "-"
+            } else {
+                &account.recent_activity_summary
+            }
+        ),
+        format!("recent hot events: {}", account.recent_hot_activity),
+        format!("recent warm events: {}", account.recent_warm_activity),
+        format!(
+            "summary: {}",
+            if account.app_server_summary.is_empty() {
+                "-"
+            } else {
+                &account.app_server_summary
+            }
+        ),
+        format!("live sockets: {}", account.app_server_live_sockets),
+        format!("listeners: {}", account.app_server_listeners),
+        format!(
+            "managed instances: {}",
+            account.app_server_managed_instances
+        ),
+        format!(
+            "raw discovered total: {}",
+            account.app_server_unmanaged_total
         ),
     ]
 }

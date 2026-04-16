@@ -20,6 +20,8 @@ fi
 cargo build \
   --manifest-path "${REPO_DIR}/Cargo.toml" \
   --release \
+  --bin cdx \
+  --bin cdxr \
   --bin codex-account \
   --bin codex-auth \
   --bin codex-session \
