@@ -6,6 +6,21 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ## [Unreleased]
 
+### Fixed
+- `cdx` / `cdxr` launch path (`v2::launch::codex_command`) now scrubs host
+  `OPENAI_*` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` env vars via the shared
+  `provider_env::scrub_provider_env` helper, matching the behavior already in
+  place for `codex-account run`. Prevents ambient API keys from leaking into
+  the account-scoped Codex launch.
+- `app_server::load_instances` now skips corrupt or unreadable instance
+  ledgers with a warning instead of propagating the error and blanking the
+  entire usage view. One bad sidecar no longer hides every account's quota.
+- `session::format_label` truncates labels by character count instead of
+  byte count, avoiding a panic on non-ASCII session labels (emoji,
+  Vietnamese, etc.). `Env::load` gained a `for_base_home` constructor so
+  the new unicode-recovery path is unit-testable without mutating the host
+  environment.
+
 ### Changed
 - Extracted shell-init templates (`codex_shell_init`, `droid_shell_init`,
   and their four private POSIX/PowerShell renderers) out of `src/lib.rs`
