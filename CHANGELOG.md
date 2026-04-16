@@ -6,7 +6,27 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ## [Unreleased]
 
+### Added
+- New `cdx_wrapper::atomic_write` module exposing `atomic_write_bytes`
+  (tempfile + `rename(2)` so readers never observe a torn file) and
+  `with_exclusive_lock` (create-new lock file with bounded retry).
+  Every v2 state writer — routing memory, round-robin state, activity
+  ledger, process ledger, session pins, launch markers — plus the
+  `app_server` probe/instance writers now go through it. Includes a
+  concurrent RMW stress test proving the lock serializes writers.
+
 ### Fixed
+- v2 state files are now written atomically (tempfile + rename) and
+  read-modify-write cycles on the process, activity, and routing-memory
+  ledgers are guarded by a best-effort exclusive lock so concurrent
+  `cdx` launches can no longer clobber each other's updates or observe
+  torn files. Addresses the Medium-severity code-review findings on
+  non-atomic state writes and the `process_usage` RMW race.
+- `session::sync_global_session_names_if_needed_for_base_home` now also
+  rebuilds the global session index when the newest rollout file's id
+  no longer matches the first row of the index, not just on mtime/count
+  drift. A renamed-in-place rollout could previously leave the index
+  pointing at a stale id.
 - `cdx` / `cdxr` launch path (`v2::launch::codex_command`) now scrubs host
   `OPENAI_*` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` env vars via the shared
   `provider_env::scrub_provider_env` helper, matching the behavior already in
