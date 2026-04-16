@@ -6,6 +6,13 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ## [Unreleased]
 
+### Changed
+
+- `cdx-panel`: split the 1643-line monolithic binary into sibling modules
+  under `src/bin/cdx_panel/` (`types`, `quota_cache`, `render`, `terminal`)
+  so the main file retains only CLI wiring, event loop, and `App` logic.
+  No behavior change; +6 unit tests for the new modules.
+
 ### Added
 - New `cdx_wrapper::atomic_write` module exposing `atomic_write_bytes`
   (tempfile + `rename(2)` so readers never observe a torn file) and
