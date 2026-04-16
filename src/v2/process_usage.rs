@@ -61,24 +61,28 @@ pub fn register_process(env: &Env, account: &str, pid: u32) -> Result<()> {
     if account.trim().is_empty() || pid == 0 {
         return Ok(());
     }
-    let mut ledger = load_ledger(env);
-    prune_dead_entries(&mut ledger);
-    ledger.entries.retain(|entry| entry.pid != pid);
-    ledger.entries.push(ProcessEntry {
-        account: account.to_string(),
-        pid,
-        started_at: chrono::Utc::now().timestamp(),
-    });
-    save_ledger(env, &ledger)
+    crate::atomic_write::with_exclusive_lock(&env.process_state_file, || {
+        let mut ledger = load_ledger(env);
+        prune_dead_entries(&mut ledger);
+        ledger.entries.retain(|entry| entry.pid != pid);
+        ledger.entries.push(ProcessEntry {
+            account: account.to_string(),
+            pid,
+            started_at: chrono::Utc::now().timestamp(),
+        });
+        save_ledger(env, &ledger)
+    })
 }
 
 pub fn unregister_process(env: &Env, pid: u32) -> Result<()> {
     if pid == 0 {
         return Ok(());
     }
-    let mut ledger = load_ledger(env);
-    ledger.entries.retain(|entry| entry.pid != pid);
-    save_ledger(env, &ledger)
+    crate::atomic_write::with_exclusive_lock(&env.process_state_file, || {
+        let mut ledger = load_ledger(env);
+        ledger.entries.retain(|entry| entry.pid != pid);
+        save_ledger(env, &ledger)
+    })
 }
 
 fn load_ledger(env: &Env) -> ProcessLedger {
@@ -90,11 +94,8 @@ fn load_ledger(env: &Env) -> ProcessLedger {
 
 fn save_ledger(env: &Env, ledger: &ProcessLedger) -> Result<()> {
     ensure_parent(&env.process_state_file)?;
-    fs::write(
-        &env.process_state_file,
-        format!("{}\n", serde_json::to_string_pretty(ledger)?),
-    )?;
-    Ok(())
+    let payload = format!("{}\n", serde_json::to_string_pretty(ledger)?);
+    crate::atomic_write::atomic_write_bytes(&env.process_state_file, payload.as_bytes())
 }
 
 fn prune_dead_entries(ledger: &mut ProcessLedger) {

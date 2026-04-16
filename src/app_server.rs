@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AppServerRateWindow {
@@ -192,21 +191,8 @@ pub fn write_instance(path: &Path, ledger: &AppServerInstanceLedger) -> Result<(
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    let nonce = Utc::now().timestamp_nanos_opt().unwrap_or_default();
-    let file_name = path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("state.json");
-    let tmp = path.with_file_name(format!(".{file_name}.tmp-{}-{nonce}", process::id()));
-    fs::write(&tmp, format!("{}\n", serde_json::to_string_pretty(value)?))
-        .with_context(|| format!("failed to write {}", tmp.display()))?;
-    fs::rename(&tmp, path)
-        .with_context(|| format!("failed to move {} to {}", tmp.display(), path.display()))?;
-    Ok(())
+    let payload = format!("{}\n", serde_json::to_string_pretty(value)?);
+    crate::atomic_write::atomic_write_bytes(path, payload.as_bytes())
 }
 
 #[cfg(test)]

@@ -87,7 +87,7 @@ fn codex_command(env: &Env, account: &str, args: &[String]) -> Result<Command> {
 
 fn write_marker(path: &Path, value: &str) -> Result<()> {
     ensure_parent(path)?;
-    fs::write(path, format!("{value}\n"))
+    crate::atomic_write::atomic_write_bytes(path, format!("{value}\n").as_bytes())
         .with_context(|| format!("failed to write marker {}", path.display()))
 }
 

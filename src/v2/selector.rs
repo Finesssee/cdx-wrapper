@@ -556,8 +556,7 @@ fn load_routing_memory(env: &Env) -> RoutingMemory {
 fn save_routing_memory(env: &Env, memory: &RoutingMemory) -> Result<()> {
     let path = routing_memory_path(env);
     ensure_parent(&path)?;
-    fs::write(path, serde_json::to_vec_pretty(memory)?)?;
-    Ok(())
+    crate::atomic_write::atomic_write_bytes(&path, &serde_json::to_vec_pretty(memory)?)
 }
 
 fn now_rfc3339() -> String {
@@ -565,11 +564,14 @@ fn now_rfc3339() -> String {
 }
 
 pub fn record_routing_launch(env: &Env, account: &str) -> Result<()> {
-    let mut memory = load_routing_memory(env);
-    let entry = memory.accounts.entry(account.to_string()).or_default();
-    entry.launch_count += 1;
-    entry.last_selected_at = now_rfc3339();
-    save_routing_memory(env, &memory)
+    let path = routing_memory_path(env);
+    crate::atomic_write::with_exclusive_lock(&path, || {
+        let mut memory = load_routing_memory(env);
+        let entry = memory.accounts.entry(account.to_string()).or_default();
+        entry.launch_count += 1;
+        entry.last_selected_at = now_rfc3339();
+        save_routing_memory(env, &memory)
+    })
 }
 
 pub fn record_routing_exit_code(env: &Env, account: &str, code: Option<i32>) -> Result<()> {
@@ -580,19 +582,22 @@ pub fn record_routing_exit_code(env: &Env, account: &str, code: Option<i32>) -> 
         return Ok(());
     }
 
-    let mut memory = load_routing_memory(env);
-    let entry = memory.accounts.entry(account.to_string()).or_default();
-    let now = now_rfc3339();
-    if code == 0 {
-        entry.success_count += 1;
-        entry.last_success_at = now;
-        entry.trust_score_milli = (entry.trust_score_milli + 120).clamp(-1000, 1000);
-    } else {
-        entry.failure_count += 1;
-        entry.last_failure_at = now;
-        entry.trust_score_milli = (entry.trust_score_milli - 180).clamp(-1000, 1000);
-    }
-    save_routing_memory(env, &memory)
+    let path = routing_memory_path(env);
+    crate::atomic_write::with_exclusive_lock(&path, || {
+        let mut memory = load_routing_memory(env);
+        let entry = memory.accounts.entry(account.to_string()).or_default();
+        let now = now_rfc3339();
+        if code == 0 {
+            entry.success_count += 1;
+            entry.last_success_at = now;
+            entry.trust_score_milli = (entry.trust_score_milli + 120).clamp(-1000, 1000);
+        } else {
+            entry.failure_count += 1;
+            entry.last_failure_at = now;
+            entry.trust_score_milli = (entry.trust_score_milli - 180).clamp(-1000, 1000);
+        }
+        save_routing_memory(env, &memory)
+    })
 }
 
 fn routing_account_memory<'a>(
@@ -1040,11 +1045,8 @@ fn load_rr_state(env: &Env) -> RoundRobinState {
 
 fn save_rr_state(env: &Env, state: &RoundRobinState) -> Result<()> {
     ensure_parent(&env.round_robin_state_file)?;
-    fs::write(
-        &env.round_robin_state_file,
-        serde_json::to_string_pretty(state)?,
-    )?;
-    Ok(())
+    let payload = serde_json::to_string_pretty(state)?;
+    crate::atomic_write::atomic_write_bytes(&env.round_robin_state_file, payload.as_bytes())
 }
 
 #[cfg(test)]

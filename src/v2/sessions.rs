@@ -217,10 +217,8 @@ fn set_session_pin(env: &Env, session_id: &str, account: &str) -> Result<()> {
         },
     );
     ensure_parent(&env.session_pins_file)?;
-    fs::write(
-        &env.session_pins_file,
-        format!("{}\n", serde_json::to_string_pretty(&pins)?),
-    )?;
+    let payload = format!("{}\n", serde_json::to_string_pretty(&pins)?);
+    crate::atomic_write::atomic_write_bytes(&env.session_pins_file, payload.as_bytes())?;
     Ok(())
 }
 
@@ -385,6 +383,37 @@ mod tests {
         assert_eq!(beta.pinned_sessions, 1);
         assert_eq!(beta.hot_sessions, 0);
         assert_eq!(beta.warm_sessions, 0);
+    }
+
+    #[test]
+    fn latest_marker_refreshes_stale_global_session_index() {
+        let env = test_env("refreshes-global-index");
+        let session_dir = env.shared_codex_dir.join("sessions/2026/04/17");
+        fs::create_dir_all(&session_dir).expect("create session dir");
+        fs::write(
+            session_dir.join("rollout-2026-04-17T01-59-45-019d97a9-dd1c-7220-b811-bfbbf6af6d85.jsonl"),
+            concat!(
+                r#"{"timestamp":"2026-04-16T19:00:45.106Z","type":"session_meta","payload":{"id":"019d97a9-dd1c-7220-b811-bfbbf6af6d85","cwd":"/tmp/repo"}}
+"#,
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"please fix this 😭😭😭 path issue with tiếng Việt emoji and unicode labels right now"}}
+"#
+            ),
+        )
+        .expect("write session file");
+        write_index(
+            &env,
+            &[
+                r#"{"id":"aaaaaaaa-1111-1111-1111-111111111111","thread_name":"older","updated_at":"2026-04-04T00:00:00Z"}"#,
+            ],
+        );
+
+        let marker = latest_marker(&env).expect("latest marker");
+        let (session_id, updated_at) = marker.expect("marker present");
+        assert_eq!(session_id, "019d97a9-dd1c-7220-b811-bfbbf6af6d85");
+        assert!(!updated_at.is_empty());
+
+        let refreshed = fs::read_to_string(&env.session_index_file).expect("read session index");
+        assert!(refreshed.contains("019d97a9-dd1c-7220-b811-bfbbf6af6d85"));
     }
 
     #[test]

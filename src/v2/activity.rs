@@ -32,19 +32,18 @@ pub fn record_account_touch(env: &Env, account: &str) -> Result<()> {
     if account.trim().is_empty() {
         return Ok(());
     }
-    let mut ledger = load_ledger(env);
-    let now = chrono::Utc::now().timestamp();
-    ledger.events.push(ActivityEvent {
-        account: account.to_string(),
-        at_unix: now,
-    });
-    prune_events(&mut ledger, now);
-    ensure_parent(&env.activity_state_file)?;
-    fs::write(
-        &env.activity_state_file,
-        format!("{}\n", serde_json::to_string_pretty(&ledger)?),
-    )?;
-    Ok(())
+    crate::atomic_write::with_exclusive_lock(&env.activity_state_file, || {
+        let mut ledger = load_ledger(env);
+        let now = chrono::Utc::now().timestamp();
+        ledger.events.push(ActivityEvent {
+            account: account.to_string(),
+            at_unix: now,
+        });
+        prune_events(&mut ledger, now);
+        ensure_parent(&env.activity_state_file)?;
+        let payload = format!("{}\n", serde_json::to_string_pretty(&ledger)?);
+        crate::atomic_write::atomic_write_bytes(&env.activity_state_file, payload.as_bytes())
+    })
 }
 
 pub fn load_activity_usage(env: &Env) -> BTreeMap<String, ActivityUsage> {
