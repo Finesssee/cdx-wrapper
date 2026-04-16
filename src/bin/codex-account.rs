@@ -39,6 +39,8 @@ use tungstenite::{Error as WsError, Message as WsMessage};
 
 #[path = "codex_account/cliproxy_import.rs"]
 mod cliproxy_import;
+#[path = "codex_account/cliproxy_paths.rs"]
+mod cliproxy_paths;
 #[path = "codex_account/cliproxy_usage.rs"]
 mod cliproxy_usage;
 #[path = "codex_account/dto.rs"]
@@ -57,6 +59,10 @@ mod quota_cache;
 mod quota_evidence;
 
 use cliproxy_import::{CliproxyCodexExport, CliproxyImportDisposition, CliproxyImportRow};
+use cliproxy_paths::{
+    cli_proxy_api_auth_dir, cliproxy_auth_dir, cliproxy_repo_home, cliproxy_snapshot_dir,
+    cliproxy_state_home,
+};
 use cliproxy_usage::{
     cliproxy_lane_key, cliproxy_picker_acct, cliproxy_plan_type, cliproxy_quota_summary,
     cliproxy_state, cliproxy_usage_account_match_rank, cliproxy_window_remaining,
@@ -2890,55 +2896,6 @@ fn codex_auth_binary(env: &Env) -> Result<PathBuf> {
 
 fn find_command(name: &str) -> Result<PathBuf> {
     which::which(name).with_context(|| format!("failed to locate {name}"))
-}
-
-fn cliproxy_repo_home() -> Option<PathBuf> {
-    let base_home = default_base_home();
-    let candidates = [
-        env::var("CLIPROXY_REPO_HOME").ok().map(PathBuf::from),
-        env::var("CLIPROXY_HOME").ok().map(PathBuf::from),
-        Some(base_home.join("Developer").join("cli-proxy-plus")),
-        Some(base_home.join("cli-proxy-plus")),
-    ];
-    for candidate in candidates.into_iter().flatten() {
-        if candidate.join("codex-usage").exists() {
-            return Some(candidate.canonicalize().unwrap_or(candidate));
-        }
-    }
-    None
-}
-
-fn cliproxy_state_home() -> Option<PathBuf> {
-    let base_home = default_base_home();
-    let candidates = [
-        env::var("CLIPROXY_STATE_HOME").ok().map(PathBuf::from),
-        env::var("CLIPROXY_HOME").ok().map(PathBuf::from),
-        Some(base_home.join("cli-proxy-plus")),
-        Some(base_home.join("Developer").join("cli-proxy-plus")),
-    ];
-    for candidate in candidates.into_iter().flatten() {
-        if candidate.join("logs").exists() || candidate.join("auths").exists() {
-            return Some(candidate.canonicalize().unwrap_or(candidate));
-        }
-    }
-    None
-}
-
-fn cliproxy_auth_home() -> Option<PathBuf> {
-    let base_home = default_base_home();
-    let candidates = [
-        env::var("CLIPROXY_AUTH_HOME").ok().map(PathBuf::from),
-        env::var("CLIPROXY_REPO_HOME").ok().map(PathBuf::from),
-        env::var("CLIPROXY_HOME").ok().map(PathBuf::from),
-        Some(base_home.join("Developer").join("cli-proxy-plus")),
-        Some(base_home.join("cli-proxy-plus")),
-    ];
-    for candidate in candidates.into_iter().flatten() {
-        if candidate.join("auths").exists() {
-            return Some(candidate.canonicalize().unwrap_or(candidate));
-        }
-    }
-    None
 }
 
 fn quota_tool() -> Option<PathBuf> {
@@ -6419,38 +6376,6 @@ fn cached_quota_summary(env: &Env, account: &str) -> Result<Option<CachedQuotaSu
 #[cfg(test)]
 fn account_cached_quota_state(env: &Env, account: &str) -> Result<Option<String>> {
     Ok(cached_quota_summary(env, account)?.map(|summary| summary.state))
-}
-
-fn cliproxy_auth_dir() -> Option<PathBuf> {
-    cliproxy_auth_home().map(|path| path.join("auths"))
-}
-
-fn cli_proxy_api_auth_dir() -> Option<PathBuf> {
-    let explicit_candidates = [
-        env::var("CLIPROXY_API_HOME").ok().map(PathBuf::from),
-        env::var("CLI_PROXY_API_HOME").ok().map(PathBuf::from),
-    ];
-    for candidate in explicit_candidates.into_iter().flatten() {
-        if candidate.exists() {
-            return Some(candidate.canonicalize().unwrap_or(candidate));
-        }
-    }
-    if env::var_os("CLIPROXY_HOME").is_some()
-        || env::var_os("CLIPROXY_AUTH_HOME").is_some()
-        || env::var_os("CLIPROXY_REPO_HOME").is_some()
-        || env::var_os("CLIPROXY_STATE_HOME").is_some()
-    {
-        return None;
-    }
-    let candidate = default_base_home().join(".cli-proxy-api");
-    if candidate.exists() {
-        return Some(candidate.canonicalize().unwrap_or(candidate));
-    }
-    None
-}
-
-fn cliproxy_snapshot_dir() -> Option<PathBuf> {
-    cliproxy_auth_dir().map(|path| path.join("codex-snapshots"))
 }
 
 fn decode_jwt_claims(token: &str) -> Option<Value> {

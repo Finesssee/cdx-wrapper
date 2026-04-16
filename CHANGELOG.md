@@ -8,6 +8,15 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — cli-proxy-plus path discovery
+  helpers (`cliproxy_repo_home`, `cliproxy_state_home`,
+  `cliproxy_auth_home`, `cliproxy_auth_dir`, `cli_proxy_api_auth_dir`,
+  `cliproxy_snapshot_dir`) move into a new
+  `src/bin/codex_account/cliproxy_paths.rs` sibling module. No
+  behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — quota-cache file/freshness
   helpers (`quota_cache_candidate_score`, `autodetect_quota_cache_file`,
   `quota_cache_file`, `quota_cache_max_age_seconds`,
