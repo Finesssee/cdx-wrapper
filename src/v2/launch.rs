@@ -13,6 +13,7 @@ use super::{
     selector::{record_routing_exit_code, record_routing_launch},
     sessions::try_pin_recent_session_for_account,
 };
+use crate::provider_env::scrub_provider_env;
 use crate::{ensure_owner_only_file, resolve_real_codex_bin};
 
 pub fn activate_account(env: &Env, account: &Account) -> Result<()> {
@@ -69,6 +70,7 @@ pub fn run_codex(
 fn codex_command(env: &Env, account: &str, args: &[String]) -> Result<Command> {
     let codex = which::which("codex").context("failed to locate codex")?;
     let mut command = Command::new(codex);
+    scrub_provider_env(&mut command);
     if let Some(real_codex) = resolve_real_codex_bin() {
         command.env("REAL_CODEX_BIN", real_codex);
     }

@@ -12,6 +12,8 @@ use std::thread;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
+#[cfg(test)]
+use cdx_wrapper::provider_env::{PRESERVE_PROVIDER_ENV_FLAG, SCRUBBED_PROVIDER_ENV_VARS};
 use cdx_wrapper::{
     ShellKind,
     app_server::{
@@ -19,7 +21,9 @@ use cdx_wrapper::{
         AppServerRateLimitSnapshot, AppServerRateWindow, AppServerThreadSummary, instance_path,
         load_instances, load_probe, now_rfc3339, probe_path, write_instance, write_probe,
     },
-    codex_shell_init, default_base_home, ensure_owner_only_file, resolve_real_codex_bin,
+    codex_shell_init, default_base_home, ensure_owner_only_file,
+    provider_env::scrub_provider_env,
+    resolve_real_codex_bin,
     runtime_health::{CleanupMode, RuntimeHealthReport},
     v2::{activity, process_usage as v2_process_usage, sessions as v2_sessions},
 };
@@ -32,17 +36,6 @@ use tungstenite::accept_hdr;
 use tungstenite::handshake::server::{ErrorResponse, Request as WsRequest, Response as WsResponse};
 use tungstenite::http::{HeaderValue, StatusCode};
 use tungstenite::{Error as WsError, Message as WsMessage};
-
-const SCRUBBED_PROVIDER_ENV_VARS: &[&str] = &[
-    "OPENAI_API_KEY",
-    "OPENAI_BASE_URL",
-    "OPENAI_API_BASE",
-    "OPENAI_BASE_URI",
-    "OPENAI_ORGANIZATION",
-    "OPENAI_ORG_ID",
-    "OPENAI_PROJECT",
-];
-const PRESERVE_PROVIDER_ENV_FLAG: &str = "CDX_PRESERVE_PROVIDER_ENV";
 
 #[derive(Parser, Debug)]
 #[command(name = "codex-account")]
@@ -4116,23 +4109,6 @@ fn autodetect_quota_cache_file() -> Option<PathBuf> {
                         .cmp(&right.metadata().and_then(|meta| meta.modified()).ok())
                 })
         })
-}
-
-fn scrub_provider_env(command: &mut Command) {
-    if env_flag_enabled(PRESERVE_PROVIDER_ENV_FLAG) {
-        return;
-    }
-    // Wrapped Codex launches should follow saved ChatGPT auth, not ambient host overrides.
-    for key in SCRUBBED_PROVIDER_ENV_VARS {
-        command.env_remove(key);
-    }
-}
-
-fn env_flag_enabled(key: &str) -> bool {
-    env::var_os(key).is_some_and(|value| {
-        let normalized = value.to_string_lossy().trim().to_ascii_lowercase();
-        !normalized.is_empty() && normalized != "0" && normalized != "false" && normalized != "no"
-    })
 }
 
 fn codex_env_command(env: &Env, account: &str) -> Result<Command> {
