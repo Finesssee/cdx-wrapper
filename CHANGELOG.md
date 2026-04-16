@@ -8,6 +8,14 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — doctor / audit reporting.
+  `run_doctor_text`, `doctor_json`, `link_check`, `run_audit`,
+  `command_ok`, `command_logged_in`, and `yes_no` move into a new
+  `src/bin/codex_account/doctor.rs` sibling module. No behavior
+  change.
+
+### Changed
+
 - `codex-account`: continue A1 split — command handlers cluster.
   `run_quota`, `run_usage`, `run_status`, `run_session_passthrough`,
   `set_favorite`, `set_label`, and `set_note` move into a new
