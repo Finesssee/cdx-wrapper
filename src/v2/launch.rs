@@ -44,8 +44,9 @@ pub fn run_codex(
     register_process(env, account, pid)?;
     let _ = record_routing_launch(env, account);
 
-    let mut pinned = explicit_session_id.is_some();
-    if explicit_session_id.is_some() {
+    let allow_session_pin = should_track_session_activity(args);
+    let mut pinned = !allow_session_pin || explicit_session_id.is_some();
+    if allow_session_pin && explicit_session_id.is_some() {
         let _ = try_pin_recent_session_for_account(
             env,
             account,
@@ -55,13 +56,13 @@ pub fn run_codex(
     }
 
     loop {
-        if !pinned {
-            pinned = try_pin_recent_session_for_account(env, account, before_marker.clone(), None)?;
-        }
         if let Some(status) = child.try_wait()? {
             unregister_process(env, pid)?;
             let _ = record_routing_exit_code(env, account, status.code());
             return Ok(status.code().unwrap_or(1));
+        }
+        if !pinned {
+            pinned = try_pin_recent_session_for_account(env, account, before_marker.clone(), None)?;
         }
         std::thread::sleep(Duration::from_millis(300));
     }
@@ -83,6 +84,15 @@ fn codex_command(env: &Env, account: &str, args: &[String]) -> Result<Command> {
         )
         .args(args);
     Ok(command)
+}
+
+pub fn should_track_session_activity(args: &[String]) -> bool {
+    !args.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--help" | "-h" | "help" | "--version" | "-V" | "version"
+        )
+    })
 }
 
 fn write_marker(path: &Path, value: &str) -> Result<()> {
@@ -201,6 +211,66 @@ mod tests {
         assert_eq!(
             vars.get("REAL_CODEX_BIN"),
             Some(&fake_bin.display().to_string())
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn run_codex_skips_session_pinning_for_help_invocations() {
+        let env = test_env("run-codex-help");
+        std::fs::create_dir_all(&env.shared_codex_dir).expect("create shared codex dir");
+        std::fs::create_dir_all(env.accounts_root.join("cache")).expect("create accounts root");
+        if let Some(parent) = env.session_index_file.parent() {
+            std::fs::create_dir_all(parent).expect("create session index parent");
+        }
+        std::fs::write(
+            &env.session_index_file,
+            "{\"id\":\"bbbbbbbb-2222-2222-2222-222222222222\",\"thread_name\":\"newer\",\"updated_at\":\"2026-04-04T00:00:02Z\"}\n",
+        )
+        .expect("write session index");
+
+        let fake_bin_dir = env.base_home.join("bin");
+        std::fs::create_dir_all(&fake_bin_dir).expect("create fake bin dir");
+        let fake_codex = fake_bin_dir.join("codex");
+        std::fs::write(
+            &fake_codex,
+            "#!/bin/sh
+exit 0
+",
+        )
+        .expect("write fake codex");
+        let mut perms = std::fs::metadata(&fake_codex)
+            .expect("stat fake codex")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_codex, perms).expect("chmod fake codex");
+
+        let original_path = std::env::var_os("PATH");
+        let new_path = match &original_path {
+            Some(path) => format!(
+                "{}:{}",
+                fake_bin_dir.display(),
+                std::path::PathBuf::from(path).display()
+            ),
+            None => fake_bin_dir.display().to_string(),
+        };
+        unsafe {
+            std::env::set_var("PATH", new_path);
+        }
+        let result = run_codex(&env, "demo--team", &["--help".to_string()], None, None);
+        match original_path {
+            Some(path) => unsafe {
+                std::env::set_var("PATH", path);
+            },
+            None => unsafe {
+                std::env::remove_var("PATH");
+            },
+        }
+
+        assert_eq!(result.expect("run codex"), 0);
+        assert!(
+            !env.session_pins_file.exists(),
+            "help and version invocations should not create session pins"
         );
     }
 

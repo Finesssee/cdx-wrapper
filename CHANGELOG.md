@@ -6,6 +6,23 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ## [Unreleased]
 
+### Added
+
+- `launch::should_track_session_activity` helper and wiring in `cdx` /
+  `cdxr` / `run_codex` so session-pin bookkeeping is skipped for non-TUI
+  invocations (e.g. `codex exec`, `--help`, flag-only args). Prevents noise
+  in the session index for batch or introspection calls.
+
+### Changed
+
+- `v2::selector`: drop the app-server preselection refresh path and related
+  constants (`APP_SERVER_PROBE_MAX_AGE_SECS`, `APP_SERVER_ERROR_PROBE_MAX_AGE_SECS`,
+  `APP_SERVER_PRESELECTION_REFRESH_LIMIT`) now that live scoring happens
+  entirely inside `build_candidates`. ~170 lines removed.
+- `run_codex`: only attempt session pinning when
+  `should_track_session_activity(args)` is true, and check child exit before
+  re-polling for a marker (tightens the exit race).
+
 ### Changed
 
 - `codex-account`: continue A1 split by lifting `CliproxyUsage{Snapshot,Account,

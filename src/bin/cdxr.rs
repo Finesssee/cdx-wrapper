@@ -5,7 +5,10 @@ use cdx_wrapper::v2::{
     accounts::discover_native,
     activity::record_account_touch,
     cliproxy::load_snapshot,
-    launch::{activate_account, ensure_shared_codex, native_codex_exists, run_codex},
+    launch::{
+        activate_account, ensure_shared_codex, native_codex_exists, run_codex,
+        should_track_session_activity,
+    },
     selector::{Candidate, build_candidates, select_account_for_resume},
     sessions::{latest_marker, pin_recent_session_for_account, resolve_target},
 };
@@ -18,9 +21,12 @@ fn main() -> Result<()> {
     }
 
     let raw_args = std::env::args().skip(1).collect::<Vec<_>>();
+    let track_session_activity = should_track_session_activity(&raw_args);
     let mut codex_args = vec!["resume".to_string()];
     let mut resolved_session_id: Option<String> = None;
-    if let Some(first) = raw_args.first() {
+    if !track_session_activity {
+        codex_args.extend(raw_args.clone());
+    } else if let Some(first) = raw_args.first() {
         if !first.starts_with('-') {
             let resolved = resolve_target(&env, first)?;
             if resolved.is_empty() {
@@ -48,7 +54,11 @@ fn main() -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("no selectable account available"))?;
     activate_account(&env, &selected.account)?;
     record_account_touch(&env, &selected.account.key)?;
-    let before_marker = latest_marker(&env)?;
+    let before_marker = if track_session_activity {
+        latest_marker(&env)?
+    } else {
+        None
+    };
     let code = run_codex(
         &env,
         &selected.account.key,
@@ -56,12 +66,14 @@ fn main() -> Result<()> {
         before_marker.clone(),
         resolved_session_id.as_deref(),
     )?;
-    pin_recent_session_for_account(
-        &env,
-        &selected.account.key,
-        before_marker,
-        resolved_session_id.as_deref(),
-    )?;
+    if track_session_activity {
+        pin_recent_session_for_account(
+            &env,
+            &selected.account.key,
+            before_marker,
+            resolved_session_id.as_deref(),
+        )?;
+    }
     std::process::exit(code);
 }
 

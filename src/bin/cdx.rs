@@ -5,7 +5,10 @@ use cdx_wrapper::v2::{
     accounts::discover_native,
     activity::record_account_touch,
     cliproxy::load_snapshot,
-    launch::{activate_account, ensure_shared_codex, native_codex_exists, run_codex},
+    launch::{
+        activate_account, ensure_shared_codex, native_codex_exists, run_codex,
+        should_track_session_activity,
+    },
     selector::{build_candidates, select_account},
     sessions::{latest_marker, pin_recent_session_for_account},
 };
@@ -28,7 +31,12 @@ fn main() -> Result<()> {
     activate_account(&env, &selected.account)?;
     record_account_touch(&env, &selected.account.key)?;
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let before_marker = latest_marker(&env)?;
+    let track_session_activity = should_track_session_activity(&args);
+    let before_marker = if track_session_activity {
+        latest_marker(&env)?
+    } else {
+        None
+    };
     let code = run_codex(
         &env,
         &selected.account.key,
@@ -36,6 +44,8 @@ fn main() -> Result<()> {
         before_marker.clone(),
         None,
     )?;
-    pin_recent_session_for_account(&env, &selected.account.key, before_marker, None)?;
+    if track_session_activity {
+        pin_recent_session_for_account(&env, &selected.account.key, before_marker, None)?;
+    }
     std::process::exit(code);
 }

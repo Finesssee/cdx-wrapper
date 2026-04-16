@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::process::Command;
-use std::process::Stdio;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -23,9 +21,6 @@ const PRIMARY_SLACK_PERCENT: i64 = 20;
 const WEEKLY_SLACK_PERCENT: i64 = 20;
 const CDX_PRIMARY_SLACK_PERCENT: i64 = 15;
 const CDX_WEEKLY_SLACK_PERCENT: i64 = 30;
-const APP_SERVER_PROBE_MAX_AGE_SECS: u64 = 90;
-const APP_SERVER_ERROR_PROBE_MAX_AGE_SECS: u64 = 10;
-const APP_SERVER_PRESELECTION_REFRESH_LIMIT: usize = 4;
 // A cliproxy `snapshot_at` older than this is too stale to be the sole
 // evidence that an account is on the free plan — trust only fresher rows
 // to reject a candidate as free. Matches the nightly refresh cadence
@@ -864,7 +859,6 @@ fn load_app_server_quota_usage(
     env: &Env,
     accounts: &[Account],
 ) -> BTreeMap<String, AppServerQuotaUsage> {
-    refresh_bounded_app_server_probes(env, accounts);
     accounts
         .iter()
         .filter_map(|account| {
@@ -877,75 +871,6 @@ fn load_app_server_quota_usage(
         })
         .filter(|(_, usage)| usage.health.is_some())
         .collect()
-}
-
-fn refresh_bounded_app_server_probes(env: &Env, accounts: &[Account]) {
-    let refresh_targets = accounts
-        .iter()
-        .filter_map(|account| {
-            let path = probe_path(&env.base_home, &account.key);
-            let probe = load_probe(&path).ok().flatten();
-            if probe.as_ref().is_some_and(probe_is_fresh_for_selector) {
-                None
-            } else {
-                Some(account.key.clone())
-            }
-        })
-        .take(APP_SERVER_PRESELECTION_REFRESH_LIMIT)
-        .collect::<Vec<_>>();
-
-    if refresh_targets.is_empty() {
-        return;
-    }
-
-    let Some(binary) = codex_account_binary() else {
-        return;
-    };
-    let _ = spawn_app_server_probe_refresh(&binary, &refresh_targets);
-}
-
-fn codex_account_binary() -> Option<std::path::PathBuf> {
-    which::which("codex-account").ok()
-}
-
-fn spawn_app_server_probe_refresh(
-    binary: &std::path::Path,
-    refresh_targets: &[String],
-) -> Result<()> {
-    let mut command = Command::new(binary);
-    command.arg("app-server-probe").arg("--force").arg("--json");
-    command.args(refresh_targets.iter());
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let _ = spawn_and_reap(command)?;
-    Ok(())
-}
-
-fn spawn_and_reap(mut command: Command) -> Result<u32> {
-    let mut child = command.spawn()?;
-    let pid = child.id();
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(pid)
-}
-
-fn probe_is_fresh_for_selector(probe: &AppServerProbeRecord) -> bool {
-    let Ok(fetched_at) = DateTime::parse_from_rfc3339(&probe.fetched_at) else {
-        return false;
-    };
-    let max_age_secs = if probe.error.is_some() {
-        APP_SERVER_ERROR_PROBE_MAX_AGE_SECS
-    } else {
-        APP_SERVER_PROBE_MAX_AGE_SECS
-    };
-    let age = Utc::now()
-        .signed_duration_since(fetched_at.with_timezone(&Utc))
-        .num_seconds()
-        .max(0) as u64;
-    age <= max_age_secs
 }
 
 fn app_server_quota_usage_from_probe(probe: &AppServerProbeRecord) -> AppServerQuotaUsage {
@@ -1114,12 +1039,27 @@ fn save_rr_state(env: &Env, state: &RoundRobinState) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
-    use std::thread;
-    use std::time::Duration;
-    use std::time::Instant;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    const APP_SERVER_PROBE_MAX_AGE_SECS: u64 = 90;
+    const APP_SERVER_ERROR_PROBE_MAX_AGE_SECS: u64 = 10;
+
+    fn probe_is_fresh_for_selector(probe: &AppServerProbeRecord) -> bool {
+        let Ok(fetched_at) = DateTime::parse_from_rfc3339(&probe.fetched_at) else {
+            return false;
+        };
+        let max_age_secs = if probe.error.is_some() {
+            APP_SERVER_ERROR_PROBE_MAX_AGE_SECS
+        } else {
+            APP_SERVER_PROBE_MAX_AGE_SECS
+        };
+        let age = Utc::now()
+            .signed_duration_since(fetched_at.with_timezone(&Utc))
+            .num_seconds()
+            .max(0) as u64;
+        age <= max_age_secs
+    }
 
     use super::*;
     use crate::v2::accounts::{Account, AccountMetadata};
@@ -1186,39 +1126,6 @@ mod tests {
             },
             ..UsageAccount::default()
         }
-    }
-
-    #[test]
-    fn probe_refresh_spawns_without_blocking_selector() {
-        let env = test_env("async-probe-refresh");
-        let bin_dir = env.base_home.join("bin");
-        fs::create_dir_all(&bin_dir).expect("bin dir");
-        let marker = env.base_home.join("probe-refresh-marker");
-        let script = bin_dir.join("codex-account-fake");
-        fs::write(
-            &script,
-            format!(
-                "#!/usr/bin/env bash\nsleep 2\nprintf refreshed > {}\n",
-                marker.display()
-            ),
-        )
-        .expect("write fake binary");
-        let mut perms = fs::metadata(&script).expect("script meta").permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&script, perms).expect("chmod fake binary");
-
-        let started = Instant::now();
-        spawn_app_server_probe_refresh(&script, &["demo".to_string()]).expect("spawn");
-        assert!(
-            started.elapsed() < Duration::from_millis(500),
-            "refresh should not block selector"
-        );
-
-        thread::sleep(Duration::from_millis(2300));
-        assert!(
-            marker.exists(),
-            "background probe refresh should eventually run"
-        );
     }
 
     #[test]
@@ -2654,42 +2561,6 @@ mod tests {
         assert_eq!(entry.failure_count, 2);
         // SIGKILL (137) is a real problem signal: larger penalty.
         assert_eq!(entry.trust_score_milli, 75 - 120);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn detached_helper_process_is_reaped_instead_of_becoming_zombie() {
-        let mut command = Command::new("sh");
-        command.arg("-c").arg("exit 0");
-
-        let pid = spawn_and_reap(command).expect("spawn helper");
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            match child_process_state(pid) {
-                None => break,
-                Some(state) if state.starts_with('Z') => {
-                    panic!("expected helper process {pid} to be reaped, found zombie state {state}")
-                }
-                Some(_) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-                Some(state) => panic!("expected helper process {pid} to exit, found state {state}"),
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    fn child_process_state(pid: u32) -> Option<String> {
-        let output = Command::new("ps")
-            .args(["-o", "stat=", "-p", &pid.to_string()])
-            .output()
-            .expect("run ps");
-        if !output.status.success() {
-            return None;
-        }
-        let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if state.is_empty() { None } else { Some(state) }
     }
 
     #[test]

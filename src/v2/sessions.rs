@@ -43,7 +43,7 @@ pub fn resolve_target(env: &Env, target: &str) -> Result<String> {
     }
     let full_id =
         Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")?;
-    let rows = load_rows(env)?;
+    let rows = load_rows_with_sync(env, true)?;
     if full_id.is_match(target) {
         return Ok(rows
             .iter()
@@ -89,7 +89,7 @@ pub fn pinned_account(env: &Env, session_id: &str) -> Result<Option<String>> {
 }
 
 pub fn latest_marker(env: &Env) -> Result<Option<(String, String)>> {
-    let rows = load_rows(env)?;
+    let rows = load_rows_with_sync(env, true)?;
     Ok(rows
         .into_iter()
         .max_by(|a, b| {
@@ -101,7 +101,7 @@ pub fn latest_marker(env: &Env) -> Result<Option<(String, String)>> {
 }
 
 pub fn load_session_usage(env: &Env) -> Result<BTreeMap<String, SessionUsage>> {
-    let rows = load_rows(env)?;
+    let rows = load_rows_with_sync(env, false)?;
     let rows_by_id = rows
         .into_iter()
         .map(|row| (row.id.clone(), row))
@@ -179,8 +179,10 @@ pub fn try_pin_recent_session_for_account(
     Ok(false)
 }
 
-fn load_rows(env: &Env) -> Result<Vec<SessionIndexRow>> {
-    let _ = crate::session::sync_global_session_names_if_needed_for_base_home(&env.base_home);
+fn load_rows_with_sync(env: &Env, sync_if_needed: bool) -> Result<Vec<SessionIndexRow>> {
+    if sync_if_needed {
+        let _ = crate::session::sync_global_session_names_if_needed_for_base_home(&env.base_home);
+    }
     if !env.session_index_file.exists() {
         return Ok(Vec::new());
     }
