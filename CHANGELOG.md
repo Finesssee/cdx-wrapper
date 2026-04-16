@@ -8,6 +8,16 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — cached-quota evidence types
+  and helpers (`CachedQuotaSummary`, `CachedQuotaMatchKind`,
+  `evidence_rank`, `evidence_tag`, `match_kind_is_verified`) move into
+  a new `src/bin/codex_account/quota_evidence.rs` sibling module.
+  Adds 3 unit tests covering `evidence_rank` ordering, `evidence_tag`
+  fallback/weak marking, and `match_kind_is_verified`'s exclusion
+  rules. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — 8 AccountRecord helper
   functions move from the monolith into `src/bin/codex_account/dto.rs`
   next to the `AccountRecord` type they operate on: `row_is_route_blocked`,

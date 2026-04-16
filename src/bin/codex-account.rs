@@ -51,6 +51,8 @@ mod markers;
 mod metadata;
 #[path = "codex_account/picker.rs"]
 mod picker;
+#[path = "codex_account/quota_evidence.rs"]
+mod quota_evidence;
 
 use cliproxy_import::{CliproxyCodexExport, CliproxyImportDisposition, CliproxyImportRow};
 use cliproxy_usage::{
@@ -79,6 +81,9 @@ use picker::{
 };
 #[cfg(test)]
 use picker::{RoutingAccountMemory, RoutingMemory, save_routing_memory};
+use quota_evidence::{
+    CachedQuotaMatchKind, CachedQuotaSummary, evidence_rank, evidence_tag, match_kind_is_verified,
+};
 
 #[derive(Parser, Debug)]
 #[command(name = "codex-account")]
@@ -5920,55 +5925,6 @@ fn resolve_pinned_resume(env: &Env, target: &str) -> Result<Option<(String, Stri
     } else {
         Ok(Some((session_id, account)))
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct CachedQuotaSummary {
-    state: String,
-    five_remaining: i64,
-    seven_remaining: i64,
-    five_reset_at: Option<String>,
-    seven_reset_at: Option<String>,
-    evidence_level: String,
-    verified_at: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CachedQuotaMatchKind {
-    RecordKey,
-    IdentityLane,
-    SourceAccount,
-    EmailLane,
-    EmailOnly,
-}
-
-fn evidence_rank(level: &str) -> i32 {
-    match level {
-        "app_server_live" => 0,
-        "live_verified" => 1,
-        "fallback_verified" => 2,
-        "weak_cached" => 3,
-        "saved_only" => 4,
-        "probe_error" => 5,
-        _ => 6,
-    }
-}
-
-fn evidence_tag(level: &str) -> Option<&'static str> {
-    match level {
-        "fallback_verified" => Some("fb"),
-        "weak_cached" => Some("weak"),
-        _ => None,
-    }
-}
-
-fn match_kind_is_verified(kind: CachedQuotaMatchKind) -> bool {
-    matches!(
-        kind,
-        CachedQuotaMatchKind::RecordKey
-            | CachedQuotaMatchKind::IdentityLane
-            | CachedQuotaMatchKind::EmailLane
-    )
 }
 
 fn parse_remaining_percent(window: Option<&Value>) -> i64 {
