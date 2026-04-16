@@ -37,6 +37,8 @@ use tungstenite::handshake::server::{ErrorResponse, Request as WsRequest, Respon
 use tungstenite::http::{HeaderValue, StatusCode};
 use tungstenite::{Error as WsError, Message as WsMessage};
 
+#[path = "codex_account/cliproxy_import.rs"]
+mod cliproxy_import;
 #[path = "codex_account/cliproxy_usage.rs"]
 mod cliproxy_usage;
 #[path = "codex_account/install.rs"]
@@ -46,15 +48,16 @@ mod markers;
 #[path = "codex_account/picker.rs"]
 mod picker;
 
+use cliproxy_import::{CliproxyCodexExport, CliproxyImportDisposition, CliproxyImportRow};
 use cliproxy_usage::{CliproxyUsageAccount, CliproxyUsageSnapshot, CliproxyUsageWindow};
 use install::{
     FrontdoorBinary, InstallArgs, InstallTarget, SIMPLE_FRONTDOOR_SHIMS, SimpleFrontdoorShim,
     frontdoor_binary_env_var, simple_frontdoor_shim,
 };
 use markers::{current_machine, read_marker, set_marker};
-use picker::{PickerRow, PickerState, RoutingMemory};
 #[cfg(test)]
 use picker::RoutingAccountMemory;
+use picker::{PickerRow, PickerState, RoutingMemory};
 
 #[derive(Parser, Debug)]
 #[command(name = "codex-account")]
@@ -334,72 +337,6 @@ struct AuthSummaryRow {
     owner_machine: String,
     fresh_here: bool,
     hot: bool,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct CliproxyCodexExport {
-    #[serde(default)]
-    access_token: String,
-    #[serde(default)]
-    refresh_token: String,
-    #[serde(default)]
-    id_token: String,
-    #[serde(default)]
-    account_id: String,
-    #[serde(default)]
-    auth_mode: String,
-    #[serde(default)]
-    email: String,
-    #[serde(default)]
-    label: String,
-    #[serde(default)]
-    last_refresh: String,
-    #[serde(default)]
-    disabled: bool,
-    #[serde(default)]
-    source: String,
-    #[serde(default)]
-    source_account: String,
-    #[serde(default)]
-    source_path: String,
-    #[serde(default)]
-    identity_key: String,
-    #[serde(default)]
-    lane_key: String,
-    #[serde(default)]
-    lane_source: String,
-    #[serde(default)]
-    lane_last_confirmed_at: String,
-    #[serde(default)]
-    last_known_plan_tier: String,
-    #[serde(default)]
-    last_known_plan_type: String,
-    #[serde(default)]
-    token_plan_hint: String,
-    #[serde(default)]
-    captured_at: String,
-    #[serde(default)]
-    name: String,
-}
-
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum CliproxyImportDisposition {
-    New,
-    Managed,
-    Conflict,
-    Stale,
-}
-
-#[derive(Clone, Debug, Serialize)]
-struct CliproxyImportRow {
-    file: String,
-    source_account: String,
-    email: String,
-    disposition: CliproxyImportDisposition,
-    existing_account: Option<String>,
-    imported_account: Option<String>,
-    reason: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

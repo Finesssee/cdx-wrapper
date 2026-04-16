@@ -8,6 +8,14 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — cliproxy export/import DTOs
+  (`CliproxyCodexExport`, `CliproxyImportDisposition`, `CliproxyImportRow`)
+  moved to `src/bin/codex_account/cliproxy_import.rs`. Adds 3 unit tests
+  covering snake_case serialization, empty-object deserialization, and
+  field round-trip. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — `PickerRow`, `PickerState`,
   `RoutingMemory`, and `RoutingAccountMemory` moved to
   `src/bin/codex_account/picker.rs`. Adds 3 unit tests covering routing
