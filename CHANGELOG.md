@@ -16,6 +16,31 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
   concurrent RMW stress test proving the lock serializes writers.
 
 ### Fixed
+- Account discovery no longer drops accounts with an empty or "unknown"
+  `lane_key` (typically brand-new `fresh_login` / `native_login` rows
+  before their first app-server probe completes). Only accounts that
+  are confirmed to be on the free plan are excluded; downstream
+  selection still filters free accounts once a probe confirms them.
+  Fixes the Medium code-review finding that freshly-added accounts
+  could vanish from the `cdx` roster for a full probe cycle.
+- `canonical_lane_record_key` now scopes the probe-reported
+  `record_key` with the account's `workspace_key`, so two accounts
+  that share an identity/plan but live in different workspaces are no
+  longer silently merged into a single canonical lane. Without the
+  scope, one of the two workspaces would disappear from the roster.
+- `build_candidates_with_runtime_usage` now freshness-gates the
+  free-plan rejection signal. A stale `cliproxy` `snapshot_at`
+  (>6h old) or an old `metadata.lane_last_confirmed_at` (>24h old)
+  is no longer enough on its own to hide an account from selection
+  — an upgrade since the last refresh would previously have been
+  invisible until the next probe cycle.
+- `record_routing_exit_code` now applies a mild penalty (-45) to
+  common clean user-driven non-zero exits (codes 1/2) and a reduced
+  hard-failure penalty (-120, down from -180) to other codes; SIGINT
+  (130) and SIGTERM (143) leave trust unchanged. The old
+  unconditional -180 could erase more than a full successful run's
+  worth of trust on a single user quit and cause `cdx` to flap away
+  from healthy accounts.
 - v2 state files are now written atomically (tempfile + rename) and
   read-modify-write cycles on the process, activity, and routing-memory
   ledgers are guarded by a best-effort exclusive lock so concurrent
