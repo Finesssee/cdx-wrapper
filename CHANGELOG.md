@@ -8,6 +8,16 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — shared-symlink helpers
+  (`read_link_target`, `ensure_shared_file_link`,
+  `ensure_optional_shared_dir_link`, `ensure_optional_shared_file_link`,
+  `ensure_shared_dir_link`) move into a new
+  `src/bin/codex_account/symlinks.rs` sibling module. Adds 3 unit
+  tests covering initial link creation, optional no-op when the shared
+  source is missing, and idempotent re-linking. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — metadata helper cluster
   (`read_metadata`, `write_metadata`, `read_metadata_entitlements`,
   `upsert_metadata_string`, `upsert_metadata_entitlement`,

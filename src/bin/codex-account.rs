@@ -59,6 +59,8 @@ mod prewarm_state;
 mod quota_cache;
 #[path = "codex_account/quota_evidence.rs"]
 mod quota_evidence;
+#[path = "codex_account/symlinks.rs"]
+mod symlinks;
 
 use cliproxy_import::{CliproxyCodexExport, CliproxyImportDisposition, CliproxyImportRow};
 use cliproxy_paths::{
@@ -106,6 +108,10 @@ use prewarm_state::{
 use quota_cache::{quota_cache_candidate_score, quota_cache_file, quota_cache_is_fresh};
 use quota_evidence::{
     CachedQuotaMatchKind, CachedQuotaSummary, evidence_rank, evidence_tag, match_kind_is_verified,
+};
+use symlinks::{
+    ensure_optional_shared_dir_link, ensure_optional_shared_file_link, ensure_shared_dir_link,
+    ensure_shared_file_link, read_link_target,
 };
 
 #[derive(Parser, Debug)]
@@ -2000,79 +2006,9 @@ fn join_args(args: &[OsString]) -> String {
         .join(" ")
 }
 
-fn read_link_target(path: &Path) -> Option<PathBuf> {
-    fs::read_link(path).ok()
-}
-
 fn ensure_home(env: &Env, account: &str) -> Result<()> {
     fs::create_dir_all(env.account_home(account))?;
     Ok(())
-}
-
-fn ensure_shared_file_link(target: &Path, shared: &Path, backup_suffix: &str) -> Result<()> {
-    ensure_shared_dir_link(target, shared, backup_suffix)
-}
-
-fn ensure_optional_shared_dir_link(
-    target: &Path,
-    shared: &Path,
-    backup_suffix: &str,
-) -> Result<()> {
-    if !shared.exists() {
-        return Ok(());
-    }
-    ensure_shared_dir_link(target, shared, backup_suffix)
-}
-
-fn ensure_optional_shared_file_link(
-    target: &Path,
-    shared: &Path,
-    backup_suffix: &str,
-) -> Result<()> {
-    if !shared.exists() {
-        return Ok(());
-    }
-    ensure_shared_file_link(target, shared, backup_suffix)
-}
-
-fn ensure_shared_dir_link(target: &Path, shared: &Path, backup_suffix: &str) -> Result<()> {
-    if let Some(parent) = shared.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if shared.extension().is_some() {
-        if !shared.exists() {
-            fs::write(shared, "")?;
-        }
-    } else {
-        fs::create_dir_all(shared)?;
-    }
-    if target.is_symlink() {
-        if read_link_target(target).as_deref() == Some(shared) {
-            return Ok(());
-        }
-        fs::remove_file(target)?;
-    }
-    if target.exists() {
-        let backup = target.with_file_name(format!(
-            "{}.{}.bak",
-            target
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("entry"),
-            backup_suffix
-        ));
-        if !backup.exists() {
-            fs::rename(target, &backup)?;
-        } else if target.is_dir() {
-            fs::remove_dir_all(target)?;
-        } else {
-            fs::remove_file(target)?;
-        }
-    }
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    symlink_path(shared, target)
 }
 
 fn ensure_shared_config(env: &Env, account: &str) -> Result<()> {
