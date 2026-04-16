@@ -8,6 +8,23 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — 15 cliproxy-usage helper
+  functions move from the monolith into
+  `src/bin/codex_account/cliproxy_usage.rs` next to the snapshot DTOs:
+  `cliproxy_usage_snapshot_candidates`, `cliproxy_usage_snapshot_path`,
+  `cliproxy_usage_account_has_live_quota`,
+  `cliproxy_usage_account_overlay_rank`, `load_cliproxy_usage_snapshot`,
+  `load_all_cliproxy_usage_snapshots`, `cliproxy_plan_type`,
+  `cliproxy_lane_key`, `cliproxy_window_remaining`,
+  `render_remaining_percent`, `cliproxy_state`, `cliproxy_quota_summary`,
+  `cliproxy_usage_account_match_rank`, `cliproxy_picker_acct`, and
+  `find_cliproxy_usage_account`. The submodule calls back up to
+  `super::` for helpers still resident in the main file
+  (`quota_cache_candidate_score`, `normalize_lane_key`,
+  `metadata_lane_key`, `CachedQuotaSummary`). No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — 11 picker + routing-memory
   helper functions move into `src/bin/codex_account/picker.rs` next to
   the types they operate on: `shorten_picker_text`,
