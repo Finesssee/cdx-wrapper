@@ -8,6 +8,19 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — app-server WS bridge / JSON-RPC
+  plumbing. `run_app_server_command`, `run_websocket_app_server`,
+  `run_stdio_app_server`, `run_passthrough_app_server`,
+  `handle_websocket_connection`, `send_sideband_request`,
+  `app_server_ws_bridge_config`, `rewrite_app_server_args_for_stdio`,
+  `authorize_websocket_request`, `register_pending_request`,
+  `request_id_key`, `update_ledger_from_server_response`, plus the
+  `AppServerWsAuth` / `AppServerWsBridgeConfig` types move into a new
+  `src/bin/codex_account/ws_bridge.rs` sibling module. No behavior
+  change.
+
+### Changed
+
 - `codex-account`: continue A1 split — account-state helpers.
   `active_account`, `touched_account`, `session_summary`,
   `visit_jsonl_files`, `join_args`, `ensure_home`, `run_capture_json`,
