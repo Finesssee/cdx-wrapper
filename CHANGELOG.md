@@ -8,6 +8,15 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — the core `Metadata` struct (21
+  fields) and `MetadataEntitlement` (7 fields) move to
+  `src/bin/codex_account/metadata.rs`. All helpers (read/write, accessors,
+  rank/normalize) continue to live in the main file; only the data
+  definitions relocated. Adds 3 unit tests (defaults, entitlement embed).
+  No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — cliproxy export/import DTOs
   (`CliproxyCodexExport`, `CliproxyImportDisposition`, `CliproxyImportRow`)
   moved to `src/bin/codex_account/cliproxy_import.rs`. Adds 3 unit tests

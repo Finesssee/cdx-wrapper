@@ -45,6 +45,8 @@ mod cliproxy_usage;
 mod install;
 #[path = "codex_account/markers.rs"]
 mod markers;
+#[path = "codex_account/metadata.rs"]
+mod metadata;
 #[path = "codex_account/picker.rs"]
 mod picker;
 
@@ -55,6 +57,7 @@ use install::{
     frontdoor_binary_env_var, simple_frontdoor_shim,
 };
 use markers::{current_machine, read_marker, set_marker};
+use metadata::{Metadata, MetadataEntitlement};
 #[cfg(test)]
 use picker::RoutingAccountMemory;
 use picker::{PickerRow, PickerState, RoutingMemory};
@@ -286,42 +289,6 @@ struct AppServerWsBridgeConfig {
     listen_url: String,
     bind_target: String,
     auth: AppServerWsAuth,
-}
-
-#[derive(Clone, Debug, Default)]
-struct Metadata {
-    label: String,
-    email: String,
-    account_id: String,
-    auth_source: String,
-    imported_from: String,
-    identity_key: String,
-    workspace_key: String,
-    workspace_title: String,
-    lane_key: String,
-    lane_source: String,
-    lane_last_confirmed_at: String,
-    entitlements: Vec<MetadataEntitlement>,
-    last_known_plan_tier: String,
-    note: String,
-    favorite: bool,
-    last_used_machine: String,
-    last_used_at: String,
-    last_known_plan_type: String,
-    last_plan_seen_at: String,
-    free_plan_since: String,
-    route_blocked_reason: String,
-}
-
-#[derive(Clone, Debug, Default)]
-struct MetadataEntitlement {
-    entitlement_key: String,
-    lane_key: String,
-    workspace_key: String,
-    workspace_title: String,
-    lane_source: String,
-    lane_last_confirmed_at: String,
-    last_known_plan_type: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
