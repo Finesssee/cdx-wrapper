@@ -8,6 +8,15 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — usage-summary rendering
+  (`UsageSummary` struct, `usage_summary_from_rows`,
+  `render_usage_summary_text`) moves into a new
+  `src/bin/codex_account/usage_summary.rs` sibling module. Existing
+  unit tests still drive the fns from the main bin; behavior
+  unchanged.
+
+### Changed
+
 - `codex-account`: continue A1 split — small tool-path resolvers
   (`find_command`, `quota_tool`, `usage_tool`) move into a new
   `src/bin/codex_account/tool_paths.rs` sibling module. Adds 2 unit
