@@ -61,6 +61,8 @@ mod metadata;
 mod picker;
 #[path = "codex_account/prewarm_state.rs"]
 mod prewarm_state;
+#[path = "codex_account/prompt.rs"]
+mod prompt;
 #[path = "codex_account/quota_cache.rs"]
 mod quota_cache;
 #[path = "codex_account/quota_evidence.rs"]
@@ -127,6 +129,7 @@ use prewarm_state::{
     quota_prewarm_recent, quota_prewarm_state_path, runtime_cleanup_recent,
     runtime_cleanup_state_path,
 };
+use prompt::{confirm_prompt, prompt_line};
 use quota_cache::{quota_cache_candidate_score, quota_cache_file, quota_cache_is_fresh};
 use quota_evidence::{
     CachedQuotaMatchKind, CachedQuotaSummary, evidence_rank, evidence_tag, match_kind_is_verified,
@@ -1490,23 +1493,6 @@ fn build_picker_state(env: &Env) -> Result<PickerState> {
         free_hidden: if has_non_free { free_hidden } else { 0 },
         rows: visible_rows,
     })
-}
-
-fn prompt_line(prompt: &str) -> Result<String> {
-    let mut stderr = std::io::stderr().lock();
-    stderr.write_all(prompt.as_bytes())?;
-    stderr.flush()?;
-    let mut input = String::new();
-    let read = std::io::stdin().read_line(&mut input)?;
-    if read == 0 {
-        bail!("input closed");
-    }
-    Ok(input.trim().to_string())
-}
-
-fn confirm_prompt(prompt: &str) -> Result<bool> {
-    let answer = prompt_line(&format!("{prompt} [y/N]: "))?;
-    Ok(matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes"))
 }
 
 fn pick_account_interactive(env: &Env) -> Result<String> {
