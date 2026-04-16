@@ -6,6 +6,15 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ## [Unreleased]
 
+### Changed
+
+- `codex-account`: continue A1 split by lifting the install shim surface —
+  `InstallArgs`, `InstallTarget`, `FrontdoorBinary`, `SimpleFrontdoorShim`,
+  the `SIMPLE_FRONTDOOR_SHIMS` const table (29 entries), plus
+  `simple_frontdoor_shim` and `frontdoor_binary_env_var` — into
+  `src/bin/codex_account/install.rs`. Adds 3 unit tests covering shim
+  uniqueness, lookup round-trip, and env-var mapping. No behavior change.
+
 ### Added
 
 - `launch::should_track_session_activity` helper and wiring in `cdx` /
