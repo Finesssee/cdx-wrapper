@@ -26,6 +26,15 @@ const CDX_WEEKLY_SLACK_PERCENT: i64 = 30;
 const APP_SERVER_PROBE_MAX_AGE_SECS: u64 = 90;
 const APP_SERVER_ERROR_PROBE_MAX_AGE_SECS: u64 = 10;
 const APP_SERVER_PRESELECTION_REFRESH_LIMIT: usize = 4;
+// A cliproxy `snapshot_at` older than this is too stale to be the sole
+// evidence that an account is on the free plan — trust only fresher rows
+// to reject a candidate as free. Matches the nightly refresh cadence
+// with enough headroom to tolerate a missed run.
+const SNAPSHOT_FREE_PLAN_MAX_AGE_SECS: i64 = 6 * 60 * 60;
+// `metadata.lane_last_confirmed_at` older than this is treated as not a
+// live free-plan signal either; an account can upgrade since that stamp
+// was written.
+const METADATA_FREE_PLAN_MAX_AGE_SECS: i64 = 24 * 60 * 60;
 const CDX_ROTATION_BUCKET: &str = "cdx-fresh-launch";
 const CDXR_ROTATION_BUCKET: &str = "cdxr-resume-launch";
 const SAFE_FRONTIER_MAX_LIMIT: usize = 8;
@@ -183,8 +192,10 @@ fn build_candidates_with_runtime_usage(
             let metadata_plan_type = normalize_plan_type(&account.metadata.lane_key);
             let app_quota = app_quota_usage.get(&account.key);
             let app_server_free = app_quota.is_some_and(|quota| quota.is_free_plan);
-            let snapshot_free = snapshot_plan_type == "free";
-            let metadata_free = metadata_plan_type == "free";
+            let snapshot_free = snapshot_plan_type == "free"
+                && snapshot_row_is_fresh_for_free_signal(usage.as_ref(), snapshot);
+            let metadata_free =
+                metadata_plan_type == "free" && metadata_free_signal_is_fresh(&account.metadata);
             if app_server_free || (app_quota.is_none() && (snapshot_free || metadata_free)) {
                 return None;
             }
@@ -578,9 +589,24 @@ pub fn record_routing_exit_code(env: &Env, account: &str, code: Option<i32>) -> 
     let Some(code) = code else {
         return Ok(());
     };
-    if code == 130 {
+    // 130 = SIGINT (Ctrl-C), 143 = SIGTERM. Neither is evidence the
+    // account itself misbehaved, so they must not move the trust score.
+    if code == 130 || code == 143 {
         return Ok(());
     }
+
+    // Differentiate between codes that commonly mean "the user quit or
+    // the command returned a non-zero status that isn't a routing
+    // failure" (1 / 2) from codes that strongly suggest a real problem
+    // with the account (anything else). The old unconditional -180
+    // penalty could wipe out more than a successful run's worth of
+    // trust on a single user-driven quit, which made cdx flap away
+    // from perfectly healthy accounts.
+    let trust_delta = match code {
+        0 => 120,
+        1 | 2 => -45,
+        _ => -120,
+    };
 
     let path = routing_memory_path(env);
     crate::atomic_write::with_exclusive_lock(&path, || {
@@ -590,12 +616,11 @@ pub fn record_routing_exit_code(env: &Env, account: &str, code: Option<i32>) -> 
         if code == 0 {
             entry.success_count += 1;
             entry.last_success_at = now;
-            entry.trust_score_milli = (entry.trust_score_milli + 120).clamp(-1000, 1000);
         } else {
             entry.failure_count += 1;
             entry.last_failure_at = now;
-            entry.trust_score_milli = (entry.trust_score_milli - 180).clamp(-1000, 1000);
         }
+        entry.trust_score_milli = (entry.trust_score_milli + trust_delta).clamp(-1000, 1000);
         save_routing_memory(env, &memory)
     })
 }
@@ -1034,6 +1059,43 @@ fn normalize_plan_type(value: &str) -> String {
 
 fn has_headroom(window: Option<&crate::v2::cliproxy::QuotaWindow>) -> bool {
     window.map(|w| w.remaining_percent > 0).unwrap_or(true)
+}
+
+/// A cliproxy `UsageAccount` row is only a trustworthy "this account is
+/// free" signal when the overall snapshot was refreshed recently.
+/// Outside that window, an account could have upgraded its plan since
+/// the last refresh and we must not silently drop it from candidates.
+fn snapshot_row_is_fresh_for_free_signal(
+    row: Option<&UsageAccount>,
+    snapshot: &UsageSnapshot,
+) -> bool {
+    if row.is_none() {
+        return false;
+    }
+    let Ok(snapshot_at) = DateTime::parse_from_rfc3339(&snapshot.snapshot_at) else {
+        return false;
+    };
+    let age_secs = Utc::now()
+        .signed_duration_since(snapshot_at.with_timezone(&Utc))
+        .num_seconds();
+    (0..=SNAPSHOT_FREE_PLAN_MAX_AGE_SECS).contains(&age_secs)
+}
+
+/// The persisted `AccountMetadata.lane_key` is only a trustworthy "this
+/// account is free" signal when we've confirmed the lane recently; an
+/// old `lane_last_confirmed_at` may predate a plan upgrade.
+fn metadata_free_signal_is_fresh(metadata: &super::accounts::AccountMetadata) -> bool {
+    let confirmed_at = metadata.lane_last_confirmed_at.trim();
+    if confirmed_at.is_empty() {
+        return false;
+    }
+    let Ok(stamp) = DateTime::parse_from_rfc3339(confirmed_at) else {
+        return false;
+    };
+    let age_secs = Utc::now()
+        .signed_duration_since(stamp.with_timezone(&Utc))
+        .num_seconds();
+    (0..=METADATA_FREE_PLAN_MAX_AGE_SECS).contains(&age_secs)
 }
 
 fn load_rr_state(env: &Env) -> RoundRobinState {
@@ -1774,7 +1836,7 @@ mod tests {
     #[test]
     fn excludes_free_accounts_from_snapshot_candidates() {
         let snapshot = UsageSnapshot {
-            snapshot_at: String::new(),
+            snapshot_at: Utc::now().to_rfc3339(),
             accounts: vec![UsageAccount {
                 source_account: "free".to_string(),
                 total_tokens: 0,
@@ -1803,6 +1865,45 @@ mod tests {
             &BTreeMap::new(),
         );
         assert!(candidates.is_empty());
+    }
+
+    #[test]
+    fn stale_snapshot_free_signal_does_not_exclude_candidate() {
+        // A snapshot_at stamp from a week ago is too old to be trusted
+        // as a live free-plan signal; the account may have upgraded
+        // since. The candidate must survive rather than being silently
+        // dropped.
+        let stale = Utc::now() - chrono::Duration::days(7);
+        let snapshot = UsageSnapshot {
+            snapshot_at: stale.to_rfc3339(),
+            accounts: vec![UsageAccount {
+                source_account: "upgraded".to_string(),
+                total_tokens: 0,
+                quota: Quota {
+                    allowed: true,
+                    limit_reached: false,
+                    plan_type: "free".to_string(),
+                    primary_window: Some(QuotaWindow {
+                        remaining_percent: 100,
+                        used_percent: 0,
+                    }),
+                    ..Quota::default()
+                },
+                ..UsageAccount::default()
+            }],
+        };
+
+        let candidates = build_candidates_with_runtime_usage(
+            &test_env("stale-free-signal"),
+            vec![account("upgraded")],
+            &snapshot,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert_eq!(candidates.len(), 1);
     }
 
     #[test]
@@ -2541,8 +2642,18 @@ mod tests {
         let entry = after_failure.accounts.get("demo").expect("failure entry");
         assert_eq!(entry.success_count, 1);
         assert_eq!(entry.failure_count, 1);
-        assert_eq!(entry.trust_score_milli, -60);
+        // Exit code 1 is a mild user-quit / known non-routing failure:
+        // we cap its penalty so a single quit can't wipe out a successful
+        // launch. 120 (success) + -45 (mild) = 75.
+        assert_eq!(entry.trust_score_milli, 75);
         assert!(!entry.last_failure_at.is_empty());
+
+        record_routing_exit_code(&env, "demo", Some(137)).expect("record hard failure");
+        let after_hard = load_routing_memory(&env);
+        let entry = after_hard.accounts.get("demo").expect("hard failure entry");
+        assert_eq!(entry.failure_count, 2);
+        // SIGKILL (137) is a real problem signal: larger penalty.
+        assert_eq!(entry.trust_score_milli, 75 - 120);
     }
 
     #[test]
