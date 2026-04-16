@@ -43,6 +43,8 @@ mod cliproxy_usage;
 mod install;
 #[path = "codex_account/markers.rs"]
 mod markers;
+#[path = "codex_account/picker.rs"]
+mod picker;
 
 use cliproxy_usage::{CliproxyUsageAccount, CliproxyUsageSnapshot, CliproxyUsageWindow};
 use install::{
@@ -50,6 +52,9 @@ use install::{
     frontdoor_binary_env_var, simple_frontdoor_shim,
 };
 use markers::{current_machine, read_marker, set_marker};
+use picker::{PickerRow, PickerState, RoutingMemory};
+#[cfg(test)]
+use picker::RoutingAccountMemory;
 
 #[derive(Parser, Debug)]
 #[command(name = "codex-account")]
@@ -527,62 +532,6 @@ struct AccountRecord {
 struct ResolvedAccountMeta {
     account: String,
     metadata: Metadata,
-}
-
-#[derive(Clone, Debug)]
-struct PickerRow {
-    account: String,
-    acct: String,
-    email: String,
-    tag: String,
-    state: String,
-    five: String,
-    seven: String,
-    detail: String,
-    favorite: bool,
-    five_remaining: i64,
-    seven_remaining: i64,
-    state_rank: i32,
-    evidence_rank: i32,
-    learned_score: i64,
-    live_pressure_score: i64,
-    lane_key: String,
-    identity_key: String,
-    multi_lane_identity: bool,
-    proxy_only: bool,
-    smart_resume_eligible: bool,
-}
-
-#[derive(Clone, Debug)]
-struct PickerState {
-    sessions_hint: String,
-    quota_fresh: bool,
-    free_hidden: usize,
-    rows: Vec<PickerRow>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct RoutingMemory {
-    #[serde(default)]
-    accounts: std::collections::BTreeMap<String, RoutingAccountMemory>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct RoutingAccountMemory {
-    #[serde(default)]
-    launch_count: u64,
-    #[serde(default)]
-    success_count: u64,
-    #[serde(default)]
-    failure_count: u64,
-    #[serde(default)]
-    trust_score_milli: i64,
-    #[serde(default)]
-    last_selected_at: String,
-    #[serde(default)]
-    last_success_at: String,
-    #[serde(default)]
-    last_failure_at: String,
 }
 
 const SOURCE_BLOCK_START: &str = "# >>> cdx-wrapper >>>";

@@ -8,6 +8,14 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — `PickerRow`, `PickerState`,
+  `RoutingMemory`, and `RoutingAccountMemory` moved to
+  `src/bin/codex_account/picker.rs`. Adds 3 unit tests covering routing
+  memory defaults, JSON round-trip, and tolerance to missing fields.
+  No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split by lifting the install shim surface —
   `InstallArgs`, `InstallTarget`, `FrontdoorBinary`, `SimpleFrontdoorShim`,
   the `SIMPLE_FRONTDOOR_SHIMS` const table (29 entries), plus
