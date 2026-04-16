@@ -8,6 +8,17 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — 11 picker + routing-memory
+  helper functions move into `src/bin/codex_account/picker.rs` next to
+  the types they operate on: `shorten_picker_text`,
+  `compact_picker_label`, `routing_memory_path`, `load_routing_memory`,
+  `save_routing_memory`, `routing_memory_score`,
+  `render_routing_score_summary`, `touch_routing_memory_on_launch`,
+  `update_routing_memory_for_exit_code`, `duplicate_picker_alias`, and
+  `picker_state_rank`. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — misc wire DTOs move to
   `src/bin/codex_account/dto.rs`: `AuthSummaryPayload`, `AuthSummaryRow`,
   `WorkspaceHint`, `QuotaPrewarmState`, `RuntimeCleanupState`,
