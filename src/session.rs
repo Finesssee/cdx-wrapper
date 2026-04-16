@@ -1737,6 +1737,16 @@ fn session_updated_at(path: &Path) -> Result<String> {
     Ok(dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
+fn session_id_from_rollout(path: &Path) -> Option<String> {
+    let first_line = fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.lines().next().map(str::to_owned))?;
+    let row = serde_json::from_str::<Value>(&first_line).ok()?;
+    let payload = row.get("payload")?.clone();
+    let session_id = payload.get("id")?.as_str()?.trim();
+    (!session_id.is_empty()).then(|| session_id.to_string())
+}
+
 fn collect_jsonl_files(root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -2221,16 +2231,27 @@ pub fn sync_global_session_names_if_needed_for_base_home(base_home: &Path) -> Re
         .filter_map(|path| fs::metadata(path).ok()?.modified().ok())
         .max()
         .unwrap_or(UNIX_EPOCH);
+    let latest_session_id = session_files
+        .last()
+        .and_then(|path| session_id_from_rollout(path));
     let index_mtime = fs::metadata(&env.global_session_index_file)
         .and_then(|meta| meta.modified())
         .unwrap_or(UNIX_EPOCH);
-    let index_count = fs::read_to_string(&env.global_session_index_file)
-        .map(|text| text.lines().filter(|line| !line.trim().is_empty()).count())
-        .unwrap_or(0);
+    let index_text = fs::read_to_string(&env.global_session_index_file).unwrap_or_default();
+    let index_count = index_text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count();
+    let latest_index_id = index_text.lines().find_map(|line| {
+        let row = serde_json::from_str::<SessionIndexRow>(line).ok()?;
+        let session_id = row.id.trim();
+        (!session_id.is_empty()).then(|| session_id.to_string())
+    });
 
     if !env.global_session_index_file.exists()
         || latest_session_mtime > index_mtime
         || session_files.len() != index_count
+        || latest_session_id != latest_index_id
     {
         sync_session_names(&env, "missing")?;
         return Ok(true);
