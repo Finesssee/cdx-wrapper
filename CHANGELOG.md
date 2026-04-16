@@ -8,6 +8,16 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — account-state helpers.
+  `active_account`, `touched_account`, `session_summary`,
+  `visit_jsonl_files`, `join_args`, `ensure_home`, `run_capture_json`,
+  `auth_summary_rows`, `mcp_report`, `janitor_status`,
+  `runtime_health_report`, `latest_marker`, and `queue_post_run` move
+  into a new `src/bin/codex_account/state.rs` sibling module. No
+  behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — pressure / app-server summary
   helpers (`render_app_server_summary`,
   `apply_*_to_account_records`, `combined_pressure_score`,

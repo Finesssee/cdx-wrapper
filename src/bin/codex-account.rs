@@ -27,7 +27,7 @@ use cdx_wrapper::{
     runtime_health::{CleanupMode, RuntimeHealthReport},
     v2::{activity, process_usage as v2_process_usage, sessions as v2_sessions},
 };
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use clap::{CommandFactory, Parser, Subcommand};
 use regex::Regex;
 use serde::Serialize;
@@ -81,6 +81,8 @@ mod quota_cache;
 mod quota_evidence;
 #[path = "codex_account/shared_auth.rs"]
 mod shared_auth;
+#[path = "codex_account/state.rs"]
+mod state;
 #[path = "codex_account/symlinks.rs"]
 mod symlinks;
 #[path = "codex_account/tool_paths.rs"]
@@ -97,8 +99,8 @@ use accounts::{
     resolved_account_metas, visible_account_names,
 };
 use binaries::{
-    binary_name, build_release_binaries, codex_auth_binary, codex_session_binary, current_binary,
-    detect_bin_dir, detect_repo_root, find_rust_binary, legacy_wrapper_path,
+    binary_name, build_release_binaries, codex_session_binary, current_binary, detect_bin_dir,
+    detect_repo_root, find_rust_binary, legacy_wrapper_path,
 };
 use cliproxy_import::{CliproxyCodexExport, CliproxyImportDisposition, CliproxyImportRow};
 use cliproxy_paths::{
@@ -119,9 +121,8 @@ use doctor::{doctor_json, run_audit, run_doctor_text};
 #[cfg(test)]
 use dto::account_record_quota_rank;
 use dto::{
-    AccountRecord, AuthSummaryPayload, AuthSummaryRow, QuotaPrewarmState, RuntimeCleanupState,
-    SmartResumeCandidate, WorkspaceHint, collapse_duplicate_account_records,
-    filter_active_account_records,
+    AccountRecord, QuotaPrewarmState, RuntimeCleanupState, SmartResumeCandidate, WorkspaceHint,
+    collapse_duplicate_account_records, filter_active_account_records,
 };
 use env_command::codex_env_command;
 use install::{
@@ -132,7 +133,7 @@ use lane_coord::{
     inherit_canonical_lane_metadata, mark_account_fresh_login, mark_account_used,
     set_metadata_value, update_metadata_map,
 };
-use markers::{current_machine, read_marker, set_marker};
+use markers::{current_machine, set_marker};
 #[cfg(test)]
 use metadata::MetadataEntitlement;
 use metadata::{
@@ -163,6 +164,10 @@ use prewarm_state::{
 use quota_cache::{quota_cache_candidate_score, quota_cache_file, quota_cache_is_fresh};
 use quota_evidence::{CachedQuotaMatchKind, CachedQuotaSummary, match_kind_is_verified};
 use shared_auth::reconcile_login_account;
+use state::{
+    active_account, auth_summary_rows, ensure_home, janitor_status, join_args, latest_marker,
+    mcp_report, queue_post_run, runtime_health_report, session_summary, touched_account,
+};
 #[cfg(test)]
 use symlinks::read_link_target;
 use tool_paths::{quota_tool, usage_tool};
@@ -761,57 +766,6 @@ impl Env {
     }
 }
 
-fn active_account(env: &Env) -> Option<String> {
-    read_marker(&env.active_account_file).or_else(|| read_marker(&env.legacy_last_account_file))
-}
-
-fn touched_account(env: &Env) -> Option<String> {
-    read_marker(&env.touched_account_file)
-}
-
-fn session_summary(env: &Env) -> Result<(usize, String)> {
-    if !env.global_sessions_dir.exists() {
-        return Ok((0, String::new()));
-    }
-    let mut count = 0usize;
-    let mut latest: Option<std::time::SystemTime> = None;
-    visit_jsonl_files(&env.global_sessions_dir, &mut |path| {
-        count += 1;
-        if let Ok(meta) = path.metadata()
-            && let Ok(mtime) = meta.modified()
-        {
-            latest = latest.map(|current| current.max(mtime)).or(Some(mtime));
-        }
-        Ok(())
-    })?;
-    let last = latest
-        .map(|time| {
-            let dt: DateTime<Local> = DateTime::from(time);
-            dt.format("%Y-%m-%d %H:%M").to_string()
-        })
-        .unwrap_or_default();
-    Ok((count, last))
-}
-
-fn visit_jsonl_files<F>(root: &Path, callback: &mut F) -> Result<()>
-where
-    F: FnMut(&Path) -> Result<()>,
-{
-    if !root.exists() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        let path = entry.path();
-        if entry.file_type()?.is_dir() {
-            visit_jsonl_files(&path, callback)?;
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
-            callback(&path)?;
-        }
-    }
-    Ok(())
-}
-
 fn build_local_account_records(
     env: &Env,
     source_rows: Vec<ResolvedAccountMeta>,
@@ -1104,55 +1058,6 @@ fn print_account_list(env: &Env, all: bool) -> Result<()> {
     Ok(())
 }
 
-fn join_args(args: &[OsString]) -> String {
-    args.iter()
-        .map(|arg| arg.to_string_lossy().to_string())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn ensure_home(env: &Env, account: &str) -> Result<()> {
-    fs::create_dir_all(env.account_home(account))?;
-    Ok(())
-}
-
-fn run_capture_json(command: &mut Command, context: &str) -> Result<Value> {
-    let output = command.output().with_context(|| context.to_string())?;
-    if !output.status.success() {
-        bail!(
-            "{context}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    serde_json::from_slice(&output.stdout)
-        .with_context(|| format!("failed to parse JSON from {context}"))
-}
-
-fn auth_summary_rows(env: &Env) -> Result<Vec<AuthSummaryRow>> {
-    let mut command = Command::new(codex_auth_binary(env)?);
-    command.arg("summary").arg("--all").arg("--json");
-    let value = run_capture_json(&mut command, "codex-auth summary")?;
-    let payload: AuthSummaryPayload = serde_json::from_value(value)?;
-    Ok(payload.accounts)
-}
-
-fn mcp_report(env: &Env) -> Result<Value> {
-    let mut command = Command::new(codex_session_binary(env)?);
-    command.arg("mcp-report").arg("--json").arg("--all-states");
-    run_capture_json(&mut command, "codex-session mcp-report")
-}
-
-fn janitor_status(env: &Env) -> Result<Value> {
-    let mut command = Command::new(codex_session_binary(env)?);
-    command.arg("janitor-status").arg("--json");
-    run_capture_json(&mut command, "codex-session janitor-status")
-}
-
-fn runtime_health_report(env: &Env, mode: CleanupMode) -> RuntimeHealthReport {
-    cdx_wrapper::runtime_health::inspect_runtime_health(&env.base_home, &env.root, mode)
-        .unwrap_or_default()
-}
-
 fn emit_runtime_cleanup_notice(
     report: &RuntimeHealthReport,
     quiet: bool,
@@ -1194,32 +1099,6 @@ fn run_cleanup(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
 fn run_runtime_cleanup(env: &Env, quiet: bool) -> Result<()> {
     let runtime = runtime_health_report(env, CleanupMode::Mutate);
     emit_runtime_cleanup_notice(&runtime, quiet, false, true);
-    Ok(())
-}
-
-fn latest_marker(env: &Env) -> Result<String> {
-    let output = Command::new(codex_session_binary(env)?)
-        .arg("latest-marker")
-        .output()?;
-    if !output.status.success() {
-        return Ok(String::new());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-fn queue_post_run(
-    env: &Env,
-    account: &str,
-    before_marker: &str,
-    explicit_session_id: &str,
-) -> Result<()> {
-    let mut command = Command::new(codex_session_binary(env)?);
-    command
-        .arg("queue-post-run")
-        .arg(account)
-        .arg(before_marker)
-        .arg(explicit_session_id);
-    let _ = command.status()?;
     Ok(())
 }
 
