@@ -180,6 +180,7 @@ pub fn try_pin_recent_session_for_account(
 }
 
 fn load_rows(env: &Env) -> Result<Vec<SessionIndexRow>> {
+    let _ = crate::session::sync_global_session_names_if_needed_for_base_home(&env.base_home);
     if !env.session_index_file.exists() {
         return Ok(Vec::new());
     }

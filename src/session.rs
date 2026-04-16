@@ -499,7 +499,10 @@ pub fn run() -> Result<i32> {
 
 impl Env {
     fn load() -> Self {
-        let base_home = default_base_home();
+        Self::for_base_home(default_base_home())
+    }
+
+    fn for_base_home(base_home: PathBuf) -> Self {
         let root = std::env::var("CODEX_ACCOUNT_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|_| base_home.join(".codex-accounts"));
@@ -1596,8 +1599,8 @@ fn format_label(text: &str, cwd: &str, session_id: &str) -> String {
     }
     let words = value.split_whitespace().take(10).collect::<Vec<_>>();
     value = words.join(" ");
-    if value.len() > 56 {
-        value.truncate(56);
+    if value.chars().count() > 56 {
+        value = value.chars().take(56).collect();
         value = value
             .trim_end_matches(|ch: char| " .,!?:;-".contains(ch))
             .to_string();
@@ -1617,8 +1620,8 @@ fn format_label(text: &str, cwd: &str, session_id: &str) -> String {
     {
         value = format!("{base} · {value}");
     }
-    if value.len() > 64 {
-        value.truncate(64);
+    if value.chars().count() > 64 {
+        value = value.chars().take(64).collect();
         value = value
             .trim_end_matches(|ch: char| " .,!?:;-".contains(ch))
             .to_string();
@@ -2201,6 +2204,41 @@ fn collect_job_files(queue_dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+pub fn sync_global_session_names_if_needed_for_base_home(base_home: &Path) -> Result<bool> {
+    let env = Env::for_base_home(base_home.to_path_buf());
+    if !env.global_sessions_dir.exists() {
+        return Ok(false);
+    }
+
+    let mut session_files = Vec::new();
+    collect_jsonl_files(&env.global_sessions_dir, &mut session_files)?;
+    if session_files.is_empty() {
+        return Ok(false);
+    }
+
+    let latest_session_mtime = session_files
+        .iter()
+        .filter_map(|path| fs::metadata(path).ok()?.modified().ok())
+        .max()
+        .unwrap_or(UNIX_EPOCH);
+    let index_mtime = fs::metadata(&env.global_session_index_file)
+        .and_then(|meta| meta.modified())
+        .unwrap_or(UNIX_EPOCH);
+    let index_count = fs::read_to_string(&env.global_session_index_file)
+        .map(|text| text.lines().filter(|line| !line.trim().is_empty()).count())
+        .unwrap_or(0);
+
+    if !env.global_session_index_file.exists()
+        || latest_session_mtime > index_mtime
+        || session_files.len() != index_count
+    {
+        sync_session_names(&env, "missing")?;
+        return Ok(true);
+    }
+
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2258,6 +2296,44 @@ mod tests {
             format_label("hi", "/tmp/repo", "abcdef123456"),
             "greeting-only · session abcdef12"
         );
+    }
+
+    #[test]
+    fn formats_unicode_label_without_panicking_on_truncate() {
+        let label = format_label(
+            "please fix this 😭😭😭 path issue with tiếng Việt emoji and unicode labels right now",
+            "/tmp/repo",
+            "abcdef123456",
+        );
+
+        assert!(!label.is_empty());
+        assert!(label.contains("repo"));
+    }
+
+    #[test]
+    fn sync_session_names_recovers_unicode_session_labels() {
+        let env = test_env("sync-unicode-session");
+        let session_dir = env.global_sessions_dir.join("2026/04/17");
+        fs::create_dir_all(&session_dir).expect("create session dir");
+        let session_file = session_dir
+            .join("rollout-2026-04-17T01-59-45-019d97a9-dd1c-7220-b811-bfbbf6af6d85.jsonl");
+        fs::write(
+            &session_file,
+            concat!(
+                r#"{"timestamp":"2026-04-16T19:00:45.106Z","type":"session_meta","payload":{"id":"019d97a9-dd1c-7220-b811-bfbbf6af6d85","cwd":"/tmp/repo"}}
+"#,
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"please fix this 😭😭😭 path issue with tiếng Việt emoji and unicode labels right now"}}
+"#
+            ),
+        )
+        .expect("write session file");
+
+        let refreshed = sync_global_session_names_if_needed_for_base_home(&env.base_home)
+            .expect("sync session names");
+        assert!(refreshed);
+
+        let index = fs::read_to_string(&env.global_session_index_file).expect("read index");
+        assert!(index.contains("019d97a9-dd1c-7220-b811-bfbbf6af6d85"));
     }
 
     #[test]

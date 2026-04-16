@@ -21,7 +21,15 @@ from typing import Any
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-BASE_HOME = Path(os.environ.get("CODEX_BASE_HOME", SCRIPT_DIR.parent.parent)).resolve()
+
+def default_base_home() -> Path:
+    for name in ("CODEX_BASE_HOME", "REAL_HOME", "HOME"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return Path(value).expanduser().resolve()
+    return SCRIPT_DIR.parent.parent.resolve()
+
+BASE_HOME = default_base_home()
 ROOT = Path(os.environ.get("CODEX_ACCOUNT_ROOT", str(BASE_HOME / ".codex-accounts"))).expanduser()
 GLOBAL_CODEX_DIR = BASE_HOME / ".codex"
 GLOBAL_CONFIG_FILE = GLOBAL_CODEX_DIR / "config.toml"
