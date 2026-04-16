@@ -8,6 +8,24 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — metadata helper cluster
+  (`read_metadata`, `write_metadata`, `read_metadata_entitlements`,
+  `upsert_metadata_string`, `upsert_metadata_entitlement`,
+  `normalize_lane_key`, `normalized_metadata_entitlements`,
+  `metadata_workspace_key`, `metadata_workspace_title`,
+  `metadata_is_imported`, `metadata_identity_strength`,
+  `metadata_auth_source_rank`, `metadata_identity_key`,
+  `metadata_lane_key`, `metadata_entitlement_rank`, `lane_is_paid`,
+  `lane_source_is_authoritative_paid`,
+  `metadata_has_newer_paid_authority`, `metadata_record_key`,
+  `account_is_lane_shadow`, `metadata_lane_authority_rank`) moves into
+  `src/bin/codex_account/metadata.rs` alongside `Metadata` /
+  `MetadataEntitlement`. Adds 4 unit tests covering
+  `lane_is_paid`, `normalize_lane_key`, `metadata_record_key`, and
+  `metadata_lane_authority_rank`. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — quota-prewarm / runtime-cleanup
   cooldown + state loaders move into a new
   `src/bin/codex_account/prewarm_state.rs` sibling module:
