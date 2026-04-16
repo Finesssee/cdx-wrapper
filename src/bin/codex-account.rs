@@ -13,6 +13,8 @@ use std::thread;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
 #[cfg(test)]
+use cdx_wrapper::provider_env::scrub_provider_env;
+#[cfg(test)]
 use cdx_wrapper::provider_env::{PRESERVE_PROVIDER_ENV_FLAG, SCRUBBED_PROVIDER_ENV_VARS};
 use cdx_wrapper::{
     ShellKind,
@@ -21,9 +23,7 @@ use cdx_wrapper::{
         AppServerRateLimitSnapshot, AppServerRateWindow, AppServerThreadSummary, instance_path,
         load_instances, load_probe, now_rfc3339, probe_path, write_instance, write_probe,
     },
-    codex_shell_init, default_base_home, ensure_owner_only_file,
-    provider_env::scrub_provider_env,
-    resolve_real_codex_bin,
+    codex_shell_init, default_base_home, ensure_owner_only_file, resolve_real_codex_bin,
     runtime_health::{CleanupMode, RuntimeHealthReport},
     v2::{activity, process_usage as v2_process_usage, sessions as v2_sessions},
 };
@@ -55,6 +55,8 @@ mod commands;
 mod doctor;
 #[path = "codex_account/dto.rs"]
 mod dto;
+#[path = "codex_account/env_command.rs"]
+mod env_command;
 #[path = "codex_account/install.rs"]
 mod install;
 #[path = "codex_account/lane_coord.rs"]
@@ -119,6 +121,7 @@ use dto::{
     SmartResumeCandidate, WorkspaceHint, collapse_duplicate_account_records,
     filter_active_account_records,
 };
+use env_command::codex_env_command;
 use install::{
     FrontdoorBinary, InstallArgs, InstallTarget, SIMPLE_FRONTDOOR_SHIMS, SimpleFrontdoorShim,
     frontdoor_binary_env_var, simple_frontdoor_shim,
@@ -152,7 +155,7 @@ use quota_evidence::{CachedQuotaMatchKind, CachedQuotaSummary, match_kind_is_ver
 use shared_auth::reconcile_login_account;
 #[cfg(test)]
 use symlinks::read_link_target;
-use tool_paths::{find_command, quota_tool, usage_tool};
+use tool_paths::{quota_tool, usage_tool};
 #[cfg(test)]
 use usage_summary::render_usage_summary_text;
 #[cfg(test)]
@@ -1101,109 +1104,6 @@ fn join_args(args: &[OsString]) -> String {
 fn ensure_home(env: &Env, account: &str) -> Result<()> {
     fs::create_dir_all(env.account_home(account))?;
     Ok(())
-}
-
-fn codex_env_command(env: &Env, account: &str) -> Result<Command> {
-    let codex = find_command("codex")?;
-    let home_dir = env.account_home(account);
-    let mut command = Command::new(codex);
-    scrub_provider_env(&mut command);
-    if let Some(real_codex) = resolve_real_codex_bin() {
-        command.env("REAL_CODEX_BIN", real_codex);
-    }
-    command.env("HOME", &home_dir);
-    command.env("REAL_HOME", &env.base_home);
-    command.env(
-        "ZDOTDIR",
-        env::var("CDX_ZDOTDIR_OVERRIDE").unwrap_or_else(|_| env.base_home.display().to_string()),
-    );
-    command.env(
-        "XDG_CONFIG_HOME",
-        env::var("CDX_XDG_CONFIG_HOME_OVERRIDE")
-            .unwrap_or_else(|_| env.base_home.join(".config").display().to_string()),
-    );
-    command.env(
-        "GH_CONFIG_DIR",
-        env::var("CDX_GH_CONFIG_DIR_OVERRIDE").unwrap_or_else(|_| {
-            env.base_home
-                .join(".config")
-                .join("gh")
-                .display()
-                .to_string()
-        }),
-    );
-    command.env(
-        "HISTFILE",
-        env::var("CDX_HISTFILE_OVERRIDE")
-            .unwrap_or_else(|_| home_dir.join(".zsh_history").display().to_string()),
-    );
-    command.env(
-        "XDG_CACHE_HOME",
-        env::var("CDX_XDG_CACHE_HOME_OVERRIDE")
-            .unwrap_or_else(|_| env.base_home.join(".cache").display().to_string()),
-    );
-    command.env(
-        "XDG_DATA_HOME",
-        env::var("CDX_XDG_DATA_HOME_OVERRIDE")
-            .unwrap_or_else(|_| env.base_home.join(".local/share").display().to_string()),
-    );
-    command.env(
-        "XDG_STATE_HOME",
-        env::var("CDX_XDG_STATE_HOME_OVERRIDE")
-            .unwrap_or_else(|_| env.base_home.join(".local/state").display().to_string()),
-    );
-    command.env(
-        "GOPATH",
-        env::var("CDX_GOPATH_OVERRIDE")
-            .unwrap_or_else(|_| env.base_home.join("go").display().to_string()),
-    );
-    command.env(
-        "GOCACHE",
-        env::var("CDX_GOCACHE_OVERRIDE")
-            .unwrap_or_else(|_| env.base_home.join(".cache/go-build").display().to_string()),
-    );
-    command.env(
-        "GOMODCACHE",
-        env::var("CDX_GOMODCACHE_OVERRIDE")
-            .unwrap_or_else(|_| env.base_home.join("go/pkg/mod").display().to_string()),
-    );
-    command.env(
-        "NPM_CONFIG_CACHE",
-        env::var("CDX_NPM_CONFIG_CACHE_OVERRIDE")
-            .unwrap_or_else(|_| env.base_home.join(".cache/npm").display().to_string()),
-    );
-    command.env(
-        "PLAYWRIGHT_BROWSERS_PATH",
-        env::var("CDX_PLAYWRIGHT_BROWSERS_PATH_OVERRIDE").unwrap_or_else(|_| {
-            env.base_home
-                .join(".cache/ms-playwright")
-                .display()
-                .to_string()
-        }),
-    );
-    #[cfg(windows)]
-    {
-        command.env("USERPROFILE", &home_dir);
-        command.env(
-            "APPDATA",
-            env::var("CDX_APPDATA_OVERRIDE").unwrap_or_else(|_| {
-                home_dir
-                    .join("AppData")
-                    .join("Roaming")
-                    .display()
-                    .to_string()
-            }),
-        );
-        command.env(
-            "LOCALAPPDATA",
-            env::var("CDX_LOCALAPPDATA_OVERRIDE")
-                .unwrap_or_else(|_| home_dir.join("AppData").join("Local").display().to_string()),
-        );
-    }
-    if let Ok(sock) = env::var("SSH_AUTH_SOCK") {
-        command.env("SSH_AUTH_SOCK", sock);
-    }
-    Ok(command)
 }
 
 fn run_capture_json(command: &mut Command, context: &str) -> Result<Value> {

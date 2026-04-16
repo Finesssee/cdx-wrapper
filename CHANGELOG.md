@@ -8,6 +8,12 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — `codex_env_command` moves into
+  a new `src/bin/codex_account/env_command.rs` sibling module. No
+  behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — doctor / audit reporting.
   `run_doctor_text`, `doctor_json`, `link_check`, `run_audit`,
   `command_ok`, `command_logged_in`, and `yes_no` move into a new
