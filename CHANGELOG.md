@@ -8,6 +8,18 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — lane-coordinator cluster
+  (`should_inherit_sibling_scope`, `canonical_lane_sibling`,
+  `inherit_canonical_lane_metadata`, `choose_visible_account_meta`,
+  `dedupe_visible_account_metas`, `update_metadata_map`,
+  `set_metadata_value`, `mark_account_used`,
+  `mark_account_fresh_login`) moves into a new
+  `src/bin/codex_account/lane_coord.rs` sibling module. Promotes
+  `ResolvedAccountMeta` and its fields to `pub(crate)` so the sibling
+  can work with the shared type. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — usage-summary rendering
   (`UsageSummary` struct, `usage_summary_from_rows`,
   `render_usage_summary_text`) moves into a new
