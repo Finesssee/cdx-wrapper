@@ -8,6 +8,13 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: begin A1 monolith split by extracting marker/machine helpers
+  (`read_marker`, `set_marker`, `current_machine`) into
+  `src/bin/codex_account/markers.rs`. Adds 3 unit tests covering trim/empty
+  handling and parent-dir creation. No behavior change.
+
+### Changed
+
 - `cdx-panel`: split the 1643-line monolithic binary into sibling modules
   under `src/bin/cdx_panel/` (`types`, `quota_cache`, `render`, `terminal`)
   so the main file retains only CLI wiring, event loop, and `App` logic.

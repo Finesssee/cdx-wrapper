@@ -37,6 +37,11 @@ use tungstenite::handshake::server::{ErrorResponse, Request as WsRequest, Respon
 use tungstenite::http::{HeaderValue, StatusCode};
 use tungstenite::{Error as WsError, Message as WsMessage};
 
+#[path = "codex_account/markers.rs"]
+mod markers;
+
+use markers::{current_machine, read_marker, set_marker};
+
 #[derive(Parser, Debug)]
 #[command(name = "codex-account")]
 #[command(
@@ -1186,51 +1191,12 @@ impl Env {
     }
 }
 
-fn read_marker(path: &Path) -> Option<String> {
-    fs::read_to_string(path)
-        .ok()
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty())
-}
-
 fn active_account(env: &Env) -> Option<String> {
     read_marker(&env.active_account_file).or_else(|| read_marker(&env.legacy_last_account_file))
 }
 
 fn touched_account(env: &Env) -> Option<String> {
     read_marker(&env.touched_account_file)
-}
-
-fn set_marker(path: &Path, value: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, format!("{value}\n"))?;
-    Ok(())
-}
-
-fn current_machine() -> String {
-    env::var("CDX_MACHINE_ID")
-        .ok()
-        .or_else(|| {
-            hostname::get()
-                .ok()
-                .and_then(|name| name.into_string().ok())
-        })
-        .unwrap_or_else(|| "unknown-machine".to_string())
-        .trim()
-        .to_ascii_lowercase()
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string()
 }
 
 fn read_metadata(path: &Path) -> Metadata {
