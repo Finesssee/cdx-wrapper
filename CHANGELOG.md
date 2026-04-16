@@ -8,6 +8,16 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — account-listing truth path
+  (`list_accounts`, `physical_account_metas`, `resolved_account_metas`,
+  `visible_account_names`, `rendered_display_name`,
+  `resolve_saved_account`, `resolve_account_via_cliproxy`,
+  `resolve_account`, `display_name`) moves into a new
+  `src/bin/codex_account/accounts.rs` sibling module. No behavior
+  change.
+
+### Changed
+
 - `codex-account`: continue A1 split — lane-coordinator cluster
   (`should_inherit_sibling_scope`, `canonical_lane_sibling`,
   `inherit_canonical_lane_metadata`, `choose_visible_account_meta`,
