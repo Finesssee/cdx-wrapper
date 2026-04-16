@@ -8,6 +8,15 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — interactive picker cluster
+  (`build_picker_state`, `pick_account_interactive`,
+  `resolve_picker_row_account`) moves into a new
+  `src/bin/codex_account/picker_interactive.rs` sibling module.
+  The existing `picker.rs` stays focused on routing-memory and
+  label helpers. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — picker prompt primitives
   (`prompt_line`, `confirm_prompt`) move into a new
   `src/bin/codex_account/prompt.rs` sibling module. No behavior
