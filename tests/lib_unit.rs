@@ -9,8 +9,9 @@ use std::fs;
 use std::sync::Mutex;
 
 use cdx_wrapper::app_server::{
-    AppServerAccountSnapshot, AppServerProbeRecord, AppServerRateLimitSnapshot, default_cache_dir,
-    instance_path, load_probe, probe_path, probes_dir, write_probe,
+    AppServerAccountSnapshot, AppServerInstanceLedger, AppServerProbeRecord,
+    AppServerRateLimitSnapshot, default_cache_dir, instance_path, instances_dir, load_instances,
+    load_probe, probe_path, probes_dir, write_instance, write_probe,
 };
 use cdx_wrapper::{ShellKind, default_base_home, ensure_owner_only_file};
 use tempfile::TempDir;
@@ -203,4 +204,96 @@ fn load_probe_returns_none_for_missing_file() {
     let tmp = TempDir::new().unwrap();
     let missing = tmp.path().join("does-not-exist.v1.json");
     assert!(load_probe(&missing).unwrap().is_none());
+}
+
+#[test]
+fn default_cache_dir_honors_xdg_cache_home_over_base_home() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let tmp = TempDir::new().unwrap();
+    let xdg = tmp.path().join("xdg");
+    let guard = EnvGuard::capture(&["CODEX_APP_SERVER_CACHE_DIR", "XDG_CACHE_HOME"]);
+    guard.remove("CODEX_APP_SERVER_CACHE_DIR");
+    guard.set("XDG_CACHE_HOME", xdg.to_str().unwrap());
+    let cache = default_cache_dir(tmp.path());
+    assert_eq!(cache, xdg.join("codex-account-tracking").join("app-server"));
+}
+
+#[test]
+fn load_probe_errors_on_corrupt_json() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("bad.v1.json");
+    fs::write(&path, "{not-json").unwrap();
+    let err = load_probe(&path).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("failed to parse probe"),
+        "unexpected error: {err:#}"
+    );
+}
+
+#[test]
+fn load_probe_recovers_stale_temp_sidecar() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("probe.v1.json");
+    let probe = AppServerProbeRecord {
+        version: 1,
+        source: "test".into(),
+        ..Default::default()
+    };
+    write_probe(&path, &probe).unwrap();
+    // leave a stray *.tmp.* sidecar — the probe reader should ignore it.
+    let stray = tmp.path().join("probe.v1.json.tmp.123");
+    fs::write(&stray, "garbage").unwrap();
+    let loaded = load_probe(&path).unwrap().expect("probe should exist");
+    assert_eq!(loaded.version, 1);
+}
+
+#[test]
+fn load_instances_returns_empty_when_dir_missing() {
+    let tmp = TempDir::new().unwrap();
+    let ledgers = load_instances(tmp.path()).unwrap();
+    assert!(ledgers.is_empty());
+}
+
+#[test]
+fn load_instances_round_trips_written_ledger() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let tmp = TempDir::new().unwrap();
+    let guard = EnvGuard::capture(&["CODEX_APP_SERVER_CACHE_DIR", "XDG_CACHE_HOME"]);
+    guard.remove("CODEX_APP_SERVER_CACHE_DIR");
+    guard.remove("XDG_CACHE_HOME");
+
+    let ledger = AppServerInstanceLedger {
+        version: 1,
+        source: "test".into(),
+        instance_id: "inst-1".into(),
+        managed: true,
+        ..Default::default()
+    };
+    let path = instance_path(tmp.path(), "inst-1");
+    write_instance(&path, &ledger).unwrap();
+
+    // Also drop a non-JSON file in the dir; loader should skip it.
+    let junk = instances_dir(tmp.path()).join("README");
+    fs::write(&junk, "skip me").unwrap();
+
+    let ledgers = load_instances(tmp.path()).unwrap();
+    assert_eq!(ledgers.len(), 1);
+    assert_eq!(ledgers[0].instance_id, "inst-1");
+    assert!(ledgers[0].managed);
+}
+
+#[test]
+fn probes_and_instances_dirs_are_distinct_siblings() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let tmp = TempDir::new().unwrap();
+    let guard = EnvGuard::capture(&["CODEX_APP_SERVER_CACHE_DIR", "XDG_CACHE_HOME"]);
+    guard.remove("CODEX_APP_SERVER_CACHE_DIR");
+    guard.remove("XDG_CACHE_HOME");
+
+    let p = probes_dir(tmp.path());
+    let i = instances_dir(tmp.path());
+    assert_ne!(p, i);
+    assert_eq!(p.parent(), i.parent());
+    assert_eq!(p.file_name().unwrap(), "probes");
+    assert_eq!(i.file_name().unwrap(), "instances");
 }
