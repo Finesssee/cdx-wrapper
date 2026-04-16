@@ -30,16 +30,19 @@ use cdx_wrapper::{
 use chrono::{DateTime, Local, Utc};
 use clap::{CommandFactory, Parser, Subcommand};
 use regex::Regex;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tungstenite::accept_hdr;
 use tungstenite::handshake::server::{ErrorResponse, Request as WsRequest, Response as WsResponse};
 use tungstenite::http::{HeaderValue, StatusCode};
 use tungstenite::{Error as WsError, Message as WsMessage};
 
+#[path = "codex_account/cliproxy_usage.rs"]
+mod cliproxy_usage;
 #[path = "codex_account/markers.rs"]
 mod markers;
 
+use cliproxy_usage::{CliproxyUsageAccount, CliproxyUsageSnapshot, CliproxyUsageWindow};
 use markers::{current_machine, read_marker, set_marker};
 
 #[derive(Parser, Debug)]
@@ -692,86 +695,6 @@ struct AccountRecord {
     routing_live_pressure_score: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
     routing_score_summary: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct CliproxyUsageSnapshot {
-    #[serde(default)]
-    _snapshot_at: String,
-    #[serde(default)]
-    accounts: Vec<CliproxyUsageAccount>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct CliproxyUsageAccount {
-    #[serde(default, deserialize_with = "deserialize_string_or_default")]
-    identity: String,
-    #[serde(default, deserialize_with = "deserialize_string_or_default")]
-    _account_id: String,
-    #[serde(default, deserialize_with = "deserialize_string_or_default")]
-    email: String,
-    #[serde(default, deserialize_with = "deserialize_string_or_default")]
-    label: String,
-    #[serde(default, deserialize_with = "deserialize_string_or_default")]
-    source_account: String,
-    #[serde(default, deserialize_with = "deserialize_string_or_default")]
-    _expired: String,
-    #[serde(default, deserialize_with = "deserialize_cliproxy_quota_or_default")]
-    quota: CliproxyUsageQuota,
-    #[serde(
-        default,
-        rename = "planType",
-        deserialize_with = "deserialize_string_or_default"
-    )]
-    plan_type: String,
-    #[serde(
-        default,
-        rename = "planTier",
-        deserialize_with = "deserialize_string_or_default"
-    )]
-    plan_tier: String,
-    #[serde(default)]
-    alerts: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct CliproxyUsageQuota {
-    #[serde(default)]
-    allowed: Option<bool>,
-    #[serde(default)]
-    limit_reached: Option<bool>,
-    #[serde(default)]
-    plan_type: Option<String>,
-    #[serde(default)]
-    plan_tier: Option<String>,
-    #[serde(default)]
-    primary_window: Option<CliproxyUsageWindow>,
-    #[serde(default)]
-    secondary_window: Option<CliproxyUsageWindow>,
-}
-
-fn deserialize_cliproxy_quota_or_default<'de, D>(
-    deserializer: D,
-) -> std::result::Result<CliproxyUsageQuota, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(Option::<CliproxyUsageQuota>::deserialize(deserializer)?.unwrap_or_default())
-}
-
-fn deserialize_string_or_default<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct CliproxyUsageWindow {
-    #[serde(default)]
-    remaining_percent: Option<i64>,
-    #[serde(default)]
-    _reset_at: String,
 }
 
 #[derive(Clone, Debug)]

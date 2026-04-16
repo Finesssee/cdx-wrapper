@@ -8,6 +8,14 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split by lifting `CliproxyUsage{Snapshot,Account,
+  Quota,Window}` plus the `deserialize_string_or_default` and
+  `deserialize_cliproxy_quota_or_default` helpers into
+  `src/bin/codex_account/cliproxy_usage.rs`. Adds 4 unit tests covering null
+  tolerance and full-snapshot deserialization. No behavior change.
+
+### Changed
+
 - `codex-account`: begin A1 monolith split by extracting marker/machine helpers
   (`read_marker`, `set_marker`, `current_machine`) into
   `src/bin/codex_account/markers.rs`. Adds 3 unit tests covering trim/empty
