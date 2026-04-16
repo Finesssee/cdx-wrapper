@@ -297,3 +297,33 @@ fn probes_and_instances_dirs_are_distinct_siblings() {
     assert_eq!(p.file_name().unwrap(), "probes");
     assert_eq!(i.file_name().unwrap(), "instances");
 }
+
+#[test]
+fn load_instances_skips_corrupt_ledgers_without_blanking_others() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let tmp = TempDir::new().unwrap();
+    let guard = EnvGuard::capture(&["CODEX_APP_SERVER_CACHE_DIR", "XDG_CACHE_HOME"]);
+    guard.remove("CODEX_APP_SERVER_CACHE_DIR");
+    guard.remove("XDG_CACHE_HOME");
+
+    let good = AppServerInstanceLedger {
+        version: 1,
+        source: "ok".into(),
+        instance_id: "good-1".into(),
+        managed: true,
+        ..Default::default()
+    };
+    let good_path = instance_path(tmp.path(), "good-1");
+    write_instance(&good_path, &good).unwrap();
+
+    let bad_path = instance_path(tmp.path(), "bad-1");
+    fs::write(&bad_path, "{this is not valid json").unwrap();
+
+    let ledgers = load_instances(tmp.path()).unwrap();
+    assert_eq!(
+        ledgers.len(),
+        1,
+        "corrupt ledger must not blank the good one"
+    );
+    assert_eq!(ledgers[0].instance_id, "good-1");
+}

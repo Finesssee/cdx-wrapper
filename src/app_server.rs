@@ -147,16 +147,42 @@ pub fn load_instances(base_home: &Path) -> Result<Vec<AppServerInstanceLedger>> 
         return Ok(ledgers);
     };
     for entry in entries {
-        let entry = entry?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                eprintln!(
+                    "warning: skipping unreadable ledger entry in {}: {err}",
+                    dir.display()
+                );
+                continue;
+            }
+        };
         let path = entry.path();
         if path.extension().and_then(|value| value.to_str()) != Some("json") {
             continue;
         }
-        let text = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        let ledger = serde_json::from_str::<AppServerInstanceLedger>(&text)
-            .with_context(|| format!("failed to parse ledger {}", path.display()))?;
-        ledgers.push(ledger);
+        // A single corrupt or torn ledger must not blank the whole usage view.
+        // Warn and move on; callers aggregate across remaining ledgers.
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) => {
+                eprintln!(
+                    "warning: skipping unreadable ledger {}: {err}",
+                    path.display()
+                );
+                continue;
+            }
+        };
+        match serde_json::from_str::<AppServerInstanceLedger>(&text) {
+            Ok(ledger) => ledgers.push(ledger),
+            Err(err) => {
+                eprintln!(
+                    "warning: skipping malformed ledger {}: {err}",
+                    path.display()
+                );
+                continue;
+            }
+        }
     }
     Ok(ledgers)
 }
@@ -199,14 +225,18 @@ mod tests {
     }
 
     #[test]
-    fn load_instances_surfaces_invalid_ledgers() {
+    fn load_instances_skips_invalid_ledgers_without_erroring() {
         let base = temp_base("invalid-ledger");
         let path = instance_path(&base, "broken");
         fs::create_dir_all(path.parent().expect("instances dir")).expect("mkdir");
         fs::write(&path, "{not-json}\n").expect("write invalid ledger");
 
-        let err = load_instances(&base).expect_err("invalid ledger should fail");
-        assert!(err.to_string().contains("failed to parse ledger"));
+        // A single malformed ledger must not blank the whole usage view or
+        // error out; load_instances should tolerate it and return the
+        // successfully-parsed remainder (empty here, since only the bad
+        // file exists).
+        let ledgers = load_instances(&base).expect("invalid ledger should be skipped");
+        assert!(ledgers.is_empty());
 
         let _ = fs::remove_dir_all(base);
     }
