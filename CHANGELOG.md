@@ -8,6 +8,16 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — account-home provisioning
+  (`ensure_shared_config`, `ensure_shared_runtime_home`,
+  `preferred_interactive_shell`, `ensure_account_shell_zdotdir`,
+  `ensure_account_shell_bashrc`) moves into a new
+  `src/bin/codex_account/account_home.rs` sibling module. `Env` and
+  its path fields are promoted to `pub(crate)` so sibling modules can
+  read them. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — shared-symlink helpers
   (`read_link_target`, `ensure_shared_file_link`,
   `ensure_optional_shared_dir_link`, `ensure_optional_shared_file_link`,
