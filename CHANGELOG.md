@@ -6,6 +6,13 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ## [Unreleased]
 
+### Changed
+- Extracted shell-init templates (`codex_shell_init`, `droid_shell_init`,
+  and their four private POSIX/PowerShell renderers) out of `src/lib.rs`
+  into a dedicated `src/shell_init.rs` module. `lib.rs` re-exports the
+  two public entry points so existing call sites keep working unchanged.
+  This is the first of the planned Track A extractions.
+
 ### Added
 - `LICENSE` (MIT) and `license = "MIT"` in `Cargo.toml`.
 - `rust-toolchain.toml` pinning the toolchain to stable with `clippy` + `rustfmt`.
