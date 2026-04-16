@@ -53,6 +53,8 @@ mod markers;
 mod metadata;
 #[path = "codex_account/picker.rs"]
 mod picker;
+#[path = "codex_account/prewarm_state.rs"]
+mod prewarm_state;
 #[path = "codex_account/quota_cache.rs"]
 mod quota_cache;
 #[path = "codex_account/quota_evidence.rs"]
@@ -89,6 +91,10 @@ use picker::{
 };
 #[cfg(test)]
 use picker::{RoutingAccountMemory, RoutingMemory, save_routing_memory};
+use prewarm_state::{
+    quota_prewarm_recent, quota_prewarm_state_path, runtime_cleanup_recent,
+    runtime_cleanup_state_path,
+};
 use quota_cache::{quota_cache_candidate_score, quota_cache_file, quota_cache_is_fresh};
 use quota_evidence::{
     CachedQuotaMatchKind, CachedQuotaSummary, evidence_rank, evidence_tag, match_kind_is_verified,
@@ -7464,66 +7470,6 @@ fn auto_import_cliproxy_new_accounts(
 ) -> Result<Vec<CliproxyImportRow>> {
     let (_, rows) = collect_cliproxy_import_rows(env, true, &account_filters)?;
     Ok(rows)
-}
-
-fn quota_prewarm_cooldown_seconds() -> i64 {
-    env::var("CODEX_QUOTA_PREWARM_COOLDOWN_SECONDS")
-        .ok()
-        .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(20)
-}
-
-fn runtime_cleanup_cooldown_seconds() -> i64 {
-    env::var("CODEX_RUNTIME_CLEANUP_COOLDOWN_SECONDS")
-        .ok()
-        .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(45)
-}
-
-fn quota_prewarm_state_path(env: &Env) -> PathBuf {
-    env.global_cache_dir.join("quota-prewarm.json")
-}
-
-fn runtime_cleanup_state_path(env: &Env) -> PathBuf {
-    env.global_cache_dir.join("runtime-cleanup.json")
-}
-
-fn load_quota_prewarm_state(path: &Path) -> Option<QuotaPrewarmState> {
-    let contents = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&contents).ok()
-}
-
-fn load_runtime_cleanup_state(path: &Path) -> Option<RuntimeCleanupState> {
-    let contents = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&contents).ok()
-}
-
-fn quota_prewarm_recent(path: &Path) -> bool {
-    let Some(state) = load_quota_prewarm_state(path) else {
-        return false;
-    };
-    let Some(started_at) = parse_rfc3339_utc(&state.started_at) else {
-        return false;
-    };
-    Utc::now()
-        .signed_duration_since(started_at)
-        .num_seconds()
-        .max(0)
-        < quota_prewarm_cooldown_seconds()
-}
-
-fn runtime_cleanup_recent(path: &Path) -> bool {
-    let Some(state) = load_runtime_cleanup_state(path) else {
-        return false;
-    };
-    let Some(started_at) = parse_rfc3339_utc(&state.started_at) else {
-        return false;
-    };
-    Utc::now()
-        .signed_duration_since(started_at)
-        .num_seconds()
-        .max(0)
-        < runtime_cleanup_cooldown_seconds()
 }
 
 fn maybe_start_runtime_cleanup(env: &Env, trigger_source: &str) -> Result<bool> {

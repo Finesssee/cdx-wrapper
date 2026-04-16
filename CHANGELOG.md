@@ -8,6 +8,18 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — quota-prewarm / runtime-cleanup
+  cooldown + state loaders move into a new
+  `src/bin/codex_account/prewarm_state.rs` sibling module:
+  `quota_prewarm_cooldown_seconds`, `runtime_cleanup_cooldown_seconds`,
+  `quota_prewarm_state_path`, `runtime_cleanup_state_path`,
+  `load_quota_prewarm_state`, `load_runtime_cleanup_state`,
+  `quota_prewarm_recent`, and `runtime_cleanup_recent`. Adds 1 unit
+  test covering the missing-path branch of the `_recent` helpers. No
+  behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — cli-proxy-plus path discovery
   helpers (`cliproxy_repo_home`, `cliproxy_state_home`,
   `cliproxy_auth_home`, `cliproxy_auth_dir`, `cli_proxy_api_auth_dir`,
