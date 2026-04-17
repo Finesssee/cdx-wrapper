@@ -1,14 +1,19 @@
 use std::env;
 use std::ffi::OsString;
+#[cfg(test)]
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
 #[cfg(test)]
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 #[cfg(test)]
 use base64::Engine as _;
+#[cfg(test)]
+use cdx_wrapper::app_server::now_rfc3339;
 #[cfg(test)]
 use cdx_wrapper::app_server::{
     AppServerAccountSnapshot, AppServerInstanceLedger, instance_path, write_instance,
@@ -22,14 +27,12 @@ use cdx_wrapper::provider_env::scrub_provider_env;
 #[cfg(test)]
 use cdx_wrapper::provider_env::{PRESERVE_PROVIDER_ENV_FLAG, SCRUBBED_PROVIDER_ENV_VARS};
 use cdx_wrapper::{
-    ShellKind,
-    app_server::now_rfc3339,
-    codex_shell_init, default_base_home, resolve_real_codex_bin,
-    runtime_health::{CleanupMode, RuntimeHealthReport},
+    ShellKind, codex_shell_init, default_base_home, resolve_real_codex_bin,
+    runtime_health::CleanupMode,
 };
-use chrono::{DateTime, Utc};
+#[cfg(test)]
+use chrono::Utc;
 use clap::{CommandFactory, Parser, Subcommand};
-use regex::Regex;
 #[allow(unused_imports)]
 use serde_json::{Value, json};
 
@@ -61,6 +64,8 @@ mod env_command;
 mod install;
 #[path = "codex_account/lane_coord.rs"]
 mod lane_coord;
+#[path = "codex_account/launch.rs"]
+mod launch;
 #[path = "codex_account/markers.rs"]
 mod markers;
 #[path = "codex_account/metadata.rs"]
@@ -112,8 +117,7 @@ use app_server_rpc::{
     update_ledger_from_server_message,
 };
 use binaries::{
-    binary_name, codex_session_binary, current_binary, detect_repo_root, find_rust_binary,
-    legacy_wrapper_path,
+    binary_name, current_binary, detect_repo_root, find_rust_binary, legacy_wrapper_path,
 };
 #[cfg(test)]
 use cliproxy_import::{
@@ -133,13 +137,12 @@ use commands::{
     run_quota, run_session_passthrough, run_status, run_usage, set_favorite, set_label, set_note,
 };
 use doctor::{doctor_json, run_audit, run_doctor_text};
+use dto::AccountRecord;
+use dto::WorkspaceHint;
 #[cfg(test)]
 use dto::account_record_quota_rank;
 #[cfg(test)]
 use dto::collapse_duplicate_account_records;
-use dto::{
-    AccountRecord, QuotaPrewarmState, RuntimeCleanupState, SmartResumeCandidate, WorkspaceHint,
-};
 use env_command::codex_env_command;
 use install::{InstallArgs, install, uninstall};
 #[cfg(test)]
@@ -153,44 +156,42 @@ use lane_coord::{
 use markers::set_marker;
 #[cfg(test)]
 use metadata::MetadataEntitlement;
-use metadata::{
-    Metadata, metadata_identity_key, metadata_lane_key, normalize_lane_key, read_metadata,
-};
+use metadata::{Metadata, metadata_lane_key, normalize_lane_key};
+#[cfg(test)]
+use metadata::{metadata_identity_key, read_metadata};
 #[cfg(test)]
 use picker::load_routing_memory;
-use picker::{PickerRow, touch_routing_memory_on_launch, update_routing_memory_for_exit_code};
 #[cfg(test)]
 use picker::{RoutingAccountMemory, RoutingMemory, save_routing_memory};
-use picker_interactive::{build_picker_state, pick_account_interactive};
+#[cfg(test)]
+use picker::{touch_routing_memory_on_launch, update_routing_memory_for_exit_code};
+#[cfg(test)]
+use picker_interactive::build_picker_state;
+use picker_interactive::pick_account_interactive;
 #[cfg(test)]
 use pressure::{combined_pressure_score, render_combined_pressure_summary};
-use prewarm_state::{
-    quota_prewarm_recent, quota_prewarm_state_path, runtime_cleanup_recent,
-    runtime_cleanup_state_path,
-};
 #[cfg(test)]
 use probe::build_app_server_usage_report;
 use probe::{
-    AppServerUsageAccountRow, app_server_quota_summary_from_probe,
-    cached_or_missing_app_server_probe, refresh_app_server_probe, run_app_server_discover_command,
+    AppServerUsageAccountRow, refresh_app_server_probe, run_app_server_discover_command,
     run_app_server_probe_command, run_app_server_usage_command,
 };
+#[cfg(test)]
+use probe::{app_server_quota_summary_from_probe, cached_or_missing_app_server_probe};
 #[cfg(test)]
 use probe::{
     probe_is_fresh, test_set_account_list_probe_refresh_override, update_metadata_from_probe,
 };
 #[cfg(test)]
 use quota_cache::{account_cached_quota_state, find_cached_quota_row};
-use quota_cache::{
-    cached_quota_summary, quota_cache_candidate_score, quota_cache_file, quota_cache_is_fresh,
-};
+use quota_cache::{cached_quota_summary, quota_cache_candidate_score, quota_cache_file};
 #[cfg(test)]
 use quota_evidence::CachedQuotaMatchKind;
 use quota_evidence::CachedQuotaSummary;
 use shared_auth::reconcile_login_account;
 use state::{
-    active_account, auth_summary_rows, ensure_home, janitor_status, join_args, latest_marker,
-    mcp_report, queue_post_run, runtime_health_report, session_summary, touched_account,
+    active_account, auth_summary_rows, ensure_home, janitor_status, join_args, mcp_report,
+    runtime_health_report, session_summary, touched_account,
 };
 #[cfg(test)]
 use symlinks::read_link_target;
@@ -199,7 +200,6 @@ use tool_paths::{quota_tool, usage_tool};
 use usage_summary::render_usage_summary_text;
 #[cfg(test)]
 use usage_summary::{UsageSummary, usage_summary_from_rows};
-use ws_bridge::run_app_server_command;
 #[cfg(test)]
 use ws_bridge::{
     AppServerWsAuth, app_server_ws_bridge_config, rewrite_app_server_args_for_stdio,
@@ -575,7 +575,7 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Some(Commands::Panel) => {
-            let _ = maybe_start_quota_prewarm(&env);
+            let _ = launch::maybe_start_quota_prewarm(&env);
             run_panel(&env)
         }
         Some(Commands::Doctor { json }) => {
@@ -593,9 +593,9 @@ fn run() -> Result<ExitCode> {
         Some(Commands::Quota { args }) => run_quota(&env, args),
         Some(Commands::Usage { args }) => run_usage(&env, args),
         Some(Commands::McpStatus { args }) => run_session_passthrough(&env, "mcp-status", args),
-        Some(Commands::Cleanup { args }) => run_cleanup(&env, args),
+        Some(Commands::Cleanup { args }) => launch::run_cleanup(&env, args),
         Some(Commands::RuntimeCleanup { quiet }) => {
-            run_runtime_cleanup(&env, quiet)?;
+            launch::run_runtime_cleanup(&env, quiet)?;
             Ok(ExitCode::SUCCESS)
         }
         Some(Commands::SyncSessionNames { refresh_bad }) => {
@@ -620,8 +620,8 @@ fn run() -> Result<ExitCode> {
         Some(Commands::Status { account }) => run_status(&env, &account),
         Some(Commands::Pick { args }) => run_pick(&env, args),
         Some(Commands::RepickResume { args }) => run_repick_resume(&env, args),
-        Some(Commands::SmartResume { args }) => run_smart_resume(&env, args),
-        Some(Commands::Resume { account, args }) => run_resume(&env, &account, args),
+        Some(Commands::SmartResume { args }) => launch::run_smart_resume(&env, args),
+        Some(Commands::Resume { account, args }) => launch::run_resume(&env, &account, args),
         Some(Commands::Sessions { account }) => run_sessions(&env, account.as_deref()),
         Some(Commands::Login {
             browser,
@@ -725,10 +725,10 @@ fn run() -> Result<ExitCode> {
                 if first == "app-server" {
                     let account = active_account(&env)
                         .ok_or_else(|| anyhow!("no active account recorded yet"))?;
-                    return run_codex_command(&env, &account, None, true, &args);
+                    return launch::run_codex_command(&env, &account, None, true, &args);
                 }
                 if !first.starts_with('-') && resolve_account(&env, &first).is_ok() {
-                    return run_codex_command(&env, &first, None, true, &args[1..]);
+                    return launch::run_codex_command(&env, &first, None, true, &args[1..]);
                 }
             }
             fallback_to_legacy(&env, args)
@@ -742,434 +742,16 @@ fn run() -> Result<ExitCode> {
     }
 }
 
-fn emit_runtime_cleanup_notice(
-    report: &RuntimeHealthReport,
-    quiet: bool,
-    json_output: bool,
-    to_stderr: bool,
-) {
-    if quiet || json_output || !report.changed() {
-        return;
-    }
-    let message = format!(
-        "WARN  runtime-cleanup: killed {} stale group(s), pruned {} broken helper dir(s)",
-        report.stale_groups_killed, report.broken_helper_dirs_pruned
-    );
-    if to_stderr {
-        eprintln!("{message}");
-    } else {
-        println!("{message}");
-    }
-}
-
-fn run_cleanup(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
-    let quiet = args.iter().any(|arg| arg == "--quiet");
-    let json_output = args.iter().any(|arg| arg == "--json");
-    if env.root.exists() {
-        for entry in fs::read_dir(&env.root)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir()
-                && entry.file_name().to_string_lossy().starts_with(".pending.")
-            {
-                fs::remove_dir_all(entry.path())?;
-            }
-        }
-    }
-    let runtime = runtime_health_report(env, CleanupMode::Mutate);
-    emit_runtime_cleanup_notice(&runtime, quiet, json_output, false);
-    run_session_passthrough(env, "cleanup-stale-mcp", args)
-}
-
-fn run_runtime_cleanup(env: &Env, quiet: bool) -> Result<()> {
-    let runtime = runtime_health_report(env, CleanupMode::Mutate);
-    emit_runtime_cleanup_notice(&runtime, quiet, false, true);
-    Ok(())
-}
-
-fn run_codex_command(
-    env: &Env,
-    account: &str,
-    explicit_session_id: Option<&str>,
-    remember_active: bool,
-    args: &[OsString],
-) -> Result<ExitCode> {
-    let resolved = resolve_account(env, account)?;
-    if args
-        .first()
-        .is_some_and(|arg| arg.to_string_lossy().as_ref() == "app-server")
-    {
-        return run_app_server_command(env, &resolved, remember_active, args);
-    }
-    if remember_active {
-        set_marker(&env.active_account_file, &resolved)?;
-    }
-    set_marker(&env.touched_account_file, &resolved)?;
-    let _ = touch_routing_memory_on_launch(env, &resolved);
-    let _ = maybe_start_runtime_cleanup(env, "launch");
-    let _ = run_session_passthrough(env, "canonicalize-rollout-paths", Vec::<OsString>::new())?;
-    let _ = run_session_passthrough(
-        env,
-        "cleanup-stale-mcp",
-        vec![
-            OsString::from("--quiet"),
-            OsString::from("--trigger-source"),
-            OsString::from("launch"),
-        ],
-    )?;
-    let before_marker = latest_marker(env)?;
-    let status = codex_env_command(env, &resolved)?.args(args).status()?;
-    mark_account_used(env, &resolved)?;
-    let _ = update_routing_memory_for_exit_code(env, &resolved, status.code());
-    queue_post_run(
-        env,
-        &resolved,
-        &before_marker,
-        explicit_session_id.unwrap_or_default(),
-    )?;
-    Ok(exit_code(status.code()))
-}
-
-fn prepare_account_launch(env: &Env, account: &str, remember_active: bool) -> Result<()> {
-    if remember_active {
-        set_marker(&env.active_account_file, account)?;
-    }
-    set_marker(&env.touched_account_file, account)?;
-    let _ = touch_routing_memory_on_launch(env, account);
-    let _ = maybe_start_runtime_cleanup(env, "launch");
-    let _ = run_session_passthrough(env, "canonicalize-rollout-paths", Vec::<OsString>::new())?;
-    let _ = run_session_passthrough(
-        env,
-        "cleanup-stale-mcp",
-        vec![
-            OsString::from("--quiet"),
-            OsString::from("--trigger-source"),
-            OsString::from("launch"),
-        ],
-    )?;
-    Ok(())
-}
-
-fn finish_account_launch(env: &Env, account: &str) -> Result<()> {
-    mark_account_used(env, account)
-}
-
-fn value_as_i64(value: &Value) -> Option<i64> {
-    value
-        .as_i64()
-        .or_else(|| value.as_f64().map(|value| value as i64))
-}
-
-fn value_as_u64(value: &Value) -> Option<u64> {
-    value
-        .as_u64()
-        .or_else(|| value.as_i64().map(|value| value.max(0) as u64))
-}
-
-fn value_to_compact_string(value: &Value) -> String {
-    if let Some(text) = value.as_str() {
-        return text.to_string();
-    }
-    serde_json::to_string(value).unwrap_or_else(|_| "unknown".to_string())
-}
-
-fn epoch_seconds_to_rfc3339(value: i64) -> Option<String> {
-    chrono::DateTime::<Utc>::from_timestamp(value, 0).map(|time| time.to_rfc3339())
-}
-
-fn parse_rfc3339_utc(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|value| value.with_timezone(&Utc))
-}
-
-fn resolve_resume_target_id(env: &Env, target: &str) -> Result<String> {
-    let output = Command::new(codex_session_binary(env)?)
-        .arg("resolve-target")
-        .arg(target)
-        .output()?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-    } else {
-        Ok(String::new())
-    }
-}
-
-fn is_full_session_id(target: &str) -> bool {
-    Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-        .expect("valid full session id regex")
-        .is_match(target)
-}
-
-fn resolve_pinned_resume(env: &Env, target: &str) -> Result<Option<(String, String)>> {
-    let output = Command::new(codex_session_binary(env)?)
-        .arg("resolve-pinned")
-        .arg(target)
-        .output()?;
-    if !output.status.success() {
-        return Ok(None);
-    }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let mut parts = text.splitn(2, '\t');
-    let session_id = parts.next().unwrap_or_default().to_string();
-    let account = parts.next().unwrap_or_default().to_string();
-    if session_id.is_empty() || account.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some((session_id, account)))
-    }
-}
-
-fn maybe_start_runtime_cleanup(env: &Env, trigger_source: &str) -> Result<bool> {
-    let binary = env::current_exe().context("resolve codex-account binary for runtime cleanup")?;
-    maybe_start_runtime_cleanup_with_binary(env, &binary, trigger_source)
-}
-
-fn maybe_start_runtime_cleanup_with_binary(
-    env: &Env,
-    binary: &Path,
-    trigger_source: &str,
-) -> Result<bool> {
-    let state_path = runtime_cleanup_state_path(env);
-    if runtime_cleanup_recent(&state_path) {
-        return Ok(false);
-    }
-    if let Some(parent) = state_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let mut command = Command::new(binary);
-    command
-        .arg("runtime-cleanup")
-        .arg("--quiet")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    let Ok(child) = command.spawn() else {
-        return Ok(false);
-    };
-    let state = RuntimeCleanupState {
-        started_at: now_rfc3339(),
-        pid: Some(child.id()),
-        trigger_source: trigger_source.to_string(),
-    };
-    fs::write(
-        &state_path,
-        format!("{}\n", serde_json::to_string_pretty(&state)?),
-    )?;
-    Ok(true)
-}
-
-fn maybe_start_quota_prewarm(env: &Env) -> Result<bool> {
-    let Some(quota_bin) = quota_tool() else {
-        return Ok(false);
-    };
-    if !quota_bin.exists() {
-        return Ok(false);
-    }
-    let Some(cache_path) = quota_cache_file() else {
-        return Ok(false);
-    };
-    if quota_cache_is_fresh(&cache_path) {
-        return Ok(false);
-    }
-
-    let state_path = quota_prewarm_state_path(env);
-    if quota_prewarm_recent(&state_path) {
-        return Ok(false);
-    }
-    if let Some(parent) = state_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let mut command = Command::new(&quota_bin);
-    command
-        .arg("--all")
-        .arg("--json")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    let Ok(child) = command.spawn() else {
-        return Ok(false);
-    };
-    let state = QuotaPrewarmState {
-        started_at: now_rfc3339(),
-        pid: Some(child.id()),
-    };
-    fs::write(
-        &state_path,
-        format!("{}\n", serde_json::to_string_pretty(&state)?),
-    )?;
-    Ok(true)
-}
-
-fn should_use_active_account_for_smart_resume(env: &Env, account: &str) -> Result<bool> {
-    let summary = cached_or_missing_app_server_probe(env, account)
-        .as_ref()
-        .and_then(app_server_quota_summary_from_probe)
-        .map(Some)
-        .unwrap_or(cached_quota_summary(env, account)?);
-    Ok(summary.as_ref().is_some_and(|summary| {
-        matches!(summary.state.as_str(), "OK" | "WARN")
-            && matches!(
-                summary.evidence_level.as_str(),
-                "app_server_live" | "live_verified" | "fallback_verified"
-            )
-    }))
-}
-
-fn smart_resume_candidate_from_row(row: &PickerRow) -> Option<SmartResumeCandidate> {
-    if !row.smart_resume_eligible {
-        return None;
-    }
-    let state_rank = match row.state.as_str() {
-        "OK" => 0,
-        "WARN" => 1,
-        _ => return None,
-    };
-    Some((
-        row.account.clone(),
-        state_rank,
-        -row.five_remaining.max(-1),
-        -row.seven_remaining.max(-1),
-        -row.learned_score,
-        -row.live_pressure_score,
-        if row.favorite { 0 } else { 1 },
-        row.acct.to_ascii_lowercase(),
-    ))
-}
-
-fn pick_best_smart_resume_candidate<I>(rows: I) -> Option<String>
-where
-    I: IntoIterator<Item = SmartResumeCandidate>,
-{
-    let mut best: Option<SmartResumeCandidate> = None;
-    for candidate in rows {
-        if best.as_ref().is_none_or(|current| {
-            candidate.1 < current.1
-                || (
-                    candidate.1,
-                    candidate.2,
-                    candidate.3,
-                    candidate.4,
-                    candidate.5,
-                    candidate.6,
-                    &candidate.7,
-                ) < (
-                    current.1, current.2, current.3, current.4, current.5, current.6, &current.7,
-                )
-        }) {
-            best = Some(candidate);
-        }
-    }
-    best.map(|candidate| candidate.0)
-}
-
-fn best_sibling_lane_for_smart_resume(env: &Env, account: &str) -> Result<Option<String>> {
-    let resolved = resolve_account(env, account)?;
-    let meta = read_metadata(&env.metadata_file(&resolved));
-    let identity_key = metadata_identity_key(&meta);
-    let lane_key = metadata_lane_key(&meta);
-    if identity_key.is_empty() {
-        return Ok(None);
-    }
-
-    let state = build_picker_state(env)?;
-    Ok(pick_best_smart_resume_candidate(
-        state
-            .rows
-            .into_iter()
-            .filter(|row| row.account != resolved)
-            .filter(|row| row.identity_key == identity_key && row.lane_key != lane_key)
-            .filter_map(|row| smart_resume_candidate_from_row(&row)),
-    ))
-}
-
-fn best_account_for_smart_resume(env: &Env) -> Result<Option<String>> {
-    let state = build_picker_state(env)?;
-    Ok(pick_best_smart_resume_candidate(
-        state
-            .rows
-            .into_iter()
-            .filter_map(|row| smart_resume_candidate_from_row(&row)),
-    ))
-}
-
-fn normalize_resume_args(env: &Env, args: &[OsString]) -> Result<(Option<String>, Vec<OsString>)> {
-    if args.is_empty() {
-        return Ok((None, Vec::new()));
-    }
-    let target = args[0].to_string_lossy().to_string();
-    if target.starts_with('-') {
-        return Ok((None, args.to_vec()));
-    }
-    let resolved = resolve_resume_target_id(env, &target)?;
-    if resolved.is_empty() {
-        if is_full_session_id(&target) {
-            bail!("unknown session id: {target}");
-        }
-        return Ok((None, args.to_vec()));
-    }
-    let mut normalized = vec![OsString::from(resolved.clone())];
-    normalized.extend_from_slice(&args[1..]);
-    Ok((Some(resolved), normalized))
-}
-
-fn run_resume(env: &Env, account: &str, args: Vec<OsString>) -> Result<ExitCode> {
-    if args.is_empty() {
-        return run_codex_command(env, account, None, true, &[OsString::from("resume")]);
-    }
-    let (explicit_session_id, normalized_args) = normalize_resume_args(env, &args)?;
-    let mut command_args = vec![OsString::from("resume")];
-    command_args.extend(normalized_args);
-    run_codex_command(
-        env,
-        account,
-        explicit_session_id.as_deref(),
-        true,
-        &command_args,
-    )
-}
-
-fn run_smart_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
-    let _ = maybe_start_quota_prewarm(env);
-    if let Some(first) = args.first() {
-        let target = first.to_string_lossy().to_string();
-        if !target.starts_with('-')
-            && let Some((session_id, account)) = resolve_pinned_resume(env, &target)?
-        {
-            let mut rest = vec![OsString::from(session_id)];
-            rest.extend_from_slice(&args[1..]);
-            return run_resume(env, &account, rest);
-        }
-    }
-    if let Some(active) = active_account(env)
-        && should_use_active_account_for_smart_resume(env, &active)?
-    {
-        return run_resume(env, &active, args);
-    }
-    if let Some(active) = active_account(env)
-        && let Some(sibling_lane) = best_sibling_lane_for_smart_resume(env, &active)?
-    {
-        return run_resume(env, &sibling_lane, args);
-    }
-    if let Some(best) = best_account_for_smart_resume(env)? {
-        return run_resume(env, &best, args);
-    }
-    run_repick_resume(env, args)
-}
-
 fn run_pick(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
-    let _ = maybe_start_quota_prewarm(env);
+    let _ = launch::maybe_start_quota_prewarm(env);
     let account = pick_account_interactive(env)?;
-    run_codex_command(env, &account, None, true, &args)
+    launch::run_codex_command(env, &account, None, true, &args)
 }
 
 fn run_repick_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
-    let _ = maybe_start_quota_prewarm(env);
+    let _ = launch::maybe_start_quota_prewarm(env);
     let account = pick_account_interactive(env)?;
-    run_resume(env, &account, args)
+    launch::run_resume(env, &account, args)
 }
 
 fn run_shell(env: &Env, account: &str) -> Result<ExitCode> {
@@ -2306,7 +1888,7 @@ mod tests {
             std::env::remove_var("CODEX_USAGE_CACHE_FILE");
         }
         assert!(
-            !should_use_active_account_for_smart_resume(&env, "demo")
+            !launch::should_use_active_account_for_smart_resume(&env, "demo")
                 .expect("no cache should fall back")
         );
 
@@ -2333,7 +1915,7 @@ mod tests {
             std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "9999");
         }
         assert!(
-            !should_use_active_account_for_smart_resume(&env, "demo")
+            !launch::should_use_active_account_for_smart_resume(&env, "demo")
                 .expect("fresh STOP should block")
         );
 
@@ -2342,7 +1924,7 @@ mod tests {
             std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "0");
         }
         assert!(
-            !should_use_active_account_for_smart_resume(&env, "demo")
+            !launch::should_use_active_account_for_smart_resume(&env, "demo")
                 .expect("stale STOP should still block")
         );
         unsafe {
@@ -2424,7 +2006,7 @@ mod tests {
             std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "9999");
         }
         assert!(
-            should_use_active_account_for_smart_resume(&env, "demo")
+            launch::should_use_active_account_for_smart_resume(&env, "demo")
                 .expect("live probe should override stale cached STOP")
         );
         unsafe {
@@ -2527,7 +2109,7 @@ mod tests {
             std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "9999");
         }
         assert_eq!(
-            best_account_for_smart_resume(&env).expect("best account"),
+            launch::best_account_for_smart_resume(&env).expect("best account"),
             Some("best".to_string())
         );
         unsafe {
@@ -2627,7 +2209,7 @@ mod tests {
         save_routing_memory(&env, &memory).expect("save memory");
 
         assert_eq!(
-            best_account_for_smart_resume(&env).expect("best account"),
+            launch::best_account_for_smart_resume(&env).expect("best account"),
             Some("beta".to_string())
         );
 
@@ -2773,7 +2355,7 @@ mod tests {
         }
 
         assert_eq!(
-            best_account_for_smart_resume(&env).expect("best account"),
+            launch::best_account_for_smart_resume(&env).expect("best account"),
             Some("calm".to_string())
         );
 
@@ -3361,7 +2943,7 @@ mod tests {
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
         assert_eq!(
-            best_account_for_smart_resume(&env).expect("best account"),
+            launch::best_account_for_smart_resume(&env).expect("best account"),
             Some("demo".to_string())
         );
         unsafe {
@@ -3414,11 +2996,11 @@ mod tests {
             std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "9999");
         }
         assert!(
-            !should_use_active_account_for_smart_resume(&env, "demo")
+            !launch::should_use_active_account_for_smart_resume(&env, "demo")
                 .expect("weak cached row should not auto-drive active account")
         );
         assert_eq!(
-            best_account_for_smart_resume(&env).expect("best account"),
+            launch::best_account_for_smart_resume(&env).expect("best account"),
             None
         );
         unsafe {
@@ -3520,7 +3102,7 @@ mod tests {
             std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "9999");
         }
         assert_eq!(
-            best_sibling_lane_for_smart_resume(&env, "demo-plus").expect("sibling lane"),
+            launch::best_sibling_lane_for_smart_resume(&env, "demo-plus").expect("sibling lane"),
             Some("demo-team".to_string())
         );
         unsafe {
@@ -3563,7 +3145,7 @@ mod tests {
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
         assert!(
-            maybe_start_quota_prewarm(&env).expect("start prewarm"),
+            launch::maybe_start_quota_prewarm(&env).expect("start prewarm"),
             "stale cache should trigger background warm"
         );
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -3574,7 +3156,7 @@ mod tests {
         );
 
         assert!(
-            !maybe_start_quota_prewarm(&env).expect("throttled prewarm"),
+            !launch::maybe_start_quota_prewarm(&env).expect("throttled prewarm"),
             "repeat call should throttle while the recent attempt is still warm"
         );
         let second = fs::read_to_string(&marker).expect("read throttled marker");
@@ -3612,7 +3194,7 @@ mod tests {
         }
 
         assert!(
-            maybe_start_runtime_cleanup_with_binary(&env, &cleanup_bin, "launch")
+            launch::maybe_start_runtime_cleanup_with_binary(&env, &cleanup_bin, "launch")
                 .expect("start runtime cleanup"),
             "first launch should start background runtime cleanup"
         );
@@ -3624,7 +3206,7 @@ mod tests {
         );
 
         assert!(
-            !maybe_start_runtime_cleanup_with_binary(&env, &cleanup_bin, "launch")
+            !launch::maybe_start_runtime_cleanup_with_binary(&env, &cleanup_bin, "launch")
                 .expect("throttled runtime cleanup"),
             "repeat call should throttle while cleanup is still warm"
         );
@@ -4572,7 +4154,7 @@ mod tests {
         unsafe {
             std::env::set_var("CLIPROXY_CODEX_USAGE_SNAPSHOT", &snapshot_path);
         }
-        let best = best_account_for_smart_resume(&env).expect("best proxy account");
+        let best = launch::best_account_for_smart_resume(&env).expect("best proxy account");
         unsafe {
             std::env::remove_var("CLIPROXY_CODEX_USAGE_SNAPSHOT");
         }
@@ -4740,7 +4322,7 @@ mod tests {
         )
         .expect("session index");
 
-        let err = normalize_resume_args(
+        let err = launch::normalize_resume_args(
             &env,
             &[OsString::from("019d5925-5ee0-72d1-8562-892a8bf7682d")],
         )
@@ -4753,9 +4335,11 @@ mod tests {
 
     #[test]
     fn detects_full_session_ids() {
-        assert!(is_full_session_id("019d5925-5ee0-72d1-8562-892a8bf7682d"));
-        assert!(!is_full_session_id("019d5925"));
-        assert!(!is_full_session_id("weekly-review"));
+        assert!(launch::is_full_session_id(
+            "019d5925-5ee0-72d1-8562-892a8bf7682d"
+        ));
+        assert!(!launch::is_full_session_id("019d5925"));
+        assert!(!launch::is_full_session_id("weekly-review"));
     }
 
     #[test]

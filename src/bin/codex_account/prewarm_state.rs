@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 
+use super::Env;
 use super::dto::{QuotaPrewarmState, RuntimeCleanupState};
-use super::{Env, parse_rfc3339_utc};
+use super::launch::parse_rfc3339_utc;
 
 pub(super) fn quota_prewarm_cooldown_seconds() -> i64 {
     env::var("CODEX_QUOTA_PREWARM_COOLDOWN_SECONDS")

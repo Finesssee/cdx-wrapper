@@ -258,17 +258,19 @@ pub(super) fn parse_rate_limits_map(
 fn parse_rate_window(value: Option<&Value>) -> Option<AppServerRateWindow> {
     let value = value?;
     let object = value.as_object()?;
-    let used_percent = object.get("usedPercent").and_then(super::value_as_i64);
+    let used_percent = object
+        .get("usedPercent")
+        .and_then(super::launch::value_as_i64);
     Some(AppServerRateWindow {
         used_percent,
         remaining_percent: used_percent.map(|value| 100 - value),
         window_duration_mins: object
             .get("windowDurationMins")
-            .and_then(super::value_as_i64),
+            .and_then(super::launch::value_as_i64),
         resets_at: object
             .get("resetsAt")
-            .and_then(super::value_as_i64)
-            .and_then(super::epoch_seconds_to_rfc3339),
+            .and_then(super::launch::value_as_i64)
+            .and_then(super::launch::epoch_seconds_to_rfc3339),
     })
 }
 
@@ -306,14 +308,18 @@ pub(super) fn parse_thread_summary(value: &Value) -> Option<AppServerThreadSumma
             .to_string(),
         source: object
             .get("source")
-            .map(super::value_to_compact_string)
+            .map(super::launch::value_to_compact_string)
             .unwrap_or_else(|| "unknown".to_string()),
         status: object
             .get("status")
-            .map(super::value_to_compact_string)
+            .map(super::launch::value_to_compact_string)
             .unwrap_or_else(|| "unknown".to_string()),
-        created_at: object.get("createdAt").and_then(super::value_as_i64),
-        updated_at: object.get("updatedAt").and_then(super::value_as_i64),
+        created_at: object
+            .get("createdAt")
+            .and_then(super::launch::value_as_i64),
+        updated_at: object
+            .get("updatedAt")
+            .and_then(super::launch::value_as_i64),
         latest_turn_id: None,
         total_tokens: 0,
     })
@@ -387,7 +393,7 @@ pub(super) fn update_ledger_from_server_message(
             let total_tokens = params
                 .get("tokenUsage")
                 .and_then(|usage| usage.get("total"))
-                .and_then(super::value_as_u64)
+                .and_then(super::launch::value_as_u64)
                 .unwrap_or_default();
             if let Some(index) = guard
                 .threads

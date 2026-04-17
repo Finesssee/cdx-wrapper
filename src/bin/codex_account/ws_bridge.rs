@@ -41,7 +41,7 @@ pub(super) fn run_app_server_command(
     remember_active: bool,
     args: &[OsString],
 ) -> Result<ExitCode> {
-    super::prepare_account_launch(env, account, remember_active)?;
+    super::launch::prepare_account_launch(env, account, remember_active)?;
     let probe = super::refresh_app_server_probe(env, account).ok();
     let ws_bridge = app_server_ws_bridge_config(args)?;
     let transport = if ws_bridge.is_some() {
@@ -85,7 +85,7 @@ pub(super) fn run_app_server_command(
         guard.exited_at = Some(now_rfc3339());
     }
     super::persist_instance_ledger(env, &ledger)?;
-    super::finish_account_launch(env, account)?;
+    super::launch::finish_account_launch(env, account)?;
     let _ = super::refresh_app_server_probe(env, account);
     Ok(code)
 }

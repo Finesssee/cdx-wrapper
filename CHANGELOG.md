@@ -8,6 +8,25 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — launch/resume cluster. A new
+  `src/bin/codex_account/launch.rs` sibling now owns
+  `emit_runtime_cleanup_notice`, `run_cleanup`, `run_runtime_cleanup`,
+  `run_codex_command`, `prepare_account_launch`, `finish_account_launch`,
+  the `value_as_i64` / `value_as_u64` / `value_to_compact_string` /
+  `epoch_seconds_to_rfc3339` / `parse_rfc3339_utc` helpers,
+  `resolve_resume_target_id`, `is_full_session_id`,
+  `resolve_pinned_resume`, `maybe_start_runtime_cleanup`(+`_with_binary`),
+  `maybe_start_quota_prewarm`,
+  `should_use_active_account_for_smart_resume`,
+  `smart_resume_candidate_from_row`, `pick_best_smart_resume_candidate`,
+  `best_sibling_lane_for_smart_resume`, `best_account_for_smart_resume`,
+  `normalize_resume_args`, `run_resume`, and `run_smart_resume`. All
+  existing siblings that used to call these through `super::` now go
+  through `super::launch::` (`metadata.rs`, `prewarm_state.rs`,
+  `probe.rs`, `app_server_rpc.rs`, `ws_bridge.rs`). No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — account-record assembly
   cluster. `cliproxy_auto_import_enabled`,
   `should_auto_import_cliproxy`, `maybe_auto_import_cliproxy`,

@@ -4,7 +4,8 @@ use std::path::Path;
 use anyhow::{Result, anyhow};
 use serde_json::{Map, Value, json};
 
-use super::{WorkspaceHint, parse_rfc3339_utc};
+use super::WorkspaceHint;
+use super::launch::parse_rfc3339_utc;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Metadata {

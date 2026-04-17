@@ -376,7 +376,7 @@ pub(super) fn refresh_app_server_probe(env: &Env, account: &str) -> Result<AppSe
 }
 
 pub(super) fn probe_is_fresh(probe: &AppServerProbeRecord, max_age_secs: u64) -> bool {
-    let Some(fetched_at) = super::parse_rfc3339_utc(&probe.fetched_at) else {
+    let Some(fetched_at) = super::launch::parse_rfc3339_utc(&probe.fetched_at) else {
         return false;
     };
     let effective_max_age_secs = if probe.error.is_some() {
@@ -548,7 +548,7 @@ pub(super) fn rate_window_has_expired_reset(window: Option<&AppServerRateWindow>
     let Some(reset_at) = window.resets_at.as_deref() else {
         return false;
     };
-    let Some(reset_at) = super::parse_rfc3339_utc(reset_at) else {
+    let Some(reset_at) = super::launch::parse_rfc3339_utc(reset_at) else {
         return false;
     };
     reset_at <= Utc::now()
@@ -809,13 +809,13 @@ impl AppServerRpcSession {
             if message.get("method").is_some() && message.get("id").is_none() {
                 continue;
             }
-            if message.get("id").and_then(super::value_as_u64) != Some(id) {
+            if message.get("id").and_then(super::launch::value_as_u64) != Some(id) {
                 continue;
             }
             if let Some(error) = message.get("error") {
                 bail!(
                     "app-server {method} failed: {}",
-                    super::value_to_compact_string(error)
+                    super::launch::value_to_compact_string(error)
                 );
             }
             return Ok(message.get("result").cloned().unwrap_or(Value::Null));
