@@ -8,6 +8,23 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — app-server probe cluster. The
+  `run_app_server_{usage,probe,discover}_command` commands,
+  `build_app_server_usage_report`, `app_server_probe_targets`,
+  `load_or_refresh_app_server_probe`, `refresh_app_server_probe`,
+  `probe_is_fresh`, `run_live_app_server_probe`,
+  `update_metadata_from_probe`, `error_probe_record`,
+  `base_probe_record`, `rate_window_has_expired_reset`,
+  `probe_should_refresh_after_reset`,
+  `cached_or_missing_app_server_probe`, `app_server_probe_plan_type`,
+  `app_server_quota_summary_from_probe`, `best_app_server_rate_limits`,
+  `app_server_rate_limits_rank`, the account-list probe-refresh test
+  override helpers, the `AppServerRpcSession` JSON-RPC handle, and the
+  `AppServerUsage*` report structs move into a new
+  `src/bin/codex_account/probe.rs` sibling module. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — app-server JSON-RPC parsers and
   ledger primitives. `initial_instance_ledger`,
   `persist_instance_ledger`, `app_server_transport`,
