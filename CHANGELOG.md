@@ -6,6 +6,16 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ## [Unreleased]
 
+### Changed
+
+- Docs (d1b): split the monolithic `README.md` Overview into seven focused
+  topic pages under `docs/` — `install.md`, `commands.md`, `accounts.md`,
+  `quota.md`, `sessions.md`, `runtime.md`, `droid.md`. `README.md` is now
+  a slim Quickstart + design-goals + status summary + links index that
+  points at the topic pages alongside the pre-existing
+  `docs/architecture.md` and `docs/legacy.md`. Every bullet from the old
+  Overview now lives in the relevant topic page; no content was dropped.
+
 ### Added
 
 - `cdx_wrapper::errors`: new typed-error module. `AppError` enum with
