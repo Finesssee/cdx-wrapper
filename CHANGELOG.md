@@ -8,6 +8,25 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — cli-proxy import/export cluster.
+  All cli-proxy helpers (`decode_jwt_claims`, the `cliproxy_export_*`
+  accessor family, `workspace_key_from_parts`, `account_name_fragment`,
+  `short_workspace_suffix`, `derived_cliproxy_source_account`,
+  `read_cliproxy_export_file`, `collect_cliproxy_export_paths`,
+  `collect_cliproxy_lane_candidates`, `next_lane_shadow_account_name`,
+  `prune_unscoped_visible_accounts`, `import_cliproxy_lane_shadow_root`,
+  `materialize_cliproxy_lane_roots`, `cliproxy_matches_filters`,
+  `cliproxy_account_label`, `cdx_auth_payload_from_cliproxy`,
+  `existing_accounts_by_identity`, `cliproxy_export_record_key`,
+  `classify_cliproxy_export`, `import_cliproxy_export`,
+  `run_import_cliproxy`, `collect_cliproxy_import_rows`,
+  `auto_import_cliproxy_new_accounts`) move into
+  `src/bin/codex_account/cliproxy_import.rs`, alongside the existing
+  `CliproxyCodexExport`, `CliproxyImportDisposition`, and
+  `CliproxyImportRow` types. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — app-server probe cluster. The
   `run_app_server_{usage,probe,discover}_command` commands,
   `build_app_server_usage_report`, `app_server_probe_targets`,
