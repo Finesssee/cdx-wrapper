@@ -8,6 +8,15 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — cached-quota lookup cluster.
+  `parse_remaining_percent`, `parse_reset_at`, `find_cached_quota_row`,
+  `cached_quota_summary_from_row`, `cached_quota_summary`, and
+  `account_cached_quota_state` move into
+  `src/bin/codex_account/quota_cache.rs` alongside the existing
+  cache-freshness helpers. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — install/frontdoor/shell-init
   cluster. All 33 install/uninstall/shim/shell helpers
   (`install`, `uninstall`, `resolve_install_target`,
