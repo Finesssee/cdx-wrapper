@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 
 use super::Env;
-use super::symlink_path;
+use super::install::symlink_path;
 use super::symlinks::{
     ensure_optional_shared_dir_link, ensure_optional_shared_file_link, ensure_shared_dir_link,
     ensure_shared_file_link,

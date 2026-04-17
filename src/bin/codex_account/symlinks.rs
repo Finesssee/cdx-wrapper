@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use super::symlink_path;
+use super::install::symlink_path;
 
 pub(super) fn read_link_target(path: &Path) -> Option<PathBuf> {
     fs::read_link(path).ok()

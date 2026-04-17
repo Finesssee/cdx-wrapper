@@ -8,6 +8,24 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — install/frontdoor/shell-init
+  cluster. All 33 install/uninstall/shim/shell helpers
+  (`install`, `uninstall`, `resolve_install_target`,
+  `install_frontdoor_shims`, `render_posix_launcher`,
+  `render_cmd_launcher`, `render_powershell_launcher`,
+  `all_frontdoor_shim_names`, `frontdoor_binary_path`,
+  `render_simple_{posix,cmd,powershell}_launcher`,
+  `render_{posix,cmd,powershell}_static_args`, `write_text_file`,
+  `frontdoor_launcher_paths`, `frontdoor_launcher_name`,
+  `detect_shell_kind`, `render_shell_block`, `update_rc_block`,
+  `remove_rc_block`, `replace_or_append_block`, `remove_block`,
+  `link_or_copy`, `remove_path_if_exists`, `symlink_path`,
+  `shell_{single,double}_quote`, `powershell_quote`, `shell_name`) move
+  into `src/bin/codex_account/install.rs` next to the existing
+  install types and shim table. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — cli-proxy import/export cluster.
   All cli-proxy helpers (`decode_jwt_claims`, the `cliproxy_export_*`
   accessor family, `workspace_key_from_parts`, `account_name_fragment`,
