@@ -67,6 +67,8 @@ mod install;
 mod lane_coord;
 #[path = "codex_account/launch.rs"]
 mod launch;
+#[path = "codex_account/legacy_bundle.rs"]
+mod legacy_bundle;
 #[path = "codex_account/markers.rs"]
 mod markers;
 #[path = "codex_account/metadata.rs"]

@@ -103,7 +103,18 @@ pub(super) fn legacy_wrapper_path() -> Result<Option<PathBuf>> {
             return Ok(Some(path));
         }
     }
-    Ok(None)
+    // Final fallback: extract the embedded legacy bundle into a user cache dir.
+    // This is what keeps the wrapper working when the binary has been copied
+    // away from its sibling `share/cdx-wrapper/legacy/` directory.
+    match super::legacy_bundle::extract_embedded_legacy() {
+        Ok(path) => Ok(Some(path)),
+        Err(err) => {
+            eprintln!(
+                "warning: failed to materialize embedded legacy bundle: {err:#}"
+            );
+            Ok(None)
+        }
+    }
 }
 
 pub(super) fn find_rust_binary(_env: &Env, name: &str) -> Result<PathBuf> {
