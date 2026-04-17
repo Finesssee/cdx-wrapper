@@ -8,6 +8,21 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — app-server JSON-RPC parsers and
+  ledger primitives. `initial_instance_ledger`,
+  `persist_instance_ledger`, `app_server_transport`,
+  `app_server_listen_url`, `current_app_server_processes`,
+  `discover_app_server_instances`,
+  `discover_app_server_instances_with_processes`,
+  `parse_listen_from_cmdline`, `parse_account_snapshot`,
+  `parse_rate_limits_snapshot`, `parse_rate_limits_map`,
+  `parse_rate_window`, `parse_thread_list`, `parse_thread_summary`,
+  and `update_ledger_from_server_message` move into a new
+  `src/bin/codex_account/app_server_rpc.rs` sibling module. No
+  behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — app-server WS bridge / JSON-RPC
   plumbing. `run_app_server_command`, `run_websocket_app_server`,
   `run_stdio_app_server`, `run_passthrough_app_server`,
