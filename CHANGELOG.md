@@ -8,6 +8,22 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- Install layout (portability): `codex-account install` now also copies
+  the legacy Bash/Python scripts from `bin/` into a stable
+  `<bin_dir>/../share/cdx-wrapper/legacy/` directory (overridable with
+  `CDX_WRAPPER_SHARE_DIR`). Fallback resolution in the Rust front door
+  no longer requires the installed binary to sit inside the repo tree.
+  `legacy_wrapper_path()` now searches, in order: `CDX_WRAPPER_LEGACY_BIN`,
+  `CDX_WRAPPER_LEGACY_DIR/codex-account`, the share-dir candidates derived
+  from `current_exe`, `~/.local/share/cdx-wrapper/legacy/codex-account`,
+  and finally the repo-root `bin/codex-account`. `find_rust_binary` now
+  checks siblings of the current executable first so installed sibling
+  binaries (`codex-auth`, `codex-session`, `cdx-panel`) resolve even when
+  the repo is moved or deleted. `fallback_to_legacy` exports
+  `CODEX_SESSION_BIN`, `CODEX_AUTH_BIN`, and `CODEX_PANEL_BIN` from the
+  Rust resolvers so the legacy script's own `SCRIPT_DIR`-relative lookups
+  are bypassed when copies of those binaries aren't next to it.
+  `codex-account uninstall` cleans the share/legacy directory.
 - Docs (d1b): split the monolithic `README.md` Overview into seven focused
   topic pages under `docs/` — `install.md`, `commands.md`, `accounts.md`,
   `quota.md`, `sessions.md`, `runtime.md`, `droid.md`. `README.md` is now

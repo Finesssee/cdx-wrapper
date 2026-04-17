@@ -254,6 +254,8 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
         &bin_dir.join(binary_name("droid-account")),
     )?;
 
+    install_legacy_assets(&bin_dir, &repo_root)?;
+
     let installed_cdx = bin_dir.join(binary_name("cdx"));
     let installed_cdxr = bin_dir.join(binary_name("cdxr"));
     let installed_codex_account = bin_dir.join(binary_name("codex-account"));
@@ -354,6 +356,11 @@ pub(super) fn uninstall(env: &Env, args: &InstallArgs) -> Result<()> {
     for launcher in frontdoor_launcher_paths(&bin_dir) {
         remove_path_if_exists(&launcher)?;
     }
+    let legacy_dir = share_dir_for(&bin_dir).join("legacy");
+    if legacy_dir.exists() {
+        remove_path_if_exists(&legacy_dir)?;
+        println!("Removed legacy scripts: {}", legacy_dir.display());
+    }
     if let Some(rc_file) = target.profile
         && rc_file.exists()
     {
@@ -361,6 +368,57 @@ pub(super) fn uninstall(env: &Env, args: &InstallArgs) -> Result<()> {
         println!("Updated shell rc: {}", rc_file.display());
     }
     Ok(())
+}
+
+pub(super) fn install_legacy_assets(bin_dir: &Path, repo_root: &Path) -> Result<PathBuf> {
+    let share_dir = share_dir_for(bin_dir);
+    let legacy_dir = share_dir.join("legacy");
+    fs::create_dir_all(&legacy_dir)?;
+    let src_dir = repo_root.join("bin");
+    let entries =
+        fs::read_dir(&src_dir).with_context(|| format!("failed to read {}", src_dir.display()))?;
+    for entry in entries {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if !file_type.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|s| s.starts_with('.') || s.ends_with(".pyc"))
+        {
+            continue;
+        }
+        let src = entry.path();
+        let dst = legacy_dir.join(&name);
+        remove_path_if_exists(&dst)?;
+        fs::copy(&src, &dst)
+            .with_context(|| format!("failed to copy {} -> {}", src.display(), dst.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = fs::metadata(&dst)?;
+            let mut perm = meta.permissions();
+            perm.set_mode(perm.mode() | 0o111);
+            fs::set_permissions(&dst, perm)?;
+        }
+    }
+    println!("Installed legacy scripts: {}", legacy_dir.display());
+    Ok(legacy_dir)
+}
+
+pub(super) fn share_dir_for(bin_dir: &Path) -> PathBuf {
+    if let Ok(value) = env::var("CDX_WRAPPER_SHARE_DIR")
+        && !value.trim().is_empty()
+    {
+        return PathBuf::from(value);
+    }
+    if let Some(parent) = bin_dir.parent() {
+        parent.join("share").join("cdx-wrapper")
+    } else {
+        bin_dir.join("share").join("cdx-wrapper")
+    }
 }
 
 pub(super) fn resolve_install_target(env: &Env, args: &InstallArgs) -> Result<InstallTarget> {

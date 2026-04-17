@@ -14,7 +14,8 @@ use super::account_home::{
 };
 use super::accounts::resolve_account;
 use super::binaries::{
-    binary_name, current_binary, detect_repo_root, find_rust_binary, legacy_wrapper_path,
+    binary_name, codex_auth_binary, codex_session_binary, current_binary, detect_repo_root,
+    find_rust_binary, legacy_wrapper_path,
 };
 use super::launch;
 use super::markers::set_marker;
@@ -169,6 +170,21 @@ pub(super) fn fallback_to_legacy(env: &Env, args: Vec<OsString>) -> Result<ExitC
     command.env("REAL_HOME", &env.base_home);
     if let Some(real_codex) = resolve_real_codex_bin() {
         command.env("REAL_CODEX_BIN", real_codex);
+    }
+    if env::var_os("CODEX_SESSION_BIN").is_none()
+        && let Ok(path) = codex_session_binary(env)
+    {
+        command.env("CODEX_SESSION_BIN", path);
+    }
+    if env::var_os("CODEX_AUTH_BIN").is_none()
+        && let Ok(path) = codex_auth_binary(env)
+    {
+        command.env("CODEX_AUTH_BIN", path);
+    }
+    if env::var_os("CODEX_PANEL_BIN").is_none()
+        && let Ok(path) = find_panel_binary(env)
+    {
+        command.env("CODEX_PANEL_BIN", path);
     }
     if env::var_os("CODEX_QUOTA_TOOL").is_none()
         && let Some(path) = quota_tool()

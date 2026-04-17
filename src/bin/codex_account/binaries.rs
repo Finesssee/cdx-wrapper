@@ -38,29 +38,96 @@ pub(super) fn detect_repo_root() -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-pub(super) fn legacy_wrapper_path() -> Result<Option<PathBuf>> {
-    let Some(repo_root) = detect_repo_root()? else {
-        return Ok(None);
-    };
-    let path = repo_root.join("bin").join("codex-account");
-    if path.exists() {
-        Ok(Some(path))
-    } else {
-        Ok(None)
+pub(super) fn share_dir_candidates(base_home: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(value) = env::var("CDX_WRAPPER_SHARE_DIR")
+        && !value.trim().is_empty()
+    {
+        out.push(PathBuf::from(value));
     }
+    if let Ok(exe) = current_binary()
+        && let Some(parent) = exe.parent()
+    {
+        let exe_dir = parent
+            .canonicalize()
+            .unwrap_or_else(|_| parent.to_path_buf());
+        if let Some(up) = exe_dir.parent() {
+            out.push(up.join("share").join("cdx-wrapper"));
+        }
+        out.push(exe_dir.join("share").join("cdx-wrapper"));
+    }
+    if let Ok(value) = env::var("CDX_WRAPPER_BIN_DIR")
+        && !value.trim().is_empty()
+    {
+        let bin_dir = PathBuf::from(value);
+        if let Some(up) = bin_dir.parent() {
+            out.push(up.join("share").join("cdx-wrapper"));
+        }
+    }
+    out.push(base_home.join(".local").join("share").join("cdx-wrapper"));
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|p| seen.insert(p.clone()));
+    out
+}
+
+pub(super) fn legacy_wrapper_path() -> Result<Option<PathBuf>> {
+    if let Ok(value) = env::var("CDX_WRAPPER_LEGACY_BIN")
+        && !value.trim().is_empty()
+    {
+        let path = PathBuf::from(value);
+        if path.exists() {
+            return Ok(Some(path));
+        }
+    }
+    if let Ok(value) = env::var("CDX_WRAPPER_LEGACY_DIR")
+        && !value.trim().is_empty()
+    {
+        let path = PathBuf::from(value).join("codex-account");
+        if path.exists() {
+            return Ok(Some(path));
+        }
+    }
+    let base_home = env::var_os("REAL_HOME")
+        .or_else(|| env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    for share in share_dir_candidates(&base_home) {
+        let path = share.join("legacy").join("codex-account");
+        if path.exists() {
+            return Ok(Some(path));
+        }
+    }
+    if let Some(repo_root) = detect_repo_root()? {
+        let path = repo_root.join("bin").join("codex-account");
+        if path.exists() {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn find_rust_binary(_env: &Env, name: &str) -> Result<PathBuf> {
+    let file = binary_name(name);
+    if let Ok(exe) = current_binary()
+        && let Some(parent) = exe.parent()
+    {
+        let candidate = parent.join(&file);
+        if candidate.exists() && candidate != exe {
+            return Ok(candidate);
+        }
+    }
+    if let Ok(value) = env::var("CDX_WRAPPER_BIN_DIR")
+        && !value.trim().is_empty()
+    {
+        let candidate = PathBuf::from(value).join(&file);
+        if candidate.exists() {
+            return Ok(candidate);
+        }
+    }
     if let Some(repo_root) = detect_repo_root()? {
         for candidate in [
-            repo_root
-                .join("target")
-                .join("release")
-                .join(binary_name(name)),
-            repo_root
-                .join("target")
-                .join("debug")
-                .join(binary_name(name)),
+            repo_root.join("target").join("release").join(&file),
+            repo_root.join("target").join("debug").join(&file),
         ] {
             if candidate.exists() {
                 return Ok(candidate);
