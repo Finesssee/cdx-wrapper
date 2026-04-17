@@ -8,6 +8,19 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: continue A1 split — account-record assembly
+  cluster. `cliproxy_auto_import_enabled`,
+  `should_auto_import_cliproxy`, `maybe_auto_import_cliproxy`,
+  `build_local_account_records`, `account_records_all`,
+  `account_records`, and `print_account_list` move into a new
+  `src/bin/codex_account/account_records.rs` sibling. Relax
+  `ResolvedAccountMeta` path accessors on `Env` (`auth_file`,
+  `metadata_file`, `codex_dir`) to `pub(crate)` so siblings can reach
+  them. Update `picker_interactive` to call the relocated
+  `build_local_account_records`. No behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — cached-quota lookup cluster.
   `parse_remaining_percent`, `parse_reset_at`, `find_cached_quota_row`,
   `cached_quota_summary_from_row`, `cached_quota_summary`, and

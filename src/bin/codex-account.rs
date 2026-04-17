@@ -26,7 +26,6 @@ use cdx_wrapper::{
     app_server::now_rfc3339,
     codex_shell_init, default_base_home, resolve_real_codex_bin,
     runtime_health::{CleanupMode, RuntimeHealthReport},
-    v2::{activity, process_usage as v2_process_usage, sessions as v2_sessions},
 };
 use chrono::{DateTime, Utc};
 use clap::{CommandFactory, Parser, Subcommand};
@@ -36,6 +35,8 @@ use serde_json::{Value, json};
 
 #[path = "codex_account/account_home.rs"]
 mod account_home;
+#[path = "codex_account/account_records.rs"]
+mod account_records;
 #[path = "codex_account/accounts.rs"]
 mod accounts;
 #[path = "codex_account/app_server_rpc.rs"]
@@ -97,11 +98,14 @@ use account_home::{
     ensure_account_shell_bashrc, ensure_account_shell_zdotdir, ensure_shared_config,
     ensure_shared_runtime_home, preferred_interactive_shell,
 };
+use account_records::{
+    account_records, account_records_all, maybe_auto_import_cliproxy, print_account_list,
+};
 #[cfg(test)]
 use accounts::rendered_display_name;
-use accounts::{
-    display_name, list_accounts, physical_account_metas, resolve_account, resolved_account_metas,
-};
+#[cfg(test)]
+use accounts::resolved_account_metas;
+use accounts::{display_name, list_accounts, resolve_account};
 use app_server_rpc::{
     app_server_listen_url, app_server_transport, initial_instance_ledger, parse_account_snapshot,
     parse_rate_limits_map, parse_rate_limits_snapshot, parse_thread_list, persist_instance_ledger,
@@ -120,10 +124,9 @@ use cliproxy_import::{
     auto_import_cliproxy_new_accounts, materialize_cliproxy_lane_roots,
     prune_unscoped_visible_accounts, run_import_cliproxy,
 };
-use cliproxy_paths::{
-    cli_proxy_api_auth_dir, cliproxy_auth_dir, cliproxy_repo_home, cliproxy_state_home,
-};
-use cliproxy_usage::render_remaining_percent;
+#[cfg(test)]
+use cliproxy_paths::cliproxy_auth_dir;
+use cliproxy_paths::{cliproxy_repo_home, cliproxy_state_home};
 #[cfg(test)]
 use cliproxy_usage::{cliproxy_window_remaining, load_cliproxy_usage_snapshot};
 use commands::{
@@ -132,9 +135,10 @@ use commands::{
 use doctor::{doctor_json, run_audit, run_doctor_text};
 #[cfg(test)]
 use dto::account_record_quota_rank;
+#[cfg(test)]
+use dto::collapse_duplicate_account_records;
 use dto::{
     AccountRecord, QuotaPrewarmState, RuntimeCleanupState, SmartResumeCandidate, WorkspaceHint,
-    collapse_duplicate_account_records, filter_active_account_records,
 };
 use env_command::codex_env_command;
 use install::{InstallArgs, install, uninstall};
@@ -152,28 +156,24 @@ use metadata::MetadataEntitlement;
 use metadata::{
     Metadata, metadata_identity_key, metadata_lane_key, normalize_lane_key, read_metadata,
 };
-use picker::{
-    PickerRow, load_routing_memory, render_routing_score_summary, touch_routing_memory_on_launch,
-    update_routing_memory_for_exit_code,
-};
+#[cfg(test)]
+use picker::load_routing_memory;
+use picker::{PickerRow, touch_routing_memory_on_launch, update_routing_memory_for_exit_code};
 #[cfg(test)]
 use picker::{RoutingAccountMemory, RoutingMemory, save_routing_memory};
 use picker_interactive::{build_picker_state, pick_account_interactive};
-use pressure::{
-    apply_app_server_usage_to_account_records, apply_combined_pressure_to_account_records,
-    apply_process_usage_to_account_records, apply_recent_activity_to_account_records,
-    apply_session_usage_to_account_records,
-};
 #[cfg(test)]
 use pressure::{combined_pressure_score, render_combined_pressure_summary};
 use prewarm_state::{
     quota_prewarm_recent, quota_prewarm_state_path, runtime_cleanup_recent,
     runtime_cleanup_state_path,
 };
+#[cfg(test)]
+use probe::build_app_server_usage_report;
 use probe::{
-    AppServerUsageAccountRow, app_server_probe_plan_type, app_server_quota_summary_from_probe,
-    build_app_server_usage_report, cached_or_missing_app_server_probe, refresh_app_server_probe,
-    run_app_server_discover_command, run_app_server_probe_command, run_app_server_usage_command,
+    AppServerUsageAccountRow, app_server_quota_summary_from_probe,
+    cached_or_missing_app_server_probe, refresh_app_server_probe, run_app_server_discover_command,
+    run_app_server_probe_command, run_app_server_usage_command,
 };
 #[cfg(test)]
 use probe::{
@@ -431,6 +431,51 @@ pub(crate) struct ResolvedAccountMeta {
 
 pub(crate) const SOURCE_BLOCK_START: &str = "# >>> cdx-wrapper >>>";
 pub(crate) const SOURCE_BLOCK_END: &str = "# <<< cdx-wrapper <<<";
+
+impl Env {
+    fn new() -> Result<Self> {
+        let base_home = default_base_home();
+        let root = env::var("CODEX_ACCOUNT_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| base_home.join(".codex-accounts"));
+        let global_codex_dir = base_home.join(".codex");
+        Ok(Self {
+            base_home,
+            root: root.clone(),
+            global_codex_dir: global_codex_dir.clone(),
+            global_config_file: global_codex_dir.join("config.toml"),
+            global_agents_file: global_codex_dir.join("AGENTS.md"),
+            global_history_file: global_codex_dir.join("history.jsonl"),
+            global_session_index_file: global_codex_dir.join("session_index.jsonl"),
+            global_state_sqlite_file: global_codex_dir.join("state_5.sqlite"),
+            global_sessions_dir: global_codex_dir.join("sessions"),
+            global_log_dir: global_codex_dir.join("log"),
+            global_shell_snapshots_dir: global_codex_dir.join("shell_snapshots"),
+            global_sqlite_dir: global_codex_dir.join("sqlite"),
+            global_cache_dir: global_codex_dir.join("cache"),
+            global_tmp_dir: global_codex_dir.join("tmp"),
+            active_account_file: root.join(".active_account"),
+            legacy_last_account_file: root.join(".last_account"),
+            touched_account_file: root.join(".touched_account"),
+        })
+    }
+
+    pub(crate) fn account_home(&self, account: &str) -> PathBuf {
+        self.root.join(account)
+    }
+
+    pub(crate) fn auth_file(&self, account: &str) -> PathBuf {
+        self.account_home(account).join(".codex").join("auth.json")
+    }
+
+    pub(crate) fn metadata_file(&self, account: &str) -> PathBuf {
+        self.account_home(account).join(".codex-account.json")
+    }
+
+    pub(crate) fn codex_dir(&self, account: &str) -> PathBuf {
+        self.account_home(account).join(".codex")
+    }
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -695,385 +740,6 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
-}
-
-fn cliproxy_auto_import_enabled() -> bool {
-    env::var("CODEX_AUTO_IMPORT_CLIPROXY")
-        .ok()
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(true)
-}
-
-fn should_auto_import_cliproxy(command: Option<&Commands>) -> bool {
-    if !cliproxy_auto_import_enabled() {
-        return false;
-    }
-    !matches!(
-        command,
-        Some(Commands::ShellInit { .. })
-            | Some(Commands::Install { .. })
-            | Some(Commands::Uninstall { .. })
-            | Some(Commands::Login { .. })
-            | Some(Commands::RuntimeCleanup { .. })
-            | Some(Commands::ImportCliproxy { .. })
-            | Some(Commands::AppServerProbe { .. })
-            | Some(Commands::AppServerDiscover { .. })
-            | Some(Commands::AppServerUsage { .. })
-    )
-}
-
-fn maybe_auto_import_cliproxy(env: &Env, command: Option<&Commands>) -> Result<()> {
-    if !should_auto_import_cliproxy(command) {
-        return Ok(());
-    }
-    if cliproxy_auth_dir().is_none() && cli_proxy_api_auth_dir().is_none() {
-        return Ok(());
-    }
-    auto_import_cliproxy_new_accounts(env, Vec::new())?;
-    materialize_cliproxy_lane_roots(env)?;
-    Ok(())
-}
-
-impl Env {
-    fn new() -> Result<Self> {
-        let base_home = default_base_home();
-        let root = env::var("CODEX_ACCOUNT_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| base_home.join(".codex-accounts"));
-        let global_codex_dir = base_home.join(".codex");
-        Ok(Self {
-            base_home,
-            root: root.clone(),
-            global_codex_dir: global_codex_dir.clone(),
-            global_config_file: global_codex_dir.join("config.toml"),
-            global_agents_file: global_codex_dir.join("AGENTS.md"),
-            global_history_file: global_codex_dir.join("history.jsonl"),
-            global_session_index_file: global_codex_dir.join("session_index.jsonl"),
-            global_state_sqlite_file: global_codex_dir.join("state_5.sqlite"),
-            global_sessions_dir: global_codex_dir.join("sessions"),
-            global_log_dir: global_codex_dir.join("log"),
-            global_shell_snapshots_dir: global_codex_dir.join("shell_snapshots"),
-            global_sqlite_dir: global_codex_dir.join("sqlite"),
-            global_cache_dir: global_codex_dir.join("cache"),
-            global_tmp_dir: global_codex_dir.join("tmp"),
-            active_account_file: root.join(".active_account"),
-            legacy_last_account_file: root.join(".last_account"),
-            touched_account_file: root.join(".touched_account"),
-        })
-    }
-
-    pub(crate) fn account_home(&self, account: &str) -> PathBuf {
-        self.root.join(account)
-    }
-
-    fn auth_file(&self, account: &str) -> PathBuf {
-        self.account_home(account).join(".codex").join("auth.json")
-    }
-
-    fn metadata_file(&self, account: &str) -> PathBuf {
-        self.account_home(account).join(".codex-account.json")
-    }
-
-    fn codex_dir(&self, account: &str) -> PathBuf {
-        self.account_home(account).join(".codex")
-    }
-}
-
-fn build_local_account_records(
-    env: &Env,
-    source_rows: Vec<ResolvedAccountMeta>,
-) -> Result<Vec<AccountRecord>> {
-    let active = active_account(env).unwrap_or_default();
-    let touched = touched_account(env).unwrap_or_default();
-    let (sessions, last_session) = session_summary(env)?;
-    let app_server_usage = build_app_server_usage_report(env, true, true, false, false, &[])?;
-    let app_server_usage_by_account = app_server_usage
-        .accounts
-        .iter()
-        .cloned()
-        .map(|row| (row.account.clone(), row))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let app_server_unmanaged_total = app_server_usage.summary.unmanaged_discovered_instances;
-    let runtime_env = cdx_wrapper::v2::Env::load();
-    let process_usage = v2_process_usage::load_process_usage(&runtime_env);
-    let recent_activity = activity::load_activity_usage(&runtime_env);
-    let session_usage = v2_sessions::load_session_usage(&runtime_env).unwrap_or_default();
-    let routing_memory = load_routing_memory(env);
-    let mut rows = Vec::new();
-    let mut live_quota_accounts = std::collections::BTreeSet::new();
-    for row in source_rows {
-        let account = row.account;
-        let meta = row.metadata;
-        let identity_key = metadata_identity_key(&meta);
-        let _account_is_hot = account == active
-            || account == touched
-            || app_server_usage_by_account.contains_key(&account)
-            || process_usage
-                .get(&account)
-                .is_some_and(|usage| usage.live_processes > 0)
-            || recent_activity
-                .get(&account)
-                .is_some_and(|usage| usage.hot_events > 0 || usage.warm_events > 0)
-            || session_usage.get(&account).is_some_and(|usage| {
-                usage.hot_sessions > 0 || usage.warm_sessions > 0 || usage.pinned_sessions > 0
-            });
-        let cached_probe = cached_or_missing_app_server_probe(env, &account);
-        let probe_plan_type = cached_probe
-            .as_ref()
-            .and_then(app_server_probe_plan_type)
-            .unwrap_or_else(|| meta.last_known_plan_type.clone());
-        let live_quota_summary = cached_probe
-            .as_ref()
-            .and_then(app_server_quota_summary_from_probe);
-        let quota_summary = if live_quota_summary.is_some() {
-            live_quota_accounts.insert(account.clone());
-            live_quota_summary
-        } else {
-            cached_quota_summary(env, &account)?
-        };
-        let routing = routing_memory
-            .accounts
-            .get(&account)
-            .cloned()
-            .unwrap_or_default();
-        let live_pressure_score = -(process_usage
-            .get(&account)
-            .map(|usage| usage.live_processes)
-            .unwrap_or(0) as i64
-            * 10_000
-            + recent_activity
-                .get(&account)
-                .map(|usage| usage.hot_events as i64 * 20 + usage.warm_events as i64 * 5)
-                .unwrap_or(0)
-            + session_usage
-                .get(&account)
-                .map(|usage| usage.hot_sessions as i64 * 800 + usage.warm_sessions as i64 * 80)
-                .unwrap_or(0)
-            + app_server_usage_by_account
-                .get(&account)
-                .map(|usage| {
-                    usage.managed_live_socket_count as i64 * 500
-                        + usage.managed_listener_count as i64 * 200
-                        + usage.managed_instance_count as i64 * 50
-                })
-                .unwrap_or(0));
-        rows.push(AccountRecord {
-            account: account.clone(),
-            label: display_name(env, &account)?,
-            email: meta.email,
-            auth_source: meta.auth_source.clone(),
-            identity_key,
-            workspace_key: meta.workspace_key,
-            workspace_title: meta.workspace_title,
-            proven_lane: true,
-            note: meta.note,
-            favorite: meta.favorite,
-            active: account == active,
-            touched: account == touched,
-            sessions,
-            last_session: last_session.clone(),
-            sessions_are_shared: true,
-            last_known_plan_type: probe_plan_type,
-            free_plan_since: meta.free_plan_since,
-            route_blocked_reason: meta.route_blocked_reason,
-            quota_state: quota_summary
-                .as_ref()
-                .map(|summary| summary.state.clone())
-                .unwrap_or_else(|| "SAVED".to_string()),
-            quota_5h: quota_summary
-                .as_ref()
-                .map(|summary| render_remaining_percent(summary.five_remaining))
-                .unwrap_or_default(),
-            quota_7d: quota_summary
-                .as_ref()
-                .map(|summary| render_remaining_percent(summary.seven_remaining))
-                .unwrap_or_default(),
-            quota_5h_reset: quota_summary
-                .as_ref()
-                .and_then(|summary| summary.five_reset_at.clone())
-                .unwrap_or_default(),
-            quota_7d_reset: quota_summary
-                .as_ref()
-                .and_then(|summary| summary.seven_reset_at.clone())
-                .unwrap_or_default(),
-            app_server_live_sockets: 0,
-            app_server_listeners: 0,
-            app_server_managed_instances: 0,
-            app_server_stdio_instances: 0,
-            app_server_ws_instances: 0,
-            app_server_unmanaged_total: 0,
-            app_server_summary: String::new(),
-            recent_hot_activity: 0,
-            recent_warm_activity: 0,
-            recent_activity_summary: String::new(),
-            active_hot_sessions: 0,
-            active_warm_sessions: 0,
-            pinned_sessions: 0,
-            session_pressure_summary: String::new(),
-            live_codex_processes: 0,
-            process_pressure_summary: String::new(),
-            combined_pressure_score: 0,
-            combined_pressure_summary: String::new(),
-            routing_learned_score: routing.trust_score_milli,
-            routing_launch_count: routing.launch_count,
-            routing_success_count: routing.success_count,
-            routing_failure_count: routing.failure_count,
-            routing_last_selected_at: routing.last_selected_at,
-            routing_last_success_at: routing.last_success_at,
-            routing_last_failure_at: routing.last_failure_at,
-            routing_live_pressure_score: live_pressure_score,
-            routing_score_summary: render_routing_score_summary(
-                routing.trust_score_milli,
-                live_pressure_score,
-                routing.launch_count,
-                routing.success_count,
-                routing.failure_count,
-            ),
-        });
-    }
-    apply_app_server_usage_to_account_records(
-        &mut rows,
-        &app_server_usage_by_account,
-        app_server_unmanaged_total,
-    );
-    apply_process_usage_to_account_records(&mut rows, &process_usage);
-    apply_recent_activity_to_account_records(&mut rows, &recent_activity);
-    apply_session_usage_to_account_records(&mut rows, &session_usage);
-    apply_combined_pressure_to_account_records(&mut rows);
-    rows = collapse_duplicate_account_records(rows);
-
-    rows.sort_by(|left, right| {
-        (
-            !left.active,
-            std::cmp::Reverse(left.combined_pressure_score),
-            !left.touched,
-            !left.favorite,
-            left.label.to_ascii_lowercase(),
-            left.account.to_ascii_lowercase(),
-        )
-            .cmp(&(
-                !right.active,
-                std::cmp::Reverse(right.combined_pressure_score),
-                !right.touched,
-                !right.favorite,
-                right.label.to_ascii_lowercase(),
-                right.account.to_ascii_lowercase(),
-            ))
-    });
-    Ok(rows)
-}
-
-fn account_records_all(env: &Env) -> Result<Vec<AccountRecord>> {
-    build_local_account_records(env, physical_account_metas(env)?)
-}
-
-fn account_records(env: &Env) -> Result<Vec<AccountRecord>> {
-    Ok(filter_active_account_records(build_local_account_records(
-        env,
-        resolved_account_metas(env)?,
-    )?))
-}
-
-fn print_account_list(env: &Env, all: bool) -> Result<()> {
-    let rows = if all {
-        account_records_all(env)?
-    } else {
-        account_records(env)?
-    };
-    for row in rows {
-        let mut badges = Vec::new();
-        if row.favorite {
-            badges.push("fav");
-        }
-        if row.active {
-            badges.push("active");
-        }
-        if row.touched {
-            badges.push("touched");
-        }
-        let mut note = row.note.clone();
-        if !row.quota_state.trim().is_empty()
-            || !row.quota_5h.trim().is_empty()
-            || !row.quota_7d.trim().is_empty()
-        {
-            let quota_summary = format!(
-                "quota {} {} {}",
-                if row.quota_state.trim().is_empty() {
-                    "-"
-                } else {
-                    row.quota_state.as_str()
-                },
-                if row.quota_5h.trim().is_empty() {
-                    "-"
-                } else {
-                    row.quota_5h.as_str()
-                },
-                if row.quota_7d.trim().is_empty() {
-                    "-"
-                } else {
-                    row.quota_7d.as_str()
-                },
-            );
-            note = if note.is_empty() {
-                quota_summary
-            } else {
-                format!("{} | {}", quota_summary, note)
-            };
-        }
-        if !row.combined_pressure_summary.trim().is_empty() {
-            note = if note.is_empty() {
-                row.combined_pressure_summary.clone()
-            } else {
-                format!("{} | {}", row.combined_pressure_summary, note)
-            };
-        }
-        if !row.process_pressure_summary.trim().is_empty() {
-            note = if note.is_empty() {
-                row.process_pressure_summary.clone()
-            } else {
-                format!("{} | {}", row.process_pressure_summary, note)
-            };
-        }
-        if !row.session_pressure_summary.trim().is_empty() {
-            note = if note.is_empty() {
-                row.session_pressure_summary.clone()
-            } else {
-                format!("{} | {}", row.session_pressure_summary, note)
-            };
-        }
-        if !row.recent_activity_summary.trim().is_empty() {
-            note = if note.is_empty() {
-                row.recent_activity_summary.clone()
-            } else {
-                format!("{} | {}", row.recent_activity_summary, note)
-            };
-        }
-        if !row.app_server_summary.trim().is_empty() {
-            note = if note.is_empty() {
-                row.app_server_summary.clone()
-            } else {
-                format!("{} | {}", row.app_server_summary, note)
-            };
-        }
-        if !badges.is_empty() {
-            let suffix = format!("[{}]", badges.join(" "));
-            note = if note.is_empty() {
-                suffix
-            } else {
-                format!("{note} {suffix}")
-            };
-        }
-        println!(
-            "{}\t{}\t{}\t{}\t{}",
-            row.label, row.email, note, row.sessions, row.last_session
-        );
-    }
-    Ok(())
 }
 
 fn emit_runtime_cleanup_notice(

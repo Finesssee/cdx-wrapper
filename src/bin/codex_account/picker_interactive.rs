@@ -31,7 +31,7 @@ pub(super) fn build_picker_state(env: &Env) -> Result<PickerState> {
 
     let accounts = resolved_account_metas(env)?;
     let pressure_by_account =
-        super::build_local_account_records(env, physical_account_metas(env)?)?
+        super::account_records::build_local_account_records(env, physical_account_metas(env)?)?
             .into_iter()
             .map(|row| (row.account, row.combined_pressure_score))
             .collect::<BTreeMap<_, _>>();
