@@ -682,7 +682,8 @@ fn list_process_rows() -> Result<Vec<ProcessRow>> {
         return Ok(Vec::new());
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    let re = Regex::new(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\d+)\s+(.*)$").unwrap();
+    let re = Regex::new(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\d+)\s+(.*)$")
+        .expect("static ps output regex must compile");
     let mut rows = Vec::new();
     for line in text.lines() {
         let Some(caps) = re.captures(line) else {
@@ -737,7 +738,8 @@ fn matches_server_command(command: &str, server_name: &str) -> bool {
 }
 
 fn account_from_command(command: &str) -> String {
-    let re = Regex::new(r"/\.codex-accounts/([^/]+)/").unwrap();
+    let re =
+        Regex::new(r"/\.codex-accounts/([^/]+)/").expect("static account-path regex must compile");
     re.captures(command)
         .and_then(|caps| caps.get(1).map(|part| part.as_str().to_string()))
         .unwrap_or_else(|| "global".to_string())
@@ -1580,7 +1582,7 @@ fn clean_prompt(text: &str) -> String {
         (r"(?i)(?:⚠\s*)?Skipped loading.*$", ""),
         (r"(?i)^(ok|okay|so|well|hey|hi|hello|yo)\b[\s,.:;-]*", ""),
     ] {
-        let re = Regex::new(pattern).unwrap();
+        let re = Regex::new(pattern).expect("static session-sanitizer regex must compile");
         value = re.replace_all(&value, replacement).to_string();
     }
     value = compact(&value);
@@ -1918,8 +1920,8 @@ fn resolve_resume_target(env: &Env, target: &str) -> Result<String> {
     if target.is_empty() {
         return Ok(String::new());
     }
-    let full_id =
-        Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").unwrap();
+    let full_id = Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+        .expect("static uuid regex must compile");
     if !env.global_session_index_file.exists() {
         sync_session_names(env, "missing")?;
     }

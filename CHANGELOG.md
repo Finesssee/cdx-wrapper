@@ -6,6 +6,35 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ## [Unreleased]
 
+### Added
+
+- `cdx_wrapper::errors`: new typed-error module. `AppError` enum with
+  `Io { action, path, source }`, `Parse { what, path, source }`,
+  `UnknownAccount`, `MissingBinary`, `InvalidConfig`, and a transparent
+  `Other(anyhow::Error)` fallback so existing `anyhow`-based call sites
+  keep compiling. Ships an `IoContextExt` trait that lets
+  `std::io::Result<T>` acquire path-aware action labels via
+  `.io_context("read config", path)`. Seven unit tests cover the public
+  surface.
+- Unit tests (b3): `launch.rs` grows 10 tests covering `value_as_i64`,
+  `value_as_u64`, `value_to_compact_string`,
+  `epoch_seconds_to_rfc3339` ↔ `parse_rfc3339_utc` round-trip,
+  `is_full_session_id`, and `pick_best_smart_resume_candidate` ordering
+  + tiebreaker behavior. `binaries.rs` grows 4 tests covering
+  `binary_name` (platform-gated) and `default_bin_dir`'s
+  `LOCALAPPDATA` / whitespace / unset branches. Test suite is now 279
+  passing (up from 258).
+
+### Changed
+
+- Replace `Regex::new(...).unwrap()` with
+  `.expect("static ... regex must compile")` in `src/session.rs` (four
+  sites: `ps` output parser, `.codex-accounts/<name>/` extractor,
+  session-name sanitizer loop, and the full-UUID matcher). Static
+  patterns can't fail at runtime, but the `expect` message names the
+  regex so a future bad edit fails with an actionable panic instead of
+  a bare `unwrap`.
+
 ### Changed
 
 - `codex-account`: finish A1 split — extract the remaining small

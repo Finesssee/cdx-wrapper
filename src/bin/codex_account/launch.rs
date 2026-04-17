@@ -461,3 +461,120 @@ pub(super) fn run_smart_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCod
     }
     super::dispatch_runners::run_repick_resume(env, args)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn value_as_i64_accepts_int_and_float() {
+        assert_eq!(value_as_i64(&json!(7)), Some(7));
+        assert_eq!(value_as_i64(&json!(7.9)), Some(7));
+        assert_eq!(value_as_i64(&json!(-3.2)), Some(-3));
+        assert_eq!(value_as_i64(&json!("7")), None);
+        assert_eq!(value_as_i64(&json!(null)), None);
+    }
+
+    #[test]
+    fn value_as_u64_clamps_negative_to_zero() {
+        assert_eq!(value_as_u64(&json!(42u64)), Some(42));
+        assert_eq!(value_as_u64(&json!(-5)), Some(0));
+        assert_eq!(value_as_u64(&json!("42")), None);
+    }
+
+    #[test]
+    fn value_to_compact_string_prefers_raw_str() {
+        assert_eq!(value_to_compact_string(&json!("hello")), "hello");
+        assert_eq!(value_to_compact_string(&json!(42)), "42");
+        assert_eq!(value_to_compact_string(&json!({"a": 1})), "{\"a\":1}");
+        assert_eq!(value_to_compact_string(&json!(null)), "null");
+    }
+
+    #[test]
+    fn epoch_seconds_roundtrip_with_parse_rfc3339() {
+        let ts = 1_700_000_000;
+        let rendered = epoch_seconds_to_rfc3339(ts).expect("valid epoch");
+        let parsed = parse_rfc3339_utc(&rendered).expect("round-trip");
+        assert_eq!(parsed.timestamp(), ts);
+    }
+
+    #[test]
+    fn parse_rfc3339_rejects_garbage() {
+        assert!(parse_rfc3339_utc("not a date").is_none());
+        assert!(parse_rfc3339_utc("").is_none());
+    }
+
+    #[test]
+    fn is_full_session_id_matches_uuid_shape_only() {
+        assert!(is_full_session_id("019d5925-5ee0-72d1-8562-892a8bf7682d"));
+        assert!(is_full_session_id("ABCDEF01-1234-5678-9ABC-DEF012345678"));
+        assert!(!is_full_session_id("019d5925"));
+        assert!(!is_full_session_id("weekly-review"));
+        assert!(!is_full_session_id(""));
+        assert!(!is_full_session_id(
+            "019d5925-5ee0-72d1-8562-892a8bf7682d-extra"
+        ));
+    }
+
+    fn candidate(
+        account: &str,
+        state_rank: i32,
+        five: i64,
+        seven: i64,
+        learned: i64,
+        live: i64,
+        favorite: bool,
+    ) -> SmartResumeCandidate {
+        (
+            account.to_string(),
+            state_rank,
+            five,
+            seven,
+            learned,
+            live,
+            if favorite { 0 } else { 1 },
+            account.to_ascii_lowercase(),
+        )
+    }
+
+    #[test]
+    fn pick_best_smart_resume_prefers_lower_state_rank() {
+        let rows = vec![
+            candidate("bad", 1, 0, 0, 0, 0, false),
+            candidate("good", 0, 0, 0, 0, 0, false),
+        ];
+        assert_eq!(
+            pick_best_smart_resume_candidate(rows).as_deref(),
+            Some("good")
+        );
+    }
+
+    #[test]
+    fn pick_best_smart_resume_uses_tiebreakers() {
+        let rows = vec![
+            candidate("a", 0, 0, 0, 0, 0, false),
+            candidate("b", 0, -5, 0, 0, 0, false),
+            candidate("c", 0, -5, -2, 0, 0, false),
+        ];
+        assert_eq!(pick_best_smart_resume_candidate(rows).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn pick_best_smart_resume_returns_none_on_empty() {
+        let rows: Vec<SmartResumeCandidate> = Vec::new();
+        assert!(pick_best_smart_resume_candidate(rows).is_none());
+    }
+
+    #[test]
+    fn pick_best_smart_resume_prefers_favorites_as_final_tiebreak() {
+        let rows = vec![
+            candidate("alpha", 0, 0, 0, 0, 0, false),
+            candidate("bravo", 0, 0, 0, 0, 0, true),
+        ];
+        assert_eq!(
+            pick_best_smart_resume_candidate(rows).as_deref(),
+            Some("bravo")
+        );
+    }
+}

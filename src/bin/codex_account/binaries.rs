@@ -146,3 +146,75 @@ pub(super) fn codex_auth_binary(env: &Env) -> Result<PathBuf> {
     }
     find_rust_binary(env, "codex-auth")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    #[cfg(windows)]
+    fn binary_name_adds_exe_on_windows() {
+        assert_eq!(binary_name("codex"), "codex.exe");
+        assert_eq!(binary_name("cdx-panel"), "cdx-panel.exe");
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn binary_name_is_bare_on_unix() {
+        assert_eq!(binary_name("codex"), "codex");
+        assert_eq!(binary_name("cdx-panel"), "cdx-panel");
+    }
+
+    #[test]
+    fn default_bin_dir_uses_local_appdata_when_set() {
+        // SAFETY: std::env modification is unsafe in 2024 edition; guarded by env lock is unnecessary
+        // because this test reads/writes an isolated var that no other test touches.
+        let prev = std::env::var("LOCALAPPDATA").ok();
+        unsafe {
+            std::env::set_var("LOCALAPPDATA", "/tmp/laDir");
+        }
+        let base = PathBuf::from("/home/alice");
+        let dir = default_bin_dir(&base);
+        assert_eq!(dir, PathBuf::from("/tmp/laDir/cdx-wrapper/bin"));
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("LOCALAPPDATA", v),
+                None => std::env::remove_var("LOCALAPPDATA"),
+            }
+        }
+    }
+
+    #[test]
+    fn default_bin_dir_falls_back_to_base_home_local_bin_when_unset() {
+        let prev = std::env::var("LOCALAPPDATA").ok();
+        unsafe {
+            std::env::remove_var("LOCALAPPDATA");
+        }
+        let base = PathBuf::from("/home/alice");
+        let dir = default_bin_dir(&base);
+        assert_eq!(dir, PathBuf::from("/home/alice/.local/bin"));
+        unsafe {
+            if let Some(v) = prev {
+                std::env::set_var("LOCALAPPDATA", v);
+            }
+        }
+    }
+
+    #[test]
+    fn default_bin_dir_treats_whitespace_only_localappdata_as_unset() {
+        let prev = std::env::var("LOCALAPPDATA").ok();
+        unsafe {
+            std::env::set_var("LOCALAPPDATA", "   ");
+        }
+        let base = PathBuf::from("/home/alice");
+        let dir = default_bin_dir(&base);
+        assert_eq!(dir, PathBuf::from("/home/alice/.local/bin"));
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("LOCALAPPDATA", v),
+                None => std::env::remove_var("LOCALAPPDATA"),
+            }
+        }
+    }
+}
