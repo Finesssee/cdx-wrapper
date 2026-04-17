@@ -459,5 +459,5 @@ pub(super) fn run_smart_resume(env: &Env, args: Vec<OsString>) -> Result<ExitCod
     if let Some(best) = best_account_for_smart_resume(env)? {
         return run_resume(env, &best, args);
     }
-    super::run_repick_resume(env, args)
+    super::dispatch_runners::run_repick_resume(env, args)
 }

@@ -88,7 +88,7 @@ pub(super) fn run_quota(env: &Env, args: Vec<OsString>) -> Result<ExitCode> {
             }
             _ => {
                 if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-                    return super::fallback_to_legacy(
+                    return super::dispatch_runners::fallback_to_legacy(
                         env,
                         std::iter::once(OsString::from("quota"))
                             .chain(passthrough)

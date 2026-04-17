@@ -8,6 +8,18 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `codex-account`: finish A1 split — extract the remaining small
+  dispatch runners (`run_pick`, `run_repick_resume`, `run_shell`,
+  `run_sessions`, `run_panel`, `wrapper_binary_for_panel`,
+  `find_panel_binary`, `fallback_to_legacy`) into a new
+  `src/bin/codex_account/dispatch_runners.rs` sibling. Update the
+  `commands` and `launch` siblings to reach `fallback_to_legacy` /
+  `run_repick_resume` through `super::dispatch_runners::`. Main is
+  now ~6,300 lines (down from ~15,800 at the start of A1). No
+  behavior change.
+
+### Changed
+
 - `codex-account`: continue A1 split — launch/resume cluster. A new
   `src/bin/codex_account/launch.rs` sibling now owns
   `emit_runtime_cleanup_notice`, `run_cleanup`, `run_runtime_cleanup`,
