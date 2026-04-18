@@ -85,12 +85,44 @@ fn known_wrapper_codex_path(path: &Path) -> bool {
     )
 }
 
+fn known_mise_managed_codex_path(path: &Path) -> bool {
+    path.to_string_lossy().contains("/mise/installs/node/")
+}
+
+fn preferred_npm_global_codex() -> Option<PathBuf> {
+    let mut candidates = vec![
+        default_base_home()
+            .join(".npm-global")
+            .join("bin")
+            .join("codex"),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        let candidate = canonical_or_original(PathBuf::from(home).join(".npm-global/bin/codex"));
+        if !candidates.iter().any(|existing| existing == &candidate) {
+            candidates.push(candidate);
+        }
+    }
+
+    candidates.into_iter().find(|path| executable_file(path))
+}
+
 pub fn resolve_real_codex_bin() -> Option<PathBuf> {
+    let npm_global = preferred_npm_global_codex();
+
     if let Ok(candidate) = std::env::var("REAL_CODEX_BIN") {
         let path = canonical_or_original(PathBuf::from(candidate));
         if executable_file(&path) && !known_wrapper_codex_path(&path) {
+            if known_mise_managed_codex_path(&path)
+                && let Some(npm_global) = npm_global.clone()
+            {
+                return Some(npm_global);
+            }
             return Some(path);
         }
+    }
+
+    if let Some(npm_global) = npm_global {
+        return Some(npm_global);
     }
 
     if let Ok(mise) = which::which("mise") {
@@ -119,4 +151,81 @@ pub fn resolve_real_codex_bin() -> Option<PathBuf> {
         return Some(fallback);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock drift")
+            .as_nanos();
+        std::env::temp_dir().join(format!("cdx-lib-{name}-{nonce}"))
+    }
+
+    #[cfg(unix)]
+    fn write_executable(path: &Path) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("mkdir");
+        }
+        fs::write(path, "#!/bin/sh\nexit 0\n").expect("write");
+        let mut perms = fs::metadata(path).expect("stat").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(path, perms).expect("chmod");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn resolve_real_codex_bin_prefers_npm_global_over_mise_override() {
+        let home = temp_dir("prefer-npm-global");
+        let npm_global = home.join(".npm-global/bin/codex");
+        let mise_codex = home.join(
+            ".local/share/mise/installs/node/25.8.0/lib/node_modules/@openai/codex/bin/codex",
+        );
+        write_executable(&npm_global);
+        write_executable(&mise_codex);
+
+        unsafe {
+            std::env::set_var("REAL_HOME", &home);
+            std::env::set_var("HOME", &home);
+            std::env::set_var("REAL_CODEX_BIN", &mise_codex);
+        }
+        let resolved = resolve_real_codex_bin();
+        unsafe {
+            std::env::remove_var("REAL_HOME");
+            std::env::remove_var("HOME");
+            std::env::remove_var("REAL_CODEX_BIN");
+        }
+
+        assert_eq!(resolved, Some(canonical_or_original(npm_global)));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn resolve_real_codex_bin_keeps_explicit_non_mise_override() {
+        let home = temp_dir("keep-explicit");
+        let npm_global = home.join(".npm-global/bin/codex");
+        let custom_codex = home.join("custom/bin/codex");
+        write_executable(&npm_global);
+        write_executable(&custom_codex);
+
+        unsafe {
+            std::env::set_var("REAL_HOME", &home);
+            std::env::set_var("HOME", &home);
+            std::env::set_var("REAL_CODEX_BIN", &custom_codex);
+        }
+        let resolved = resolve_real_codex_bin();
+        unsafe {
+            std::env::remove_var("REAL_HOME");
+            std::env::remove_var("HOME");
+            std::env::remove_var("REAL_CODEX_BIN");
+        }
+
+        assert_eq!(resolved, Some(canonical_or_original(custom_codex)));
+    }
 }
