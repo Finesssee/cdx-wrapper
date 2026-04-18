@@ -46,9 +46,10 @@ The pure-Rust migration has landed for the core surfaces:
 
 The installer builds and links these Rust binaries when Cargo is
 available. The legacy Bash/Python fallback still exists for a small set of
-archive-management commands (`clone`, `export`, `import`, `remove`,
-`logout`). The interactive `cdx` front door no longer hits the Bash
-fallback.
+`codex-account` paths: archive-management commands (`clone`, `export`,
+`import`, `remove`, `logout`), `login`, and generic external passthroughs
+that have not been ported yet. The interactive `cdx` front door no longer
+hits the Bash fallback.
 
 ## Docs
 

@@ -3,6 +3,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 
@@ -16,10 +17,19 @@ const LEGACY_FILES: &[(&str, &[u8])] = &[
     ("cdx", include_bytes!("../../../bin/cdx")),
     ("cdxr", include_bytes!("../../../bin/cdxr")),
     ("cdx-panel", include_bytes!("../../../bin/cdx-panel")),
-    ("codex-account", include_bytes!("../../../bin/codex-account")),
+    (
+        "codex-account",
+        include_bytes!("../../../bin/codex-account"),
+    ),
     ("codex-auth", include_bytes!("../../../bin/codex-auth")),
-    ("codex-session", include_bytes!("../../../bin/codex-session")),
-    ("droid-account", include_bytes!("../../../bin/droid-account")),
+    (
+        "codex-session",
+        include_bytes!("../../../bin/codex-session"),
+    ),
+    (
+        "droid-account",
+        include_bytes!("../../../bin/droid-account"),
+    ),
 ];
 
 fn bundle_fingerprint() -> String {
@@ -72,9 +82,11 @@ pub(super) fn extract_embedded_legacy() -> Result<PathBuf> {
         return Ok(path.clone());
     }
 
-    let dir = cache_root()
-        .join("legacy")
-        .join(format!("v{}-{}", env!("CARGO_PKG_VERSION"), bundle_fingerprint()));
+    let dir = cache_root().join("legacy").join(format!(
+        "v{}-{}",
+        env!("CARGO_PKG_VERSION"),
+        bundle_fingerprint()
+    ));
 
     let target = dir.join("codex-account");
     if !all_files_present(&dir) {
@@ -96,7 +108,7 @@ fn write_bundle(dir: &Path) -> Result<()> {
         .with_context(|| format!("failed to create legacy cache dir {}", dir.display()))?;
     for (name, bytes) in LEGACY_FILES {
         let final_path = dir.join(name);
-        let tmp_path = dir.join(format!(".{name}.tmp"));
+        let tmp_path = unique_tmp_path(dir, name);
         {
             let mut f = fs::File::create(&tmp_path)
                 .with_context(|| format!("failed to create {}", tmp_path.display()))?;
@@ -111,15 +123,27 @@ fn write_bundle(dir: &Path) -> Result<()> {
             perm.set_mode(0o755);
             fs::set_permissions(&tmp_path, perm)?;
         }
-        fs::rename(&tmp_path, &final_path).with_context(|| {
-            format!(
-                "failed to move {} -> {}",
-                tmp_path.display(),
-                final_path.display()
-            )
-        })?;
+        if let Err(err) = fs::rename(&tmp_path, &final_path) {
+            if final_path.exists() {
+                let _ = fs::remove_file(&tmp_path);
+                continue;
+            }
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to move {} -> {}",
+                    tmp_path.display(),
+                    final_path.display()
+                )
+            });
+        }
     }
     Ok(())
+}
+
+fn unique_tmp_path(dir: &Path, name: &str) -> PathBuf {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let unique = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!(".{name}.{}.{}.tmp", std::process::id(), unique))
 }
 
 #[cfg(test)]
@@ -150,6 +174,39 @@ mod tests {
         assert_eq!(first, second);
         unsafe {
             std::env::remove_var("CDX_WRAPPER_LEGACY_CACHE_DIR");
+        }
+    }
+
+    #[test]
+    fn write_bundle_tolerates_concurrent_first_run_extraction() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("legacy");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let dir = std::sync::Arc::new(dir);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let mut threads = Vec::new();
+
+        for _ in 0..8 {
+            let dir = dir.clone();
+            let barrier = barrier.clone();
+            threads.push(std::thread::spawn(move || {
+                barrier.wait();
+                write_bundle(&dir)
+            }));
+        }
+
+        for join in threads {
+            join.join()
+                .expect("thread panicked")
+                .expect("concurrent extraction should succeed");
+        }
+
+        for (name, _) in LEGACY_FILES {
+            assert!(
+                dir.join(name).is_file(),
+                "missing {}",
+                dir.join(name).display()
+            );
         }
     }
 }

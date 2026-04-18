@@ -14,6 +14,9 @@ pub mod v2;
 
 pub use shell_init::{codex_shell_init, droid_shell_init};
 
+#[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShellKind {
     Bash,
@@ -182,6 +185,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn resolve_real_codex_bin_prefers_npm_global_over_mise_override() {
+        let _guard = crate::TEST_ENV_LOCK.lock().expect("env lock");
         let home = temp_dir("prefer-npm-global");
         let npm_global = home.join(".npm-global/bin/codex");
         let mise_codex = home.join(
@@ -208,6 +212,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn resolve_real_codex_bin_keeps_explicit_non_mise_override() {
+        let _guard = crate::TEST_ENV_LOCK.lock().expect("env lock");
         let home = temp_dir("keep-explicit");
         let npm_global = home.join(".npm-global/bin/codex");
         let custom_codex = home.join("custom/bin/codex");

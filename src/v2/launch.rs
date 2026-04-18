@@ -204,9 +204,11 @@ fn with_update_check_disabled(args: &[String]) -> Vec<String> {
         return args.to_vec();
     }
 
-    let mut launch_args = args.to_vec();
-    launch_args.push("-c".to_string());
-    launch_args.push("check_for_update_on_startup=false".to_string());
+    let mut launch_args = vec![
+        "-c".to_string(),
+        "check_for_update_on_startup=false".to_string(),
+    ];
+    launch_args.extend_from_slice(args);
     launch_args
 }
 
@@ -214,6 +216,9 @@ fn has_update_check_override(args: &[String]) -> bool {
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
+        if arg == "--" {
+            break;
+        }
         let next = args.get(index + 1);
         if let Some(value) = config_override_value(arg, next) {
             if value
@@ -258,7 +263,7 @@ fn write_marker(path: &Path, value: &str) -> Result<()> {
 }
 
 pub fn native_codex_exists() -> bool {
-    which::which("codex").is_ok()
+    resolve_real_codex_bin().is_some() || which::which("codex").is_ok()
 }
 
 pub fn ensure_shared_codex(env: &Env) -> Result<()> {
@@ -307,11 +312,31 @@ mod tests {
         }
     }
 
+    fn env_guard() -> std::sync::MutexGuard<'static, ()> {
+        crate::TEST_ENV_LOCK.lock().expect("env lock")
+    }
+
     #[test]
     fn codex_command_uses_home_without_overriding_real_home() {
+        let _guard = env_guard();
         let env = test_env("real-home");
+        let fake_bin = env.base_home.join("bin").join("codex-real");
+        std::fs::create_dir_all(fake_bin.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&fake_bin, "#!/bin/sh\nexit 0\n").expect("write fake bin");
+        #[cfg(unix)]
+        {
+            let mut perms = std::fs::metadata(&fake_bin).expect("stat").permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&fake_bin, perms).expect("chmod");
+        }
+        unsafe {
+            std::env::set_var("REAL_CODEX_BIN", &fake_bin);
+        }
         let args = vec!["--help".to_string()];
         let command = codex_command(&env, "demo--team", &args).expect("command");
+        unsafe {
+            std::env::remove_var("REAL_CODEX_BIN");
+        }
         let vars = command
             .get_envs()
             .filter_map(|(key, value)| {
@@ -332,6 +357,7 @@ mod tests {
 
     #[test]
     fn codex_command_passes_real_codex_bin_override_when_present() {
+        let _guard = env_guard();
         let env = test_env("real-codex-bin");
         let fake_bin = env.base_home.join("bin").join("codex-real");
         std::fs::create_dir_all(fake_bin.parent().expect("parent")).expect("mkdir");
@@ -372,6 +398,7 @@ mod tests {
 
     #[test]
     fn codex_command_prefers_real_binary_over_wrapper_path() {
+        let _guard = env_guard();
         let env = test_env("real-codex-program");
         let fake_bin = env.base_home.join("bin").join("codex-real");
         std::fs::create_dir_all(fake_bin.parent().expect("parent")).expect("mkdir");
@@ -410,10 +437,10 @@ mod tests {
         assert_eq!(
             with_update_check_disabled(&args),
             vec![
-                "resume".to_string(),
-                "--last".to_string(),
                 "-c".to_string(),
                 "check_for_update_on_startup=false".to_string(),
+                "resume".to_string(),
+                "--last".to_string(),
             ]
         );
     }
@@ -426,6 +453,61 @@ mod tests {
             "check_for_update_on_startup=true".to_string(),
         ];
         assert_eq!(with_update_check_disabled(&args), args);
+    }
+
+    #[test]
+    fn with_update_check_disabled_inserts_override_before_double_dash_payload() {
+        let args = vec![
+            "exec".to_string(),
+            "--".to_string(),
+            "printf".to_string(),
+            "-c".to_string(),
+            "check_for_update_on_startup=true".to_string(),
+        ];
+        assert_eq!(
+            with_update_check_disabled(&args),
+            vec![
+                "-c".to_string(),
+                "check_for_update_on_startup=false".to_string(),
+                "exec".to_string(),
+                "--".to_string(),
+                "printf".to_string(),
+                "-c".to_string(),
+                "check_for_update_on_startup=true".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn native_codex_exists_uses_real_codex_override_without_path_entry() {
+        let _guard = env_guard();
+        let env = test_env("native-codex-exists");
+        let fake_bin = env.base_home.join("bin").join("codex-real");
+        std::fs::create_dir_all(fake_bin.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&fake_bin, "#!/bin/sh\nexit 0\n").expect("write fake bin");
+        let mut perms = std::fs::metadata(&fake_bin).expect("stat").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_bin, perms).expect("chmod");
+
+        unsafe {
+            std::env::set_var("REAL_HOME", &env.base_home);
+            std::env::set_var("HOME", &env.base_home);
+            std::env::set_var("REAL_CODEX_BIN", &fake_bin);
+            std::env::set_var("PATH", "/usr/bin:/bin");
+        }
+        let exists = native_codex_exists();
+        unsafe {
+            std::env::remove_var("REAL_HOME");
+            std::env::remove_var("HOME");
+            std::env::remove_var("REAL_CODEX_BIN");
+            std::env::remove_var("PATH");
+        }
+
+        assert!(
+            exists,
+            "expected REAL_CODEX_BIN override to count as native Codex"
+        );
     }
 
     #[test]
@@ -468,6 +550,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn codex_command_reconciles_shared_and_account_models_cache_before_launch() {
+        let _guard = env_guard();
         let env = test_env("command-reconciles-cache");
         let fake_bin = env.base_home.join("bin").join("codex-real");
         std::fs::create_dir_all(fake_bin.parent().expect("parent")).expect("mkdir");
@@ -510,6 +593,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn run_codex_skips_session_pinning_for_help_invocations() {
+        let _guard = env_guard();
         let env = test_env("run-codex-help");
         std::fs::create_dir_all(&env.shared_codex_dir).expect("create shared codex dir");
         std::fs::create_dir_all(env.accounts_root.join("cache")).expect("create accounts root");
