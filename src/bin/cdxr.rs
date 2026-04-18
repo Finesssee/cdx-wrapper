@@ -10,7 +10,7 @@ use cdx_wrapper::v2::{
         should_track_session_activity,
     },
     selector::{Candidate, build_candidates, select_account_for_resume},
-    sessions::{latest_marker, pin_recent_session_for_account, resolve_target},
+    sessions::{latest_marker_fast, pin_recent_session_for_account, resolve_target},
 };
 
 fn main() -> Result<()> {
@@ -55,7 +55,7 @@ fn main() -> Result<()> {
     activate_account(&env, &selected.account)?;
     record_account_touch(&env, &selected.account.key)?;
     let before_marker = if track_session_activity {
-        latest_marker(&env)?
+        latest_marker_fast(&env)?
     } else {
         None
     };

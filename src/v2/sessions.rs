@@ -90,14 +90,22 @@ pub fn pinned_account(env: &Env, session_id: &str) -> Result<Option<String>> {
 
 pub fn latest_marker(env: &Env) -> Result<Option<(String, String)>> {
     let rows = load_rows_with_sync(env, true)?;
-    Ok(rows
-        .into_iter()
+    Ok(latest_marker_from_rows(rows))
+}
+
+pub fn latest_marker_fast(env: &Env) -> Result<Option<(String, String)>> {
+    let rows = load_rows_with_sync(env, false)?;
+    Ok(latest_marker_from_rows(rows))
+}
+
+fn latest_marker_from_rows(rows: Vec<SessionIndexRow>) -> Option<(String, String)> {
+    rows.into_iter()
         .max_by(|a, b| {
             a.updated_at
                 .cmp(&b.updated_at)
                 .then_with(|| a.id.cmp(&b.id))
         })
-        .map(|row| (row.id, row.updated_at)))
+        .map(|row| (row.id, row.updated_at))
 }
 
 pub fn load_session_usage(env: &Env) -> Result<BTreeMap<String, SessionUsage>> {
@@ -162,7 +170,7 @@ pub fn try_pin_recent_session_for_account(
         set_session_pin(env, session_id, account)?;
         return Ok(true);
     }
-    let after_marker = latest_marker(env)?;
+    let after_marker = latest_marker_fast(env)?;
     let touched = match (before_marker, after_marker) {
         (None, Some((after_id, _))) => Some(after_id),
         (Some((before_id, before_updated_at)), Some((after_id, after_updated_at)))
@@ -416,6 +424,37 @@ mod tests {
 
         let refreshed = fs::read_to_string(&env.session_index_file).expect("read session index");
         assert!(refreshed.contains("019d97a9-dd1c-7220-b811-bfbbf6af6d85"));
+    }
+
+    #[test]
+    fn latest_marker_fast_uses_existing_index_without_global_refresh() {
+        let env = test_env("fast-marker-skips-global-refresh");
+        let session_dir = env.shared_codex_dir.join("sessions/2026/04/17");
+        fs::create_dir_all(&session_dir).expect("create session dir");
+        fs::write(
+            session_dir.join("rollout-2026-04-17T01-59-45-019d97a9-dd1c-7220-b811-bfbbf6af6d85.jsonl"),
+            concat!(
+                r#"{"timestamp":"2026-04-16T19:00:45.106Z","type":"session_meta","payload":{"id":"019d97a9-dd1c-7220-b811-bfbbf6af6d85","cwd":"/tmp/repo"}}
+"#,
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"please fix this 😭😭😭 path issue with tiếng Việt emoji and unicode labels right now"}}
+"#
+            ),
+        )
+        .expect("write session file");
+        write_index(
+            &env,
+            &[
+                r#"{"id":"aaaaaaaa-1111-1111-1111-111111111111","thread_name":"older","updated_at":"2026-04-04T00:00:00Z"}"#,
+            ],
+        );
+
+        let marker = latest_marker_fast(&env).expect("latest fast marker");
+        let (session_id, updated_at) = marker.expect("marker present");
+        assert_eq!(session_id, "aaaaaaaa-1111-1111-1111-111111111111");
+        assert_eq!(updated_at, "2026-04-04T00:00:00Z");
+
+        let unchanged = fs::read_to_string(&env.session_index_file).expect("read session index");
+        assert!(!unchanged.contains("019d97a9-dd1c-7220-b811-bfbbf6af6d85"));
     }
 
     #[test]

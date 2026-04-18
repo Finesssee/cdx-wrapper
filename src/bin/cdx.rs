@@ -10,7 +10,7 @@ use cdx_wrapper::v2::{
         should_track_session_activity,
     },
     selector::{build_candidates, select_account},
-    sessions::{latest_marker, pin_recent_session_for_account},
+    sessions::{latest_marker_fast, pin_recent_session_for_account},
 };
 
 fn main() -> Result<()> {
@@ -33,7 +33,7 @@ fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let track_session_activity = should_track_session_activity(&args);
     let before_marker = if track_session_activity {
-        latest_marker(&env)?
+        latest_marker_fast(&env)?
     } else {
         None
     };
