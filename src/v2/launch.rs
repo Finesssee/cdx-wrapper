@@ -69,7 +69,9 @@ pub fn run_codex(
 }
 
 fn codex_command(env: &Env, account: &str, args: &[String]) -> Result<Command> {
-    let codex = which::which("codex").context("failed to locate codex")?;
+    let codex = resolve_real_codex_bin()
+        .or_else(|| which::which("codex").ok())
+        .context("failed to locate codex")?;
     let mut command = Command::new(codex);
     scrub_provider_env(&mut command);
     if let Some(real_codex) = resolve_real_codex_bin() {
@@ -212,6 +214,31 @@ mod tests {
             vars.get("REAL_CODEX_BIN"),
             Some(&fake_bin.display().to_string())
         );
+    }
+
+    #[test]
+    fn codex_command_prefers_real_binary_over_wrapper_path() {
+        let env = test_env("real-codex-program");
+        let fake_bin = env.base_home.join("bin").join("codex-real");
+        std::fs::create_dir_all(fake_bin.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&fake_bin, "#!/bin/sh\nexit 0\n").expect("write fake bin");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&fake_bin).expect("stat").permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&fake_bin, perms).expect("chmod");
+        }
+
+        unsafe {
+            std::env::set_var("REAL_CODEX_BIN", &fake_bin);
+        }
+        let command = codex_command(&env, "demo--team", &["--help".to_string()]).expect("command");
+        unsafe {
+            std::env::remove_var("REAL_CODEX_BIN");
+        }
+
+        assert_eq!(command.get_program(), fake_bin.as_os_str());
     }
 
     #[test]
