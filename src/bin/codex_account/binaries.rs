@@ -227,6 +227,11 @@ pub(super) fn codex_auth_binary(env: &Env) -> Result<PathBuf> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    /// Serialises env-var mutations across parallel tests so that tests
+    /// which read/write `LOCALAPPDATA` do not race with each other.
+    static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     #[cfg(windows)]
@@ -244,8 +249,7 @@ mod tests {
 
     #[test]
     fn default_bin_dir_uses_local_appdata_when_set() {
-        // SAFETY: std::env modification is unsafe in 2024 edition; guarded by env lock is unnecessary
-        // because this test reads/writes an isolated var that no other test touches.
+        let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var("LOCALAPPDATA").ok();
         unsafe {
             std::env::set_var("LOCALAPPDATA", "/tmp/laDir");
@@ -263,6 +267,7 @@ mod tests {
 
     #[test]
     fn default_bin_dir_falls_back_to_base_home_local_bin_when_unset() {
+        let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var("LOCALAPPDATA").ok();
         unsafe {
             std::env::remove_var("LOCALAPPDATA");
@@ -271,14 +276,16 @@ mod tests {
         let dir = default_bin_dir(&base);
         assert_eq!(dir, PathBuf::from("/home/alice/.local/bin"));
         unsafe {
-            if let Some(v) = prev {
-                std::env::set_var("LOCALAPPDATA", v);
+            match prev {
+                Some(v) => std::env::set_var("LOCALAPPDATA", v),
+                None => std::env::remove_var("LOCALAPPDATA"),
             }
         }
     }
 
     #[test]
     fn default_bin_dir_treats_whitespace_only_localappdata_as_unset() {
+        let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var("LOCALAPPDATA").ok();
         unsafe {
             std::env::set_var("LOCALAPPDATA", "   ");
