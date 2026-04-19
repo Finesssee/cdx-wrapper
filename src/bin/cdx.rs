@@ -167,4 +167,39 @@ mod tests {
 
         assert!(preferred_recent_login_candidate(&candidates).is_none());
     }
+
+    #[test]
+    fn test_rc3_fresh_login_wins_over_higher_scoring_account_within_window() {
+        let _env = test_env("rc3-fresh-wins-within-window");
+        // A fresh-login account within the 15-minute sticky window should be
+        // preferred over any non-fresh-login candidate regardless of other scoring.
+        let within_window = (Utc::now() - Duration::minutes(5)).to_rfc3339();
+        let candidates = vec![
+            // A "better" account by other criteria (higher token counts, etc.) but
+            // not a fresh login — should NOT win during the sticky window.
+            candidate("high-score--team", "sso", &within_window),
+            // A fresh-login account within the sticky window — must win.
+            candidate("fresh--team", "fresh_login", &within_window),
+        ];
+        let selected = preferred_recent_login_candidate(&candidates)
+            .expect("fresh login within window should be preferred");
+        assert_eq!(
+            selected.account.key, "fresh--team",
+            "fresh_login candidate should win over non-fresh-login within the sticky window"
+        );
+    }
+
+    #[test]
+    fn test_rc3_fresh_login_preference_expires_after_window() {
+        let _env = test_env("rc3-fresh-expires-after-window");
+        // Once the sticky window has elapsed, preferred_recent_login_candidate
+        // returns None, allowing the normal selector logic to take over.
+        let expired =
+            (Utc::now() - Duration::minutes(RECENT_LOGIN_STICKY_WINDOW_MINUTES + 1)).to_rfc3339();
+        let candidates = vec![candidate("fresh--team", "fresh_login", &expired)];
+        assert!(
+            preferred_recent_login_candidate(&candidates).is_none(),
+            "fresh_login preference must expire after the sticky window"
+        );
+    }
 }
