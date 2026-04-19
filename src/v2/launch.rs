@@ -84,6 +84,16 @@ pub fn run_codex(
 }
 
 fn persist_runtime_auth(env: &Env, account: &str, codex_home: Option<&Path>) -> Result<()> {
+    // Guard: if a managed runtime home is provided, it must be scoped to this account.
+    // A mismatch would mean we are about to write refreshed auth to the wrong account snapshot.
+    if let Some(home) = codex_home {
+        debug_assert!(
+            home.components().any(|c| c.as_os_str() == account),
+            "persist_runtime_auth: runtime home {:?} does not contain account key '{account}' — possible cross-account writeback",
+            home
+        );
+    }
+
     let runtime_auth_file = codex_home
         .map(|home| home.join("auth.json"))
         .unwrap_or_else(|| env.shared_auth_file.clone());
@@ -1473,6 +1483,119 @@ exit 0
         assert_eq!(
             std::fs::read_to_string(&env.shared_auth_file).expect("read shared auth"),
             "{\"tokens\":{\"refresh_token\":\"new\"}}\n"
+        );
+    }
+
+    /// VAL-AUTH-001: persist_runtime_auth copies refreshed runtime auth to the account snapshot.
+    ///
+    /// Simulates the case where a codex run modified auth.json in the runtime home (e.g. token
+    /// refresh).  After calling persist_runtime_auth, the updated content must appear in the
+    /// account's auth_file.
+    #[test]
+    fn test_persist_runtime_auth_copies_refreshed_auth_to_account_snapshot() {
+        let env = test_env("persist-auth-writeback");
+        let account = "demo--team";
+
+        // Set up account auth file with the original token.
+        let account_auth = account_auth_file(&env, account);
+        std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
+        std::fs::write(&account_auth, "{\"tokens\":{\"refresh_token\":\"old\"}}\n")
+            .expect("write original auth");
+
+        // Create a runtime home scoped to this account and write a refreshed auth.json there.
+        let codex_home = env.base_home.join(MANAGED_CODEX_HOME_DIR).join(account);
+        std::fs::create_dir_all(&codex_home).expect("mkdir runtime home");
+        let runtime_auth = codex_home.join("auth.json");
+        std::fs::write(
+            &runtime_auth,
+            "{\"tokens\":{\"refresh_token\":\"refreshed\"}}\n",
+        )
+        .expect("write refreshed runtime auth");
+
+        persist_runtime_auth(&env, account, Some(&codex_home)).expect("persist auth");
+
+        assert_eq!(
+            std::fs::read_to_string(&account_auth).expect("read account auth"),
+            "{\"tokens\":{\"refresh_token\":\"refreshed\"}}\n",
+            "refreshed auth must be written back to the account snapshot"
+        );
+    }
+
+    /// VAL-AUTH-002 (matching): persist_runtime_auth with a correctly scoped runtime home passes
+    /// the identity guard without triggering any assertion.
+    #[test]
+    fn test_persist_runtime_auth_identity_guard_passes_for_matching_account() {
+        let env = test_env("persist-auth-identity-match");
+        let account = "demo--team";
+
+        let account_auth = account_auth_file(&env, account);
+        std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
+        std::fs::write(&account_auth, "{\"tokens\":{\"refresh_token\":\"v1\"}}\n")
+            .expect("write auth");
+
+        // codex_home path contains the account key as a directory component — guard must pass.
+        let codex_home = env.base_home.join(MANAGED_CODEX_HOME_DIR).join(account);
+        std::fs::create_dir_all(&codex_home).expect("mkdir");
+        std::fs::write(
+            codex_home.join("auth.json"),
+            "{\"tokens\":{\"refresh_token\":\"v2\"}}\n",
+        )
+        .expect("write runtime auth");
+
+        // No panic / assertion failure expected.
+        persist_runtime_auth(&env, account, Some(&codex_home)).expect("persist auth");
+
+        assert_eq!(
+            std::fs::read_to_string(&account_auth).expect("read account auth"),
+            "{\"tokens\":{\"refresh_token\":\"v2\"}}\n"
+        );
+    }
+
+    /// VAL-AUTH-002 (mismatch): persist_runtime_auth with a runtime home that does NOT contain
+    /// the account key triggers the debug_assert identity guard.
+    ///
+    /// Only compiled and run in debug builds where debug_assert is active.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn test_persist_runtime_auth_identity_guard_fires_for_mismatched_account() {
+        let env = test_env("persist-auth-identity-mismatch");
+        let account = "demo--team";
+
+        let account_auth = account_auth_file(&env, account);
+        std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
+        std::fs::write(
+            &account_auth,
+            "{\"tokens\":{\"refresh_token\":\"original\"}}\n",
+        )
+        .expect("write auth");
+
+        // codex_home belongs to a *different* account — the key "other-account" is not "demo--team".
+        let other_home = env
+            .base_home
+            .join(MANAGED_CODEX_HOME_DIR)
+            .join("other-account");
+        std::fs::create_dir_all(&other_home).expect("mkdir other home");
+        std::fs::write(
+            other_home.join("auth.json"),
+            "{\"tokens\":{\"refresh_token\":\"wrong\"}}\n",
+        )
+        .expect("write other auth");
+
+        // The debug_assert inside persist_runtime_auth should fire and panic.
+        let result = std::panic::catch_unwind(|| {
+            let env_clone = env.clone();
+            let _ = persist_runtime_auth(&env_clone, "demo--team", Some(&other_home));
+        });
+
+        assert!(
+            result.is_err(),
+            "debug_assert should have panicked for mismatched codex_home/account"
+        );
+        // Account auth file must NOT have been overwritten by the cross-account auth.
+        assert_eq!(
+            std::fs::read_to_string(&account_auth).expect("read account auth"),
+            "{\"tokens\":{\"refresh_token\":\"original\"}}\n",
+            "account auth must not be changed when the identity guard fires"
         );
     }
 }
