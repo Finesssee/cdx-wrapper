@@ -180,6 +180,24 @@ fn resolve_launch_codex_home(env: &Env, account: &str) -> Result<Option<PathBuf>
 
     let managed_home = nonempty_env_path("CDX_CODEX_HOME")?
         .unwrap_or_else(|| env.base_home.join(MANAGED_CODEX_HOME_DIR).join(account));
+
+    // Guard (VAL-ISO-003 / VAL-ISO-004): CODEX_HOME must be account-scoped.
+    // A flat shared path (e.g. ~/.codex-cdx/ without an account sub-directory) would cause
+    // cross-account state bleed.  Bail out early with a clear error rather than proceeding.
+    if !managed_home.components().any(|c| c.as_os_str() == account) {
+        bail!(
+            "CODEX_HOME path {:?} is not account-scoped: it does not contain the account key '{}' \
+             as a path component. Launch aborted to prevent cross-account state bleed.",
+            managed_home,
+            account
+        );
+    }
+    debug_assert!(
+        managed_home.components().any(|c| c.as_os_str() == account),
+        "resolve_launch_codex_home: managed_home {:?} does not contain account key '{account}'",
+        managed_home
+    );
+
     ensure_managed_codex_home(env, account, &managed_home)?;
     Ok(Some(managed_home))
 }
@@ -1548,6 +1566,144 @@ exit 0
         assert_eq!(
             std::fs::read_to_string(&account_auth).expect("read account auth"),
             "{\"tokens\":{\"refresh_token\":\"v2\"}}\n"
+        );
+    }
+
+    /// VAL-ISO-001: resolve_launch_codex_home returns a path that contains the account key.
+    #[test]
+    fn test_isolation_codex_home_contains_account_key() {
+        let _guard = env_guard();
+        let env = test_env("iso-codex-home-key");
+        let account = "acme--alice";
+        let account_auth = account_auth_file(&env, account);
+        std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
+        std::fs::write(&account_auth, "{\"tokens\":{}}\n").expect("write auth");
+
+        let codex_home = resolve_launch_codex_home(&env, account)
+            .expect("resolve")
+            .expect("home");
+
+        assert!(
+            codex_home.components().any(|c| c.as_os_str() == account),
+            "CODEX_HOME {:?} must contain account key '{}' as a path component",
+            codex_home,
+            account
+        );
+    }
+
+    /// VAL-ISO-002: Two accounts get fully disjoint runtime homes. A sentinel file written
+    /// in one account's CODEX_HOME is not visible in the other account's CODEX_HOME.
+    #[test]
+    fn test_isolation_two_accounts_disjoint_file_trees() {
+        let _guard = env_guard();
+        let env = test_env("iso-disjoint-trees");
+        let account_a = "acme--alice";
+        let account_b = "acme--bob";
+
+        for account in [account_a, account_b] {
+            let auth = account_auth_file(&env, account);
+            std::fs::create_dir_all(auth.parent().expect("auth parent")).expect("mkdir");
+            std::fs::write(&auth, "{\"tokens\":{}}\n").expect("write auth");
+        }
+
+        let home_a = resolve_launch_codex_home(&env, account_a)
+            .expect("resolve a")
+            .expect("home a");
+        let home_b = resolve_launch_codex_home(&env, account_b)
+            .expect("resolve b")
+            .expect("home b");
+
+        // Paths must differ.
+        assert_ne!(home_a, home_b, "accounts must have distinct runtime homes");
+
+        // Write sentinel files in each home.
+        let sentinel_a = home_a.join("sentinel_alice.txt");
+        let sentinel_b = home_b.join("sentinel_bob.txt");
+        std::fs::write(&sentinel_a, "alice was here").expect("write sentinel a");
+        std::fs::write(&sentinel_b, "bob was here").expect("write sentinel b");
+
+        // Each sentinel must be visible only in its own home.
+        assert!(
+            sentinel_a.exists(),
+            "sentinel_alice.txt must exist in alice's home"
+        );
+        assert!(
+            sentinel_b.exists(),
+            "sentinel_bob.txt must exist in bob's home"
+        );
+        assert!(
+            !home_b.join("sentinel_alice.txt").exists(),
+            "alice's sentinel must NOT be visible in bob's home"
+        );
+        assert!(
+            !home_a.join("sentinel_bob.txt").exists(),
+            "bob's sentinel must NOT be visible in alice's home"
+        );
+    }
+
+    /// VAL-ISO-003: When CDX_CODEX_HOME is set to a flat (non-account-scoped) path,
+    /// resolve_launch_codex_home must return an error instead of proceeding.
+    #[test]
+    fn test_isolation_launch_refuses_non_account_scoped_codex_home() {
+        let _guard = env_guard();
+        let env = test_env("iso-refuse-flat-home");
+        let account = "acme--alice";
+        // A flat path that does not contain the account key.
+        let flat_home = env.base_home.join("shared-codex-home");
+        std::fs::create_dir_all(&flat_home).expect("mkdir flat home");
+
+        let account_auth = account_auth_file(&env, account);
+        std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
+        std::fs::write(&account_auth, "{\"tokens\":{}}\n").expect("write auth");
+
+        unsafe {
+            std::env::set_var("CDX_CODEX_HOME", &flat_home);
+        }
+        let result = resolve_launch_codex_home(&env, account);
+        unsafe {
+            std::env::remove_var("CDX_CODEX_HOME");
+        }
+
+        assert!(
+            result.is_err(),
+            "resolve_launch_codex_home must return an error for a non-account-scoped CDX_CODEX_HOME path"
+        );
+        let err_msg = format!("{:?}", result.unwrap_err());
+        assert!(
+            err_msg.contains(account),
+            "error message must mention the account key; got: {err_msg}"
+        );
+    }
+
+    /// VAL-ISO-004: The debug_assert in resolve_launch_codex_home fires when the managed path
+    /// does not contain the account key (only in debug builds).
+    ///
+    /// We test the guard indirectly via VAL-ISO-003 (the bail! that executes first in release
+    /// builds). This test confirms the bail! rejects flat paths consistently.
+    #[test]
+    fn test_isolation_runtime_guard_rejects_path_without_account_key() {
+        let _guard = env_guard();
+        let env = test_env("iso-guard-mismatch");
+        let account = "acme--alice";
+        // Simulate a path for a completely different account — no component matches "acme--alice".
+        let wrong_home = env.base_home.join(MANAGED_CODEX_HOME_DIR).join("acme--bob");
+        std::fs::create_dir_all(&wrong_home).expect("mkdir wrong home");
+
+        let account_auth = account_auth_file(&env, account);
+        std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
+        std::fs::write(&account_auth, "{\"tokens\":{}}\n").expect("write auth");
+
+        unsafe {
+            std::env::set_var("CDX_CODEX_HOME", &wrong_home);
+        }
+        let result = resolve_launch_codex_home(&env, account);
+        unsafe {
+            std::env::remove_var("CDX_CODEX_HOME");
+        }
+
+        assert!(
+            result.is_err(),
+            "guard must reject a CODEX_HOME that belongs to a different account"
         );
     }
 
