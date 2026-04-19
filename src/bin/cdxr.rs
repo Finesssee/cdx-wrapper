@@ -10,7 +10,9 @@ use cdx_wrapper::v2::{
         should_track_session_activity,
     },
     selector::{Candidate, build_candidates, select_account_for_resume},
-    sessions::{latest_marker_fast, pin_recent_session_for_account, resolve_target},
+    sessions::{
+        latest_marker_fast, pin_recent_session_for_account, pinned_account, resolve_target,
+    },
 };
 
 fn main() -> Result<()> {
@@ -86,8 +88,16 @@ fn is_full_session_id(target: &str) -> bool {
 fn choose_resume_candidate(
     env: &Env,
     candidates: &[Candidate],
-    _resolved_session_id: Option<&str>,
+    resolved_session_id: Option<&str>,
 ) -> Result<Option<Candidate>> {
+    if let Some(session_id) = resolved_session_id
+        && let Some(account_key) = pinned_account(env, session_id)?
+        && let Some(candidate) = candidates
+            .iter()
+            .find(|candidate| candidate.account.key == account_key)
+    {
+        return Ok(Some(candidate.clone()));
+    }
     select_account_for_resume(env, candidates)
 }
 
@@ -156,8 +166,8 @@ mod tests {
     }
 
     #[test]
-    fn explicit_resume_target_does_not_force_pinned_account() {
-        let env = test_env("ignores-pinned-account");
+    fn explicit_resume_target_prefers_pinned_account() {
+        let env = test_env("prefers-pinned-account");
         fs::create_dir_all(env.accounts_root.join("cache")).expect("create accounts root");
         fs::create_dir_all(env.shared_codex_dir.join("cache")).expect("create shared cache");
         fs::write(env.accounts_root.join(".touched_account"), "a\n").expect("write touched");
@@ -172,6 +182,24 @@ mod tests {
             .to_string(),
         )
         .expect("write pin");
+
+        let selected = choose_resume_candidate(
+            &env,
+            &[candidate("a"), candidate("b")],
+            Some("demo-session"),
+        )
+        .expect("select")
+        .expect("candidate");
+
+        assert_eq!(selected.account.key, "a");
+    }
+
+    #[test]
+    fn explicit_resume_target_falls_back_when_pin_is_missing() {
+        let env = test_env("missing-pin-falls-back");
+        fs::create_dir_all(env.accounts_root.join("cache")).expect("create accounts root");
+        fs::create_dir_all(env.shared_codex_dir.join("cache")).expect("create shared cache");
+        fs::write(env.accounts_root.join(".touched_account"), "a\n").expect("write touched");
 
         let selected = choose_resume_candidate(
             &env,

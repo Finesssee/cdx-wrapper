@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -6,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
+use serde_json::Value;
 
 use super::{
     Env,
@@ -17,6 +19,14 @@ use super::{
 };
 use crate::provider_env::scrub_provider_env;
 use crate::{ensure_owner_only_file, resolve_real_codex_bin};
+
+const MANAGED_CODEX_HOME_DIR: &str = ".codex-cdx";
+const MANAGED_SKILLS_DIR: &str = "skills";
+const EXCLUDED_MANAGED_SKILL_ENTRIES: &[&str] = &[
+    "_revert_backups",
+    "tlq5l-charisma-on-command",
+    "tlq5l-hormozi",
+];
 
 pub fn activate_account(env: &Env, account: &Account) -> Result<()> {
     ensure_parent(&env.shared_auth_file)?;
@@ -40,7 +50,9 @@ pub fn run_codex(
     before_marker: Option<(String, String)>,
     explicit_session_id: Option<&str>,
 ) -> Result<i32> {
-    let mut command = codex_command(env, account, args)?;
+    let codex_home = resolve_launch_codex_home(env, account)?;
+    stage_explicit_resume_session(env, codex_home.as_deref(), explicit_session_id)?;
+    let mut command = codex_command_with_home(env, account, args, codex_home.as_deref())?;
     let mut child = command.spawn()?;
     let pid = child.id();
     register_process(env, account, pid)?;
@@ -60,6 +72,7 @@ pub fn run_codex(
     loop {
         if let Some(status) = child.try_wait()? {
             unregister_process(env, pid)?;
+            persist_runtime_auth(env, account, codex_home.as_deref())?;
             let _ = record_routing_exit_code(env, account, status.code());
             return Ok(status.code().unwrap_or(1));
         }
@@ -70,7 +83,51 @@ pub fn run_codex(
     }
 }
 
+fn persist_runtime_auth(env: &Env, account: &str, codex_home: Option<&Path>) -> Result<()> {
+    let runtime_auth_file = codex_home
+        .map(|home| home.join("auth.json"))
+        .unwrap_or_else(|| env.shared_auth_file.clone());
+    if !path_exists_or_link(&runtime_auth_file)? {
+        return Ok(());
+    }
+    if !runtime_auth_file.exists() {
+        return Ok(());
+    }
+
+    let account_auth_file = account_auth_file(env, account);
+    ensure_parent(&account_auth_file)?;
+    copy_file_if_distinct(&runtime_auth_file, &account_auth_file).with_context(|| {
+        format!(
+            "failed to persist auth {} -> {}",
+            runtime_auth_file.display(),
+            account_auth_file.display()
+        )
+    })?;
+    ensure_owner_only_file(&account_auth_file)?;
+    ensure_parent(&env.shared_auth_file)?;
+    copy_file_if_distinct(&account_auth_file, &env.shared_auth_file).with_context(|| {
+        format!(
+            "failed to sync auth {} -> {}",
+            account_auth_file.display(),
+            env.shared_auth_file.display()
+        )
+    })?;
+    ensure_owner_only_file(&env.shared_auth_file)?;
+    Ok(())
+}
+
+#[cfg(test)]
 fn codex_command(env: &Env, account: &str, args: &[String]) -> Result<Command> {
+    let codex_home = resolve_launch_codex_home(env, account)?;
+    codex_command_with_home(env, account, args, codex_home.as_deref())
+}
+
+fn codex_command_with_home(
+    env: &Env,
+    account: &str,
+    args: &[String],
+    codex_home: Option<&Path>,
+) -> Result<Command> {
     let real_codex = resolve_real_codex_bin();
     let codex = real_codex
         .clone()
@@ -80,6 +137,13 @@ fn codex_command(env: &Env, account: &str, args: &[String]) -> Result<Command> {
     let launch_args = with_update_check_disabled(args);
     let mut command = Command::new(codex);
     scrub_provider_env(&mut command);
+    command
+        .env_remove("CODEX_HOME")
+        .env_remove("CDX_ACCOUNT_KEY")
+        .env_remove("CDX_LAUNCHED_AT");
+    if let Some(codex_home) = codex_home {
+        command.env("CODEX_HOME", codex_home);
+    }
     if let Some(real_codex) = real_codex {
         command.env("REAL_CODEX_BIN", real_codex);
     }
@@ -92,6 +156,374 @@ fn codex_command(env: &Env, account: &str, args: &[String]) -> Result<Command> {
         )
         .args(&launch_args);
     Ok(command)
+}
+
+fn resolve_launch_codex_home(env: &Env, account: &str) -> Result<Option<PathBuf>> {
+    if env_flag_enabled("CDX_RESPECT_CODEX_HOME")
+        && let Some(explicit) = nonempty_env_path("CODEX_HOME")?
+    {
+        return Ok(Some(explicit));
+    }
+    if env_flag_enabled("CDX_DISABLE_MANAGED_CODEX_HOME") {
+        return Ok(None);
+    }
+
+    let managed_home = nonempty_env_path("CDX_CODEX_HOME")?
+        .unwrap_or_else(|| env.base_home.join(MANAGED_CODEX_HOME_DIR).join(account));
+    ensure_managed_codex_home(env, account, &managed_home)?;
+    Ok(Some(managed_home))
+}
+
+fn ensure_managed_codex_home(env: &Env, account: &str, managed_home: &Path) -> Result<()> {
+    fs::create_dir_all(managed_home).with_context(|| {
+        format!(
+            "failed to create managed codex home {}",
+            managed_home.display()
+        )
+    })?;
+
+    for file_name in [
+        "config.toml",
+        "AGENTS.md",
+        "models_cache.json",
+        "version.json",
+        ".personality_migration",
+    ] {
+        ensure_optional_link(
+            &env.shared_codex_dir.join(file_name),
+            &managed_home.join(file_name),
+        )?;
+    }
+    replace_with_link(
+        &account_auth_file(env, account),
+        &managed_home.join("auth.json"),
+    )?;
+
+    ensure_account_local_file(&managed_home.join("history.jsonl"))?;
+    ensure_account_local_file(&managed_home.join("session_index.jsonl"))?;
+    ensure_account_local_file(&managed_home.join("state_5.sqlite"))?;
+
+    fs::create_dir_all(managed_home.join("sessions"))?;
+    fs::create_dir_all(managed_home.join("shell_snapshots"))?;
+    fs::create_dir_all(managed_home.join("sqlite"))?;
+    fs::create_dir_all(managed_home.join("cache"))?;
+    fs::create_dir_all(managed_home.join("log"))?;
+    fs::create_dir_all(managed_home.join("tmp"))?;
+    fs::create_dir_all(managed_home.join(".tmp"))?;
+    fs::create_dir_all(managed_home.join("memories"))?;
+    fs::create_dir_all(managed_home.join("rules"))?;
+    fs::create_dir_all(managed_home.join("vendor_imports"))?;
+    sync_managed_skills(
+        &env.shared_codex_dir.join(MANAGED_SKILLS_DIR),
+        &managed_home.join(MANAGED_SKILLS_DIR),
+    )?;
+    Ok(())
+}
+
+fn stage_explicit_resume_session(
+    env: &Env,
+    codex_home: Option<&Path>,
+    explicit_session_id: Option<&str>,
+) -> Result<()> {
+    let Some(codex_home) = codex_home else {
+        return Ok(());
+    };
+    let Some(session_id) = explicit_session_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(());
+    };
+
+    let _ = crate::session::sync_global_session_names_if_needed_for_base_home(&env.base_home);
+    stage_session_file_into_managed_home(env, codex_home, session_id)?;
+    stage_session_index_row_into_managed_home(env, codex_home, session_id)?;
+    Ok(())
+}
+
+fn stage_session_file_into_managed_home(
+    env: &Env,
+    codex_home: &Path,
+    session_id: &str,
+) -> Result<()> {
+    let shared_sessions_root = env.shared_codex_dir.join("sessions");
+    let Some(shared_session_file) = find_session_file(&shared_sessions_root, session_id)? else {
+        return Ok(());
+    };
+    let relative = shared_session_file
+        .strip_prefix(&shared_sessions_root)
+        .with_context(|| {
+            format!(
+                "failed to derive shared session path relative to {}",
+                shared_sessions_root.display()
+            )
+        })?;
+    let managed_session_file = codex_home.join("sessions").join(relative);
+    if path_exists_or_link(&managed_session_file)? && managed_session_file.exists() {
+        return Ok(());
+    }
+    ensure_parent(&managed_session_file)?;
+    copy_file_if_distinct(&shared_session_file, &managed_session_file)?;
+    Ok(())
+}
+
+fn find_session_file(sessions_root: &Path, session_id: &str) -> Result<Option<PathBuf>> {
+    if !sessions_root.exists() {
+        return Ok(None);
+    }
+
+    let mut stack = vec![sessions_root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let mut entries = fs::read_dir(&dir)
+            .with_context(|| format!("failed to read sessions dir {}", dir.display()))?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .with_context(|| format!("failed to enumerate sessions dir {}", dir.display()))?;
+        entries.sort_by_key(|entry| entry.path());
+
+        for entry in entries.into_iter().rev() {
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .with_context(|| format!("failed to stat {}", path.display()))?;
+            if file_type.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            if name.ends_with(".jsonl") && name.contains(session_id) {
+                return Ok(Some(path));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+fn stage_session_index_row_into_managed_home(
+    env: &Env,
+    codex_home: &Path,
+    session_id: &str,
+) -> Result<()> {
+    let managed_index = codex_home.join("session_index.jsonl");
+    if session_index_contains(&managed_index, session_id)? {
+        return Ok(());
+    }
+    let Some(shared_row) = read_session_index_row(&env.session_index_file, session_id)? else {
+        return Ok(());
+    };
+    ensure_parent(&managed_index)?;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&managed_index)
+        .with_context(|| format!("failed to open {}", managed_index.display()))?;
+    use std::io::Write as _;
+    writeln!(file, "{shared_row}")
+        .with_context(|| format!("failed to append {}", managed_index.display()))?;
+    Ok(())
+}
+
+fn session_index_contains(index_path: &Path, session_id: &str) -> Result<bool> {
+    Ok(read_session_index_row(index_path, session_id)?.is_some())
+}
+
+fn read_session_index_row(index_path: &Path, session_id: &str) -> Result<Option<String>> {
+    if !index_path.exists() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(index_path)
+        .with_context(|| format!("failed to read {}", index_path.display()))?;
+    for line in text.lines() {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let id = row
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        if id == session_id {
+            return Ok(Some(line.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+fn account_auth_file(env: &Env, account: &str) -> PathBuf {
+    env.accounts_root
+        .join(account)
+        .join(".codex")
+        .join("auth.json")
+}
+
+fn ensure_account_local_file(path: &Path) -> Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        fs::remove_file(path)
+            .with_context(|| format!("failed to remove shared link {}", path.display()))?;
+    }
+    ensure_parent(path)?;
+    if !path.exists() {
+        fs::write(path, b"")
+            .with_context(|| format!("failed to create local runtime file {}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn sync_managed_skills(shared_skills_dir: &Path, managed_skills_dir: &Path) -> Result<()> {
+    fs::create_dir_all(managed_skills_dir).with_context(|| {
+        format!(
+            "failed to create managed skills dir {}",
+            managed_skills_dir.display()
+        )
+    })?;
+
+    let mut allowed_entries = std::collections::BTreeSet::new();
+    if !shared_skills_dir.exists() {
+        return Ok(());
+    }
+
+    for entry in fs::read_dir(shared_skills_dir)
+        .with_context(|| format!("failed to read skills dir {}", shared_skills_dir.display()))?
+    {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if is_excluded_managed_skill_entry(&name) {
+            continue;
+        }
+        allowed_entries.insert(name.to_string());
+        replace_with_link(&entry.path(), &managed_skills_dir.join(name.as_ref()))?;
+    }
+
+    for entry in fs::read_dir(managed_skills_dir).with_context(|| {
+        format!(
+            "failed to read managed skills dir {}",
+            managed_skills_dir.display()
+        )
+    })? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy().to_string();
+        if !allowed_entries.contains(&name) {
+            remove_existing_path(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn is_excluded_managed_skill_entry(name: &str) -> bool {
+    EXCLUDED_MANAGED_SKILL_ENTRIES.contains(&name)
+}
+
+fn ensure_optional_link(shared: &Path, target: &Path) -> Result<()> {
+    if !path_exists_or_link(shared)? {
+        return Ok(());
+    }
+    replace_with_link(shared, target)
+}
+
+fn replace_with_link(shared: &Path, target: &Path) -> Result<()> {
+    if let Ok(existing) = fs::read_link(target)
+        && existing == shared
+    {
+        return Ok(());
+    }
+    remove_existing_path(target)?;
+    ensure_parent(target)?;
+    symlink_path(shared, target)?;
+    Ok(())
+}
+
+fn path_exists_or_link(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err).with_context(|| format!("failed to stat {}", path.display())),
+    }
+}
+
+fn remove_existing_path(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || meta.is_file() {
+                fs::remove_file(path)
+                    .with_context(|| format!("failed to remove {}", path.display()))?;
+            } else {
+                fs::remove_dir_all(path)
+                    .with_context(|| format!("failed to remove {}", path.display()))?;
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("failed to stat {}", path.display())),
+    }
+}
+
+fn copy_file_if_distinct(src: &Path, dst: &Path) -> Result<u64> {
+    if paths_resolve_same(src, dst) {
+        return Ok(0);
+    }
+    fs::copy(src, dst)
+        .with_context(|| format!("failed to copy {} -> {}", src.display(), dst.display()))
+}
+
+fn paths_resolve_same(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn nonempty_env_path(name: &str) -> Result<Option<PathBuf>> {
+    let Some(value) = std::env::var_os(name) else {
+        return Ok(None);
+    };
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let path = PathBuf::from(value);
+    if path
+        .components()
+        .any(|component| matches!(component, Component::CurDir))
+    {
+        return Ok(Some(path));
+    }
+    Ok(Some(path.canonicalize().unwrap_or(path)))
+}
+
+fn env_flag_enabled(name: &str) -> bool {
+    std::env::var(name).ok().is_some_and(|value| {
+        !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "false" | "no" | "off"
+        )
+    })
+}
+
+#[cfg(unix)]
+fn symlink_path(src: &Path, dst: &Path) -> Result<()> {
+    std::os::unix::fs::symlink(src, dst)
+        .with_context(|| format!("failed to symlink {} -> {}", dst.display(), src.display()))
+}
+
+#[cfg(windows)]
+fn symlink_path(src: &Path, dst: &Path) -> Result<()> {
+    let result = if src.is_dir() {
+        std::os::windows::fs::symlink_dir(src, dst)
+    } else {
+        std::os::windows::fs::symlink_file(src, dst)
+    };
+    result.with_context(|| format!("failed to symlink {} -> {}", dst.display(), src.display()))
 }
 
 #[derive(Deserialize)]
@@ -353,6 +785,207 @@ mod tests {
         assert!(!vars.contains_key("REAL_HOME"));
         assert_eq!(vars.get("CDX_ACCOUNT_KEY"), Some(&"demo--team".to_string()));
         assert!(vars.contains_key("CDX_LAUNCHED_AT"));
+    }
+
+    #[test]
+    fn resolve_launch_codex_home_defaults_to_account_scoped_path() {
+        let _guard = env_guard();
+        let env = test_env("account-scoped-home");
+        let account_auth = env.accounts_root.join("demo--team/.codex/auth.json");
+        std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
+        std::fs::write(&account_auth, "{\"tokens\":{}}\n").expect("write auth");
+
+        let managed_home = resolve_launch_codex_home(&env, "demo--team")
+            .expect("resolve")
+            .expect("home");
+
+        assert_eq!(
+            managed_home,
+            env.base_home
+                .join(MANAGED_CODEX_HOME_DIR)
+                .join("demo--team")
+        );
+    }
+
+    #[test]
+    fn resolve_launch_codex_home_ignores_ambient_codex_home_by_default() {
+        let _guard = env_guard();
+        let env = test_env("ignore-ambient-codex-home");
+        let account_auth = env.accounts_root.join("demo--team/.codex/auth.json");
+        let ambient_home = env.base_home.join("ambient-home");
+        std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
+        std::fs::write(&account_auth, "{\"tokens\":{}}\n").expect("write auth");
+
+        unsafe {
+            std::env::set_var("CODEX_HOME", &ambient_home);
+        }
+        let managed_home = resolve_launch_codex_home(&env, "demo--team")
+            .expect("resolve")
+            .expect("home");
+        unsafe {
+            std::env::remove_var("CODEX_HOME");
+        }
+
+        assert_eq!(
+            managed_home,
+            env.base_home
+                .join(MANAGED_CODEX_HOME_DIR)
+                .join("demo--team")
+        );
+    }
+
+    #[test]
+    fn resolve_launch_codex_home_can_respect_explicit_codex_home_when_requested() {
+        let _guard = env_guard();
+        let env = test_env("respect-explicit-codex-home");
+        let account_auth = env.accounts_root.join("demo--team/.codex/auth.json");
+        let explicit_home = env.base_home.join("explicit-home");
+        std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
+        std::fs::write(&account_auth, "{\"tokens\":{}}\n").expect("write auth");
+
+        unsafe {
+            std::env::set_var("CODEX_HOME", &explicit_home);
+            std::env::set_var("CDX_RESPECT_CODEX_HOME", "1");
+        }
+        let resolved_home = resolve_launch_codex_home(&env, "demo--team")
+            .expect("resolve")
+            .expect("home");
+        unsafe {
+            std::env::remove_var("CODEX_HOME");
+            std::env::remove_var("CDX_RESPECT_CODEX_HOME");
+        }
+
+        assert_eq!(resolved_home, explicit_home);
+    }
+
+    #[test]
+    fn managed_codex_home_links_shared_config_but_keeps_runtime_state_local() {
+        let _guard = env_guard();
+        let env = test_env("managed-home-layout");
+        let account_auth = env.accounts_root.join("demo--team/.codex/auth.json");
+        std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
+        std::fs::write(&account_auth, "{\"tokens\":{}}\n").expect("write auth");
+        std::fs::create_dir_all(&env.shared_codex_dir).expect("create shared codex");
+        std::fs::write(
+            env.shared_codex_dir.join("config.toml"),
+            "model = 'gpt-5'\n",
+        )
+        .expect("write config");
+
+        let managed_home = resolve_launch_codex_home(&env, "demo--team")
+            .expect("resolve")
+            .expect("home");
+
+        assert_eq!(
+            std::fs::read_link(managed_home.join("auth.json")).expect("auth link"),
+            account_auth
+        );
+        assert_eq!(
+            std::fs::read_link(managed_home.join("config.toml")).expect("config link"),
+            env.shared_codex_dir.join("config.toml")
+        );
+        let history_meta =
+            std::fs::symlink_metadata(managed_home.join("history.jsonl")).expect("history meta");
+        assert!(
+            !history_meta.file_type().is_symlink(),
+            "history should stay local to the selected account"
+        );
+        let sessions_meta =
+            std::fs::symlink_metadata(managed_home.join("sessions")).expect("sessions meta");
+        assert!(
+            !sessions_meta.file_type().is_symlink(),
+            "sessions dir should stay local to the selected account"
+        );
+        assert!(sessions_meta.is_dir(), "sessions dir should exist");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn run_codex_stages_explicit_resume_session_into_managed_home() {
+        let _guard = env_guard();
+        let env = test_env("stage-explicit-resume-session");
+        let account_root = env.accounts_root.join("demo--team");
+        let auth_file = account_root.join(".codex").join("auth.json");
+        let shared_session_file = env.shared_codex_dir.join(
+            "sessions/2026/04/05/rollout-2026-04-05T01-05-50-019d59ac-3124-7f81-8d98-892eb3306a0a.jsonl",
+        );
+        let session_id = "019d59ac-3124-7f81-8d98-892eb3306a0a";
+
+        std::fs::create_dir_all(auth_file.parent().expect("auth parent")).expect("mkdir");
+        std::fs::create_dir_all(shared_session_file.parent().expect("session parent"))
+            .expect("mkdir");
+        std::fs::create_dir_all(&env.shared_codex_dir).expect("shared codex dir");
+        std::fs::write(&auth_file, "{\"tokens\":{\"refresh_token\":\"old\"}}\n")
+            .expect("write auth");
+        std::fs::write(
+            &shared_session_file,
+            format!("{{\"payload\":{{\"id\":\"{session_id}\",\"cwd\":\"/tmp/demo\"}}}}\n"),
+        )
+        .expect("write shared session");
+        std::fs::write(
+            &env.session_index_file,
+            format!(
+                "{{\"id\":\"{session_id}\",\"thread_name\":\"demo\",\"updated_at\":\"2026-04-05T01:05:50Z\"}}\n"
+            ),
+        )
+        .expect("write session index");
+
+        let fake_bin_dir = env.base_home.join("fake-bin");
+        std::fs::create_dir_all(&fake_bin_dir).expect("create fake bin dir");
+        let fake_codex = fake_bin_dir.join("codex");
+        std::fs::write(
+            &fake_codex,
+            format!(
+                "#!/bin/sh\nset -eu\nif [ \"${{1:-}}\" = \"--version\" ]; then\n  printf '%s\\n' 'codex-cli 0.121.0'\n  exit 0\nfi\nSESSION_PATH=\"$CODEX_HOME/sessions/2026/04/05/rollout-2026-04-05T01-05-50-{session_id}.jsonl\"\n[ -f \"$SESSION_PATH\" ]\ngrep -q '{session_id}' \"$CODEX_HOME/session_index.jsonl\"\n"
+            ),
+        )
+        .expect("write fake codex");
+        let mut perms = std::fs::metadata(&fake_codex)
+            .expect("stat fake codex")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_codex, perms).expect("chmod fake codex");
+
+        let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
+        unsafe {
+            std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+        }
+        let result = run_codex(
+            &env,
+            "demo--team",
+            &["resume".to_string(), session_id.to_string()],
+            None,
+            Some(session_id),
+        );
+        match original_real_codex_bin {
+            Some(path) => unsafe {
+                std::env::set_var("REAL_CODEX_BIN", path);
+            },
+            None => unsafe {
+                std::env::remove_var("REAL_CODEX_BIN");
+            },
+        }
+
+        assert_eq!(result.expect("run codex"), 0);
+        assert!(
+            env.base_home
+                .join(MANAGED_CODEX_HOME_DIR)
+                .join("demo--team")
+                .join("sessions/2026/04/05/rollout-2026-04-05T01-05-50-019d59ac-3124-7f81-8d98-892eb3306a0a.jsonl")
+                .exists(),
+            "expected explicit resume session file to be staged into the managed home"
+        );
+        assert!(
+            std::fs::read_to_string(
+                env.base_home
+                    .join(MANAGED_CODEX_HOME_DIR)
+                    .join("demo--team")
+                    .join("session_index.jsonl")
+            )
+            .expect("read managed session index")
+            .contains(session_id),
+            "expected explicit resume session index row to be staged into the managed home"
+        );
     }
 
     #[test]
@@ -687,6 +1320,159 @@ exit 0
                 .expect("read touched marker")
                 .trim(),
             "demo--team"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn run_codex_persists_updated_auth_back_to_account_snapshot() {
+        let _guard = env_guard();
+        let env = test_env("run-codex-persists-auth");
+        let account_root = env.accounts_root.join("demo--team");
+        let auth_file = account_root.join(".codex").join("auth.json");
+        std::fs::create_dir_all(auth_file.parent().expect("auth dir")).expect("mkdir");
+        std::fs::write(&auth_file, "{\"tokens\":{\"refresh_token\":\"old\"}}\n")
+            .expect("write original auth");
+
+        let account = Account {
+            key: "demo--team".to_string(),
+            root: account_root,
+            auth_file: auth_file.clone(),
+            metadata: super::super::accounts::AccountMetadata::default(),
+        };
+        activate_account(&env, &account).expect("activate account");
+
+        let fake_bin_dir = env.base_home.join("fake-bin");
+        std::fs::create_dir_all(&fake_bin_dir).expect("create fake bin dir");
+        let fake_codex = fake_bin_dir.join("codex");
+        std::fs::write(
+            &fake_codex,
+            "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf '%s\\n' 'codex-cli 0.121.0'\n  exit 0\nfi\nprintf '%s\\n' '{\"tokens\":{\"refresh_token\":\"new\"}}' > \"$HOME/.codex/auth.json\"\n",
+        )
+        .expect("write fake codex");
+        let mut perms = std::fs::metadata(&fake_codex)
+            .expect("stat fake codex")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_codex, perms).expect("chmod fake codex");
+
+        let original_path = std::env::var_os("PATH");
+        let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
+        let new_path = match &original_path {
+            Some(path) => format!(
+                "{}:{}",
+                fake_bin_dir.display(),
+                std::path::PathBuf::from(path).display()
+            ),
+            None => fake_bin_dir.display().to_string(),
+        };
+        unsafe {
+            std::env::set_var("PATH", new_path);
+            std::env::set_var("CDX_DISABLE_MANAGED_CODEX_HOME", "1");
+            std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+        }
+        let result = run_codex(&env, "demo--team", &["--help".to_string()], None, None);
+        match original_path {
+            Some(path) => unsafe {
+                std::env::set_var("PATH", path);
+            },
+            None => unsafe {
+                std::env::remove_var("PATH");
+            },
+        }
+        unsafe {
+            std::env::remove_var("CDX_DISABLE_MANAGED_CODEX_HOME");
+        }
+        match original_real_codex_bin {
+            Some(path) => unsafe {
+                std::env::set_var("REAL_CODEX_BIN", path);
+            },
+            None => unsafe {
+                std::env::remove_var("REAL_CODEX_BIN");
+            },
+        }
+
+        assert_eq!(result.expect("run codex"), 0);
+        assert_eq!(
+            std::fs::read_to_string(auth_file).expect("read account auth"),
+            "{\"tokens\":{\"refresh_token\":\"new\"}}\n"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn run_codex_managed_home_syncs_account_auth_back_to_shared_auth() {
+        let _guard = env_guard();
+        let env = test_env("run-codex-managed-home-auth");
+        let account_root = env.accounts_root.join("demo--team");
+        let auth_file = account_root.join(".codex").join("auth.json");
+        std::fs::create_dir_all(auth_file.parent().expect("auth dir")).expect("mkdir");
+        std::fs::create_dir_all(&env.shared_codex_dir).expect("shared codex dir");
+        std::fs::write(&auth_file, "{\"tokens\":{\"refresh_token\":\"old\"}}\n")
+            .expect("write original auth");
+
+        let account = Account {
+            key: "demo--team".to_string(),
+            root: account_root,
+            auth_file: auth_file.clone(),
+            metadata: super::super::accounts::AccountMetadata::default(),
+        };
+        activate_account(&env, &account).expect("activate account");
+
+        let fake_bin_dir = env.base_home.join("fake-bin");
+        std::fs::create_dir_all(&fake_bin_dir).expect("create fake bin dir");
+        let fake_codex = fake_bin_dir.join("codex");
+        std::fs::write(
+            &fake_codex,
+            "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf '%s\\n' 'codex-cli 0.121.0'\n  exit 0\nfi\nprintf '%s\\n' '{\"tokens\":{\"refresh_token\":\"new\"}}' > \"$CODEX_HOME/auth.json\"\n",
+        )
+        .expect("write fake codex");
+        let mut perms = std::fs::metadata(&fake_codex)
+            .expect("stat fake codex")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_codex, perms).expect("chmod fake codex");
+
+        let original_path = std::env::var_os("PATH");
+        let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
+        let new_path = match &original_path {
+            Some(path) => format!(
+                "{}:{}",
+                fake_bin_dir.display(),
+                std::path::PathBuf::from(path).display()
+            ),
+            None => fake_bin_dir.display().to_string(),
+        };
+        unsafe {
+            std::env::set_var("PATH", new_path);
+            std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+        }
+        let result = run_codex(&env, "demo--team", &["--help".to_string()], None, None);
+        match original_path {
+            Some(path) => unsafe {
+                std::env::set_var("PATH", path);
+            },
+            None => unsafe {
+                std::env::remove_var("PATH");
+            },
+        }
+        match original_real_codex_bin {
+            Some(path) => unsafe {
+                std::env::set_var("REAL_CODEX_BIN", path);
+            },
+            None => unsafe {
+                std::env::remove_var("REAL_CODEX_BIN");
+            },
+        }
+
+        assert_eq!(result.expect("run codex"), 0);
+        assert_eq!(
+            std::fs::read_to_string(&auth_file).expect("read account auth"),
+            "{\"tokens\":{\"refresh_token\":\"new\"}}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env.shared_auth_file).expect("read shared auth"),
+            "{\"tokens\":{\"refresh_token\":\"new\"}}\n"
         );
     }
 }

@@ -109,9 +109,7 @@ pub(super) fn legacy_wrapper_path() -> Result<Option<PathBuf>> {
     match super::legacy_bundle::extract_embedded_legacy() {
         Ok(path) => Ok(Some(path)),
         Err(err) => {
-            eprintln!(
-                "warning: failed to materialize embedded legacy bundle: {err:#}"
-            );
+            eprintln!("warning: failed to materialize embedded legacy bundle: {err:#}");
             Ok(None)
         }
     }

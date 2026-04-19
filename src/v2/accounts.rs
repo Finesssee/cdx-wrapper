@@ -41,6 +41,8 @@ pub struct AccountMetadata {
     pub last_plan_seen_at: String,
     #[serde(default)]
     pub last_used_at: String,
+    #[serde(default)]
+    pub last_login_at: String,
 }
 
 #[derive(Clone, Debug)]
