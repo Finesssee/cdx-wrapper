@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::Value;
+use tracing::warn;
 
 use super::{
     Env,
@@ -50,6 +51,18 @@ pub fn run_codex(
     before_marker: Option<(String, String)>,
     explicit_session_id: Option<&str>,
 ) -> Result<i32> {
+    // RC5: Detect stale shared state at the CODEX_HOME parent level and warn.
+    let codex_home_parent = env.base_home.join(MANAGED_CODEX_HOME_DIR);
+    let stale = detect_stale_shared_state(&codex_home_parent);
+    for diag in &stale {
+        warn!(
+            path = %diag.path.display(),
+            "stale shared codex state detected: old-layout file/directory exists at the \
+             CODEX_HOME parent level rather than under an account sub-directory. \
+             Consider removing or migrating: {}",
+            diag.path.display()
+        );
+    }
     let codex_home = resolve_launch_codex_home(env, account)?;
     stage_explicit_resume_session(env, codex_home.as_deref(), explicit_session_id)?;
     let mut command = codex_command_with_home(env, account, args, codex_home.as_deref())?;
@@ -720,6 +733,45 @@ fn write_marker(path: &Path, value: &str) -> Result<()> {
     ensure_parent(path)?;
     crate::atomic_write::atomic_write_bytes(path, format!("{value}\n").as_bytes())
         .with_context(|| format!("failed to write marker {}", path.display()))
+}
+
+/// Old-layout sentinel filenames/dirnames that indicate stale shared `.codex-cdx/` state.
+/// In the old layout these lived directly at the root of `~/.codex-cdx/` rather than under
+/// an account sub-directory (e.g. `~/.codex-cdx/<account>/`).
+const STALE_SHARED_STATE_SENTINELS: &[&str] = &[
+    "session_index.jsonl",
+    "state_5.sqlite",
+    "sessions",
+    "sqlite",
+    "history.jsonl",
+];
+
+/// Diagnostic describing a stale shared-state file or directory found at the CODEX_HOME parent
+/// level (i.e. the old flat layout).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaleSharedStateDiagnostic {
+    /// The path of the old-layout sentinel file or directory.
+    pub path: PathBuf,
+}
+
+/// Check `codex_home_parent` (the directory that contains per-account `CODEX_HOME` sub-dirs)
+/// for old-layout sentinel files left over from before account-scoped homes were introduced.
+///
+/// Returns one [`StaleSharedStateDiagnostic`] per sentinel that exists directly inside
+/// `codex_home_parent`.  Returns an empty `Vec` when the layout is clean.
+pub fn detect_stale_shared_state(codex_home_parent: &Path) -> Vec<StaleSharedStateDiagnostic> {
+    let mut found = Vec::new();
+    for sentinel in STALE_SHARED_STATE_SENTINELS {
+        let candidate = codex_home_parent.join(sentinel);
+        match fs::symlink_metadata(&candidate) {
+            Ok(_) => found.push(StaleSharedStateDiagnostic { path: candidate }),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            // Ignore permission errors or other transient I/O problems; stale-state detection
+            // is best-effort and must never break the launch path.
+            Err(_) => {}
+        }
+    }
+    found
 }
 
 pub fn native_codex_exists() -> bool {
@@ -1704,6 +1756,67 @@ exit 0
         assert!(
             result.is_err(),
             "guard must reject a CODEX_HOME that belongs to a different account"
+        );
+    }
+
+    /// VAL-STALE-001 (positive): detect_stale_shared_state returns diagnostics when old-layout
+    /// sentinel files exist at the CODEX_HOME parent level.
+    #[test]
+    fn test_stale_state_detection_triggers_for_old_layout_files() {
+        let env = test_env("stale-detect-positive");
+        let codex_home_parent = env.base_home.join(MANAGED_CODEX_HOME_DIR);
+        std::fs::create_dir_all(&codex_home_parent).expect("mkdir codex_home_parent");
+
+        // Place a subset of old-layout sentinel files directly at the parent level.
+        let stale_file = codex_home_parent.join("session_index.jsonl");
+        std::fs::write(&stale_file, "stale\n").expect("write stale file");
+        let stale_db = codex_home_parent.join("state_5.sqlite");
+        std::fs::write(&stale_db, "stale\n").expect("write stale db");
+        let stale_dir = codex_home_parent.join("sessions");
+        std::fs::create_dir_all(&stale_dir).expect("create stale dir");
+
+        let diagnostics = detect_stale_shared_state(&codex_home_parent);
+
+        assert!(
+            !diagnostics.is_empty(),
+            "expected stale-state diagnostics but got none"
+        );
+        let paths: Vec<_> = diagnostics.iter().map(|d| d.path.clone()).collect();
+        assert!(
+            paths.contains(&stale_file),
+            "session_index.jsonl should be detected; got: {paths:?}"
+        );
+        assert!(
+            paths.contains(&stale_db),
+            "state_5.sqlite should be detected; got: {paths:?}"
+        );
+        assert!(
+            paths.contains(&stale_dir),
+            "sessions/ dir should be detected; got: {paths:?}"
+        );
+    }
+
+    /// VAL-STALE-001 (negative): detect_stale_shared_state returns no diagnostics when sentinel
+    /// files exist only under account sub-directories (the correct new layout).
+    #[test]
+    fn test_stale_state_detection_clean_for_account_scoped_layout() {
+        let env = test_env("stale-detect-negative");
+        let codex_home_parent = env.base_home.join(MANAGED_CODEX_HOME_DIR);
+        let account_home = codex_home_parent.join("acme--alice");
+        std::fs::create_dir_all(&account_home).expect("mkdir account_home");
+
+        // Sentinels are correctly placed *inside* the account sub-directory.
+        std::fs::write(account_home.join("session_index.jsonl"), "ok\n")
+            .expect("write account session index");
+        std::fs::write(account_home.join("state_5.sqlite"), "ok\n")
+            .expect("write account state db");
+        std::fs::create_dir_all(account_home.join("sessions")).expect("create account sessions");
+
+        let diagnostics = detect_stale_shared_state(&codex_home_parent);
+
+        assert!(
+            diagnostics.is_empty(),
+            "expected no stale-state diagnostics for clean account-scoped layout, got: {diagnostics:?}"
         );
     }
 
