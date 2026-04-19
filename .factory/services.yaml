@@ -1,0 +1,7 @@
+commands:
+  install: echo "no install step needed"
+  build: cargo build --all-features
+  test: cargo test --all-features
+  typecheck: cargo clippy --all-targets --all-features -- -D warnings
+  lint: cargo fmt --all -- --check
+  deny: cargo deny check --all-features
