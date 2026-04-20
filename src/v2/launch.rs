@@ -484,7 +484,7 @@ fn ensure_managed_codex_home(env: &Env, account: &str, managed_home: &Path) -> R
 
     ensure_account_local_file(&managed_home.join("history.jsonl"))?;
     ensure_account_local_file(&managed_home.join("session_index.jsonl"))?;
-    ensure_account_local_file(&managed_home.join("state_5.sqlite"))?;
+    ensure_sqlite_local_file(&managed_home.join("state_5.sqlite"))?;
 
     fs::create_dir_all(managed_home.join("sessions"))?;
     fs::create_dir_all(managed_home.join("shell_snapshots"))?;
@@ -780,6 +780,34 @@ fn ensure_account_local_file(path: &Path) -> Result<()> {
         fs::write(path, b"")
             .with_context(|| format!("failed to create local runtime file {}", path.display()))?;
     }
+    Ok(())
+}
+
+/// Like [`ensure_account_local_file`] but for `.sqlite` files.  A 0-byte sqlite file is
+/// corrupt and will cause the native codex binary to fail on resume.  Instead of creating an
+/// empty file we just remove any stale symlink and let codex create the database on first use.
+/// If a 0-byte file already exists (from a previous buggy run), we delete it as well.
+fn ensure_sqlite_local_file(path: &Path) -> Result<()> {
+    // Remove symlink if present (same as ensure_account_local_file).
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        fs::remove_file(path)
+            .with_context(|| format!("failed to remove shared link {}", path.display()))?;
+    }
+    ensure_parent(path)?;
+    // Repair: delete 0-byte sqlite files left by earlier buggy runs.
+    if let Ok(meta) = fs::metadata(path) {
+        if meta.len() == 0 {
+            fs::remove_file(path).with_context(|| {
+                format!(
+                    "failed to remove corrupt 0-byte sqlite file {}",
+                    path.display()
+                )
+            })?;
+        }
+    }
+    // Do NOT create the file — let the native binary create a valid sqlite database.
     Ok(())
 }
 
@@ -2513,5 +2541,44 @@ exit 0
             "rollout_path should contain session_id; got: {rp}"
         );
         assert_eq!(title, "test thread");
+    }
+
+    #[test]
+    fn ensure_sqlite_local_file_does_not_create_empty_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "cdx-sqlite-notempty-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("state_5.sqlite");
+
+        // File does not exist — ensure_sqlite_local_file must NOT create it.
+        ensure_sqlite_local_file(&db_path).expect("ensure_sqlite_local_file");
+        assert!(
+            !db_path.exists(),
+            "state_5.sqlite must not be created as an empty file"
+        );
+
+        // A 0-byte file already exists — ensure_sqlite_local_file must delete it.
+        std::fs::write(&db_path, b"").expect("write empty file");
+        assert!(db_path.exists());
+        ensure_sqlite_local_file(&db_path).expect("ensure_sqlite_local_file repair");
+        assert!(
+            !db_path.exists(),
+            "0-byte state_5.sqlite must be removed by ensure_sqlite_local_file"
+        );
+
+        // A valid (non-empty) file must be left alone.
+        std::fs::write(&db_path, b"SQLite format 3").expect("write valid header");
+        ensure_sqlite_local_file(&db_path).expect("ensure_sqlite_local_file keep valid");
+        assert!(
+            db_path.exists(),
+            "non-empty state_5.sqlite must be preserved"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
