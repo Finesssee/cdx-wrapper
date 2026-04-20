@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
+use rusqlite::OptionalExtension as _;
+use rusqlite::params;
 use serde::Deserialize;
 use serde_json::Value;
 use tracing::warn;
@@ -519,6 +521,7 @@ fn stage_explicit_resume_session(
     let _ = crate::session::sync_global_session_names_if_needed_for_base_home(&env.base_home);
     stage_session_file_into_managed_home(env, codex_home, session_id)?;
     stage_session_index_row_into_managed_home(env, codex_home, session_id)?;
+    stage_state_sqlite_thread_into_managed_home(env, codex_home, session_id);
     Ok(())
 }
 
@@ -606,6 +609,129 @@ fn stage_session_index_row_into_managed_home(
     use std::io::Write as _;
     writeln!(file, "{shared_row}")
         .with_context(|| format!("failed to append {}", managed_index.display()))?;
+    Ok(())
+}
+
+/// Copy the `threads` row for the given session from the shared `state_5.sqlite` into the
+/// managed home's `state_5.sqlite`, rewriting `rollout_path` to point at the managed home's
+/// sessions directory.  Failures are logged but never block session resume.
+fn stage_state_sqlite_thread_into_managed_home(env: &Env, codex_home: &Path, session_id: &str) {
+    if let Err(err) = stage_state_sqlite_thread_inner(env, codex_home, session_id) {
+        warn!(
+            session_id = session_id,
+            error = %err,
+            "failed to stage state_5.sqlite thread entry for resume — continuing anyway"
+        );
+    }
+}
+
+fn stage_state_sqlite_thread_inner(env: &Env, codex_home: &Path, session_id: &str) -> Result<()> {
+    let shared_db_path = &env.state_sqlite_file;
+    if !shared_db_path.exists() {
+        return Ok(());
+    }
+    let managed_db_path = codex_home.join("state_5.sqlite");
+
+    // Open the shared database and look up the thread entry.
+    let shared_conn = rusqlite::Connection::open_with_flags(
+        shared_db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| {
+        format!(
+            "failed to open shared state_5.sqlite at {}",
+            shared_db_path.display()
+        )
+    })?;
+
+    // Check if the threads table exists at all.
+    let table_exists: bool = shared_conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='threads'")?
+        .exists([])?;
+    if !table_exists {
+        return Ok(());
+    }
+
+    // Read column names so we can do a faithful row copy.
+    let col_names: Vec<String> = {
+        let mut stmt = shared_conn.prepare("PRAGMA table_info(threads)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+    if col_names.is_empty() {
+        return Ok(());
+    }
+
+    // Find the row.  The `id` column stores the session/thread id.
+    let col_list = col_names.join(", ");
+    let query = format!("SELECT {col_list} FROM threads WHERE id = ?1");
+    let mut stmt = shared_conn.prepare(&query)?;
+    let row_values: Option<Vec<rusqlite::types::Value>> = stmt
+        .query_row(params![session_id], |row| {
+            let mut vals = Vec::with_capacity(col_names.len());
+            for idx in 0..col_names.len() {
+                vals.push(row.get::<_, rusqlite::types::Value>(idx)?);
+            }
+            Ok(vals)
+        })
+        .optional()?;
+
+    let Some(mut values) = row_values else {
+        return Ok(());
+    };
+
+    // Rewrite rollout_path: swap the shared sessions prefix for the managed home sessions dir.
+    let shared_sessions_prefix = format!("{}/sessions/", env.shared_codex_dir.display());
+    let managed_sessions_prefix = format!("{}/sessions/", codex_home.display());
+    if let Some(rp_idx) = col_names.iter().position(|c| c == "rollout_path") {
+        if let rusqlite::types::Value::Text(ref rp) = values[rp_idx] {
+            let rewritten = if rp.starts_with(&shared_sessions_prefix) {
+                format!(
+                    "{}{}",
+                    managed_sessions_prefix,
+                    &rp[shared_sessions_prefix.len()..]
+                )
+            } else {
+                // Try a broader heuristic: anything up to and including "/sessions/"
+                let marker = "/sessions/";
+                if let Some(pos) = rp.find(marker) {
+                    format!("{}{}", managed_sessions_prefix, &rp[pos + marker.len()..])
+                } else {
+                    rp.clone()
+                }
+            };
+            values[rp_idx] = rusqlite::types::Value::Text(rewritten);
+        }
+    }
+
+    // Upsert into managed home sqlite.
+    let managed_conn = rusqlite::Connection::open(&managed_db_path).with_context(|| {
+        format!(
+            "failed to open managed state_5.sqlite at {}",
+            managed_db_path.display()
+        )
+    })?;
+
+    // Ensure the threads table exists in the managed db with the same schema.
+    let create_sql: Option<String> = shared_conn
+        .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='threads'")?
+        .query_row([], |row| row.get(0))
+        .optional()?;
+    if let Some(ddl) = create_sql {
+        managed_conn.execute_batch(&ddl)?;
+    }
+
+    let placeholders: Vec<&str> = (0..col_names.len()).map(|_| "?").collect();
+    let upsert_sql = format!(
+        "INSERT OR REPLACE INTO threads ({col_list}) VALUES ({})",
+        placeholders.join(", ")
+    );
+    let params_ref: Vec<&dyn rusqlite::types::ToSql> = values
+        .iter()
+        .map(|v| v as &dyn rusqlite::types::ToSql)
+        .collect();
+    managed_conn.execute(&upsert_sql, params_ref.as_slice())?;
+
     Ok(())
 }
 
@@ -2325,5 +2451,67 @@ exit 0
             elapsed < Duration::from_secs(15),
             "timed out run took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn stage_state_sqlite_thread_copies_and_rewrites_rollout_path() {
+        let env = test_env("stage-sqlite-thread");
+        let session_id = "019d59ac-aaaa-bbbb-cccc-000000000001";
+        let account = "demo--team";
+        let managed_home = env.base_home.join(MANAGED_CODEX_HOME_DIR).join(account);
+
+        // Set up shared state_5.sqlite with a threads table and a row.
+        std::fs::create_dir_all(env.state_sqlite_file.parent().expect("parent")).expect("mkdir");
+        {
+            let conn =
+                rusqlite::Connection::open(&env.state_sqlite_file).expect("open shared sqlite");
+            conn.execute_batch(
+                "CREATE TABLE threads (
+                    id TEXT PRIMARY KEY,
+                    rollout_path TEXT,
+                    title TEXT
+                )",
+            )
+            .expect("create table");
+            let shared_rollout = format!(
+                "{}/sessions/2026/04/05/rollout-{session_id}.jsonl",
+                env.shared_codex_dir.display()
+            );
+            conn.execute(
+                "INSERT INTO threads (id, rollout_path, title) VALUES (?1, ?2, ?3)",
+                params![session_id, shared_rollout, "test thread"],
+            )
+            .expect("insert row");
+        }
+
+        // Create managed home with an empty state_5.sqlite.
+        std::fs::create_dir_all(&managed_home).expect("mkdir managed");
+        // Remove the empty file so rusqlite can create a real database.
+        let managed_db = managed_home.join("state_5.sqlite");
+        let _ = std::fs::remove_file(&managed_db);
+
+        // Run the staging function.
+        stage_state_sqlite_thread_into_managed_home(&env, &managed_home, session_id);
+
+        // Verify the managed sqlite now has the row with rewritten rollout_path.
+        let conn = rusqlite::Connection::open(&managed_db).expect("open managed sqlite");
+        let (rp, title): (String, String) = conn
+            .query_row(
+                "SELECT rollout_path, title FROM threads WHERE id = ?1",
+                params![session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("query managed thread");
+
+        let expected_prefix = format!("{}/sessions/", managed_home.display());
+        assert!(
+            rp.starts_with(&expected_prefix),
+            "rollout_path should be rewritten to managed home; got: {rp}"
+        );
+        assert!(
+            rp.contains(session_id),
+            "rollout_path should contain session_id; got: {rp}"
+        );
+        assert_eq!(title, "test thread");
     }
 }
