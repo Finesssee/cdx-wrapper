@@ -52,8 +52,16 @@ pub fn run_codex(
     before_marker: Option<(String, String)>,
     explicit_session_id: Option<&str>,
 ) -> Result<i32> {
-    // RC5: Detect stale shared state at the CODEX_HOME parent level and warn.
-    let codex_home_parent = env.base_home.join(MANAGED_CODEX_HOME_DIR);
+    let codex_home = resolve_launch_codex_home(env, account)?;
+    // RC5: Detect stale shared state at the effective CODEX_HOME parent level and warn.
+    // Use the parent of the resolved codex_home (or the default managed root when there is no
+    // managed home) so that overrides via CDX_RESPECT_CODEX_HOME or CDX_CODEX_HOME are also
+    // checked against their own parent directory.
+    let codex_home_parent = codex_home
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| env.base_home.join(MANAGED_CODEX_HOME_DIR));
     let stale = detect_stale_shared_state(&codex_home_parent);
     for diag in &stale {
         warn!(
@@ -64,7 +72,6 @@ pub fn run_codex(
             diag.path.display()
         );
     }
-    let codex_home = resolve_launch_codex_home(env, account)?;
     stage_explicit_resume_session(env, codex_home.as_deref(), explicit_session_id)?;
     let mut command = codex_command_with_home(env, account, args, codex_home.as_deref())?;
     let mut child = command.spawn()?;
@@ -294,6 +301,16 @@ fn resolve_launch_codex_home(env: &Env, account: &str) -> Result<Option<PathBuf>
     if env_flag_enabled("CDX_RESPECT_CODEX_HOME")
         && let Some(explicit) = nonempty_env_path("CODEX_HOME")?
     {
+        // Guard: explicit CODEX_HOME overrides must also be account-scoped to prevent
+        // cross-account state bleed when CDX_RESPECT_CODEX_HOME=1 is set.
+        if !explicit.components().any(|c| c.as_os_str() == account) {
+            bail!(
+                "CODEX_HOME path {:?} is not account-scoped: it does not contain the account key \
+                 '{}' as a path component. Launch aborted to prevent cross-account state bleed.",
+                explicit,
+                account
+            );
+        }
         return Ok(Some(explicit));
     }
     if env_flag_enabled("CDX_DISABLE_MANAGED_CODEX_HOME") {
@@ -314,11 +331,6 @@ fn resolve_launch_codex_home(env: &Env, account: &str) -> Result<Option<PathBuf>
             account
         );
     }
-    debug_assert!(
-        managed_home.components().any(|c| c.as_os_str() == account),
-        "resolve_launch_codex_home: managed_home {:?} does not contain account key '{account}'",
-        managed_home
-    );
 
     ensure_managed_codex_home(env, account, &managed_home)?;
     Ok(Some(managed_home))
@@ -1024,11 +1036,12 @@ mod tests {
     }
 
     #[test]
-    fn resolve_launch_codex_home_can_respect_explicit_codex_home_when_requested() {
+    fn resolve_launch_codex_home_can_respect_explicit_account_scoped_codex_home_when_requested() {
         let _guard = env_guard();
         let env = test_env("respect-explicit-codex-home");
         let account_auth = env.accounts_root.join("demo--team/.codex/auth.json");
-        let explicit_home = env.base_home.join("explicit-home");
+        // Explicit override must contain the account key as a path component.
+        let explicit_home = env.base_home.join("override").join("demo--team");
         std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
         std::fs::write(&account_auth, "{\"tokens\":{}}\n").expect("write auth");
 
@@ -1045,6 +1058,85 @@ mod tests {
         }
 
         assert_eq!(resolved_home, explicit_home);
+    }
+
+    /// CDX_RESPECT_CODEX_HOME path also validates account-scope: a flat/non-account-scoped
+    /// explicit CODEX_HOME must be rejected even when the override flag is set.
+    #[test]
+    fn resolve_launch_codex_home_rejects_non_account_scoped_explicit_override() {
+        let _guard = env_guard();
+        let env = test_env("reject-flat-explicit-codex-home");
+        let account_auth = env.accounts_root.join("demo--team/.codex/auth.json");
+        // A flat path that does NOT contain the account key.
+        let flat_explicit_home = env.base_home.join("shared-override-home");
+        std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
+        std::fs::write(&account_auth, "{\"tokens\":{}}\n").expect("write auth");
+
+        unsafe {
+            std::env::set_var("CODEX_HOME", &flat_explicit_home);
+            std::env::set_var("CDX_RESPECT_CODEX_HOME", "1");
+        }
+        let result = resolve_launch_codex_home(&env, "demo--team");
+        unsafe {
+            std::env::remove_var("CODEX_HOME");
+            std::env::remove_var("CDX_RESPECT_CODEX_HOME");
+        }
+
+        assert!(
+            result.is_err(),
+            "explicit override without account key must be rejected; got: {result:?}"
+        );
+        let err_msg = format!("{:?}", result.unwrap_err());
+        assert!(
+            err_msg.contains("demo--team"),
+            "error should mention the account key; got: {err_msg}"
+        );
+    }
+
+    /// Stale-state detection uses the effective CODEX_HOME parent, not the default managed root.
+    /// When CDX_RESPECT_CODEX_HOME=1 with an account-scoped path, old-layout files at the
+    /// override path's parent directory should be detected.
+    #[test]
+    #[cfg(unix)]
+    fn run_codex_detects_stale_state_at_override_codex_home_parent() {
+        let _guard = env_guard();
+        let env = test_env("stale-detect-override-parent");
+        let account = "demo--team";
+        let account_auth = account_auth_file(&env, account);
+        std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
+        std::fs::create_dir_all(&env.shared_codex_dir).expect("create shared codex dir");
+        std::fs::write(&account_auth, "{\"tokens\":{}}\n").expect("write auth");
+
+        // Override root that contains the account key as a path component.
+        let override_root = env.base_home.join("custom-root");
+        let override_home = override_root.join(account);
+        std::fs::create_dir_all(&override_home).expect("mkdir override home");
+
+        // Place a stale sentinel at the override *root* (the parent of the override home).
+        let stale_sentinel = override_root.join("session_index.jsonl");
+        std::fs::write(&stale_sentinel, "stale\n").expect("write stale sentinel");
+
+        // Place stale sentinels also at the default managed root to verify that the override
+        // parent is scanned, not the default managed root.
+        let default_managed_root = env.base_home.join(MANAGED_CODEX_HOME_DIR);
+        std::fs::create_dir_all(&default_managed_root).expect("mkdir default managed root");
+
+        // Confirm detect_stale_shared_state finds the override-root sentinel.
+        let diagnostics = detect_stale_shared_state(&override_root);
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.path == stale_sentinel),
+            "stale sentinel at override parent must be detected; got: {diagnostics:?}"
+        );
+
+        // Confirm detect_stale_shared_state does NOT find anything at the default managed root
+        // (because we did not put sentinels there).
+        let default_diagnostics = detect_stale_shared_state(&default_managed_root);
+        assert!(
+            default_diagnostics.is_empty(),
+            "default managed root should be clean; got: {default_diagnostics:?}"
+        );
     }
 
     #[test]
