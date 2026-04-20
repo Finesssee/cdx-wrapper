@@ -6,6 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::Value;
 use tracing::warn;
@@ -96,15 +97,94 @@ pub fn run_codex(
     }
 }
 
+/// Extract a stable identity string from a parsed auth.json payload.
+///
+/// Checks, in priority order:
+/// 1. `tokens.account_id` — the most direct identity field
+/// 2. `tokens.id_token` — a JWT whose payload may contain `sub` or `email`
+///    (we extract the base64-url payload portion without verifying the signature)
+/// 3. `chatgpt_user_id` at the root of the token claims embedded in `id_token`
+///
+/// Returns `None` when the payload contains no recognizable identity field.
+fn extract_auth_identity(auth: &serde_json::Value) -> Option<String> {
+    // 1. tokens.account_id
+    if let Some(account_id) = auth
+        .get("tokens")
+        .and_then(|t| t.get("account_id"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Some(account_id.trim().to_string());
+    }
+
+    // 2. tokens.id_token — decode the JWT payload (no signature verification needed)
+    if let Some(id_token) = auth
+        .get("tokens")
+        .and_then(|t| t.get("id_token"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        // A JWT has the form "header.payload.sig"; we only need the middle segment.
+        if let Some(claims) = decode_jwt_claims_part(id_token) {
+            // Prefer "sub" as the stable user identifier.
+            if let Some(sub) = claims
+                .get("sub")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                return Some(sub.trim().to_string());
+            }
+            // Fall back to chatgpt_user_id embedded in the token.
+            if let Some(uid) = claims
+                .get("chatgpt_user_id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                return Some(uid.trim().to_string());
+            }
+            // Fall back to email.
+            if let Some(email) = claims
+                .get("email")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                return Some(email.trim().to_ascii_lowercase());
+            }
+        }
+    }
+
+    None
+}
+
+/// Decode the payload segment of a JWT without verifying the signature.
+///
+/// Returns `None` if the token is not in `header.payload.sig` form or the payload
+/// cannot be base64-decoded / parsed as JSON.
+fn decode_jwt_claims_part(token: &str) -> Option<serde_json::Value> {
+    let parts: Vec<&str> = token.splitn(3, '.').collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let payload_b64 = parts[1];
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .or_else(|_| base64::engine::general_purpose::STANDARD.decode(payload_b64))
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 fn persist_runtime_auth(env: &Env, account: &str, codex_home: Option<&Path>) -> Result<()> {
     // Guard: if a managed runtime home is provided, it must be scoped to this account.
     // A mismatch would mean we are about to write refreshed auth to the wrong account snapshot.
     if let Some(home) = codex_home {
-        debug_assert!(
-            home.components().any(|c| c.as_os_str() == account),
-            "persist_runtime_auth: runtime home {:?} does not contain account key '{account}' — possible cross-account writeback",
-            home
-        );
+        if !home.components().any(|c| c.as_os_str() == account) {
+            anyhow::bail!(
+                "persist_runtime_auth: runtime home {:?} does not contain account key '{}' — \
+                 possible cross-account writeback; aborting to protect account data",
+                home,
+                account
+            );
+        }
     }
 
     let runtime_auth_file = codex_home
@@ -117,7 +197,36 @@ fn persist_runtime_auth(env: &Env, account: &str, codex_home: Option<&Path>) -> 
         return Ok(());
     }
 
+    // Identity guard: decode the runtime auth and compare against the account snapshot auth.
+    // If both have a recognizable identity field and they differ, refuse the writeback to
+    // prevent cross-account token bleed.
     let account_auth_file = account_auth_file(env, account);
+    if let Ok(runtime_bytes) = fs::read(&runtime_auth_file) {
+        if let Ok(runtime_auth_json) = serde_json::from_slice::<serde_json::Value>(&runtime_bytes) {
+            if let Some(runtime_identity) = extract_auth_identity(&runtime_auth_json) {
+                // Only compare when the account snapshot already has a recorded identity.
+                if let Ok(snapshot_bytes) = fs::read(&account_auth_file) {
+                    if let Ok(snapshot_auth_json) =
+                        serde_json::from_slice::<serde_json::Value>(&snapshot_bytes)
+                    {
+                        if let Some(snapshot_identity) = extract_auth_identity(&snapshot_auth_json)
+                        {
+                            if runtime_identity != snapshot_identity {
+                                anyhow::bail!(
+                                    "persist_runtime_auth: identity mismatch — runtime auth has \
+                                     identity '{}' but account '{}' snapshot has identity '{}'; \
+                                     refusing writeback to prevent cross-account token bleed",
+                                    runtime_identity,
+                                    account,
+                                    snapshot_identity
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     ensure_parent(&account_auth_file)?;
     copy_file_if_distinct(&runtime_auth_file, &account_auth_file).with_context(|| {
         format!(
@@ -1591,8 +1700,8 @@ exit 0
         );
     }
 
-    /// VAL-AUTH-002 (matching): persist_runtime_auth with a correctly scoped runtime home passes
-    /// the identity guard without triggering any assertion.
+    /// VAL-AUTH-002 (matching): persist_runtime_auth with a correctly scoped runtime home AND
+    /// matching identity fields passes the identity guard without error.
     #[test]
     fn test_persist_runtime_auth_identity_guard_passes_for_matching_account() {
         let env = test_env("persist-auth-identity-match");
@@ -1600,24 +1709,72 @@ exit 0
 
         let account_auth = account_auth_file(&env, account);
         std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
-        std::fs::write(&account_auth, "{\"tokens\":{\"refresh_token\":\"v1\"}}\n")
-            .expect("write auth");
+        // Account snapshot has tokens.account_id = "acct-demo-team"
+        std::fs::write(
+            &account_auth,
+            "{\"tokens\":{\"refresh_token\":\"v1\",\"account_id\":\"acct-demo-team\"}}\n",
+        )
+        .expect("write auth");
 
-        // codex_home path contains the account key as a directory component — guard must pass.
+        // Runtime auth also has tokens.account_id = "acct-demo-team" — same identity.
         let codex_home = env.base_home.join(MANAGED_CODEX_HOME_DIR).join(account);
         std::fs::create_dir_all(&codex_home).expect("mkdir");
         std::fs::write(
             codex_home.join("auth.json"),
-            "{\"tokens\":{\"refresh_token\":\"v2\"}}\n",
+            "{\"tokens\":{\"refresh_token\":\"v2\",\"account_id\":\"acct-demo-team\"}}\n",
         )
         .expect("write runtime auth");
 
-        // No panic / assertion failure expected.
+        // No error expected.
         persist_runtime_auth(&env, account, Some(&codex_home)).expect("persist auth");
 
         assert_eq!(
             std::fs::read_to_string(&account_auth).expect("read account auth"),
-            "{\"tokens\":{\"refresh_token\":\"v2\"}}\n"
+            "{\"tokens\":{\"refresh_token\":\"v2\",\"account_id\":\"acct-demo-team\"}}\n"
+        );
+    }
+
+    /// VAL-AUTH-002 (mismatch, account_id): persist_runtime_auth returns Err when the runtime
+    /// auth has a different tokens.account_id than the account snapshot.
+    #[test]
+    fn test_persist_runtime_auth_identity_guard_fires_for_mismatched_account_id() {
+        let env = test_env("persist-auth-identity-mismatch-account-id");
+        let account = "demo--team";
+
+        let account_auth = account_auth_file(&env, account);
+        std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
+        // Account snapshot is for "acct-demo-team"
+        std::fs::write(
+            &account_auth,
+            "{\"tokens\":{\"refresh_token\":\"original\",\"account_id\":\"acct-demo-team\"}}\n",
+        )
+        .expect("write auth");
+
+        // Runtime auth belongs to a different account — "acct-other-user".
+        let codex_home = env.base_home.join(MANAGED_CODEX_HOME_DIR).join(account);
+        std::fs::create_dir_all(&codex_home).expect("mkdir");
+        std::fs::write(
+            codex_home.join("auth.json"),
+            "{\"tokens\":{\"refresh_token\":\"wrong\",\"account_id\":\"acct-other-user\"}}\n",
+        )
+        .expect("write other auth");
+
+        let result = persist_runtime_auth(&env, account, Some(&codex_home));
+
+        assert!(
+            result.is_err(),
+            "identity guard should return Err for mismatched account_id"
+        );
+        let err_msg = format!("{:?}", result.unwrap_err());
+        assert!(
+            err_msg.contains("identity mismatch"),
+            "error should mention identity mismatch; got: {err_msg}"
+        );
+        // Account auth file must NOT have been overwritten.
+        assert_eq!(
+            std::fs::read_to_string(&account_auth).expect("read account auth"),
+            "{\"tokens\":{\"refresh_token\":\"original\",\"account_id\":\"acct-demo-team\"}}\n",
+            "account auth must not be changed when identity guard fires"
         );
     }
 
@@ -1820,12 +1977,9 @@ exit 0
         );
     }
 
-    /// VAL-AUTH-002 (mismatch): persist_runtime_auth with a runtime home that does NOT contain
-    /// the account key triggers the debug_assert identity guard.
-    ///
-    /// Only compiled and run in debug builds where debug_assert is active.
+    /// VAL-AUTH-002 (mismatch, path): persist_runtime_auth returns Err when the runtime home
+    /// path does not contain the account key — regardless of identity fields in auth.json.
     #[test]
-    #[cfg(debug_assertions)]
     fn test_persist_runtime_auth_identity_guard_fires_for_mismatched_account() {
         let env = test_env("persist-auth-identity-mismatch");
         let account = "demo--team";
@@ -1850,15 +2004,12 @@ exit 0
         )
         .expect("write other auth");
 
-        // The debug_assert inside persist_runtime_auth should fire and panic.
-        let result = std::panic::catch_unwind(|| {
-            let env_clone = env.clone();
-            let _ = persist_runtime_auth(&env_clone, "demo--team", Some(&other_home));
-        });
+        // The path guard returns Err (not a panic) for a mismatched codex_home/account.
+        let result = persist_runtime_auth(&env, "demo--team", Some(&other_home));
 
         assert!(
             result.is_err(),
-            "debug_assert should have panicked for mismatched codex_home/account"
+            "path guard should return Err for mismatched codex_home/account"
         );
         // Account auth file must NOT have been overwritten by the cross-account auth.
         assert_eq!(
