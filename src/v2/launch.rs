@@ -1178,6 +1178,71 @@ mod tests {
     }
 
     #[test]
+    fn managed_codex_home_self_heals_stale_real_files() {
+        let _guard = env_guard();
+        let env = test_env("self-heal-stale");
+        let account = "demo--team";
+        let account_auth = env.accounts_root.join("demo--team/.codex/auth.json");
+        std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
+        std::fs::write(&account_auth, "{\"tokens\":{}}\n").expect("write auth");
+
+        // Create shared files that should be the symlink targets.
+        std::fs::create_dir_all(&env.shared_codex_dir).expect("create shared codex");
+        std::fs::write(
+            env.shared_codex_dir.join("session_index.jsonl"),
+            "shared-session-index\n",
+        )
+        .expect("write shared session_index");
+        std::fs::write(
+            env.shared_codex_dir.join("state_5.sqlite"),
+            "shared-state-5\n",
+        )
+        .expect("write shared state_5");
+        let shared_sessions = env.shared_codex_dir.join("sessions");
+        std::fs::create_dir_all(&shared_sessions).expect("create shared sessions");
+        std::fs::write(shared_sessions.join("shared-file.jsonl"), "data\n")
+            .expect("write shared session file");
+
+        // Resolve the managed home path (this also creates it and sets up links).
+        let managed_home = resolve_launch_codex_home(&env, account)
+            .expect("resolve")
+            .expect("home");
+
+        // Now clobber the symlinks with STALE real files/dirs to simulate staleness.
+        std::fs::remove_file(managed_home.join("session_index.jsonl")).ok();
+        std::fs::write(managed_home.join("session_index.jsonl"), "").expect("stale session_index");
+
+        std::fs::remove_file(managed_home.join("state_5.sqlite")).ok();
+        std::fs::write(managed_home.join("state_5.sqlite"), "").expect("stale state_5");
+
+        // Replace sessions symlink with a real directory.
+        std::fs::remove_file(managed_home.join("sessions")).ok();
+        std::fs::remove_dir_all(managed_home.join("sessions")).ok();
+        let stale_sessions = managed_home.join("sessions");
+        std::fs::create_dir_all(&stale_sessions).expect("stale sessions dir");
+        std::fs::write(stale_sessions.join("stale-file.jsonl"), "old\n")
+            .expect("stale session file");
+
+        // Self-heal: should replace real files/dirs with symlinks.
+        ensure_managed_codex_home(&env, account, &managed_home).expect("ensure_managed_codex_home");
+
+        // All three should now be symlinks pointing to the shared copies.
+        assert_eq!(
+            std::fs::read_link(managed_home.join("session_index.jsonl"))
+                .expect("session_index link"),
+            env.shared_codex_dir.join("session_index.jsonl"),
+        );
+        assert_eq!(
+            std::fs::read_link(managed_home.join("state_5.sqlite")).expect("state_5 link"),
+            env.shared_codex_dir.join("state_5.sqlite"),
+        );
+        assert_eq!(
+            std::fs::read_link(managed_home.join("sessions")).expect("sessions link"),
+            env.shared_codex_dir.join("sessions"),
+        );
+    }
+
+    #[test]
     #[cfg(unix)]
     fn run_codex_stages_explicit_resume_session_into_managed_home() {
         let _guard = env_guard();
