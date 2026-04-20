@@ -1706,7 +1706,7 @@ auth_identity_key() {
   if [[ -n "$user_id" ]]; then
     printf 'user:%s\n' "$user_id"
   elif [[ -n "$email" ]]; then
-    printf 'email:%s\n' "${email,,}"
+    printf 'email:%s\n' "$(echo "$email" | tr '[:upper:]' '[:lower:]')"
   elif [[ -n "$account_id" ]]; then
     printf 'account:%s\n' "$account_id"
   else

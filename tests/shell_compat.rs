@@ -183,6 +183,74 @@ fn no_pipe_with_stderr_operator() {
     );
 }
 
+/// VAL-SHELL-001: `${var,,}` lowercase expansion is a Bash 4+ feature.
+/// Bash 3.2 (macOS default) does not support this parameter transformation.
+/// Use `$(echo "$var" | tr '[:upper:]' '[:lower:]')` instead.
+#[test]
+fn no_lowercase_expansion_bashism() {
+    let script = codex_account_script();
+    let violations: Vec<(usize, &str)> = script
+        .lines()
+        .enumerate()
+        .filter(|(_i, line)| {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') {
+                return false;
+            }
+            // Match ${var,,} pattern: a closing ,, before }
+            line.contains(",,}")
+        })
+        .map(|(i, line)| (i + 1, line))
+        .collect();
+
+    assert!(
+        violations.is_empty(),
+        "RC1 regression: bin/codex-account uses '${{var,,}}' lowercase expansion (Bash 4+ only, \
+         breaks Bash 3.2). Use $(echo \"$var\" | tr '[:upper:]' '[:lower:]') instead. \
+         Found {} violation(s):\n{}",
+        violations.len(),
+        violations
+            .iter()
+            .map(|(n, l)| format!("  line {n}: {l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+/// VAL-SHELL-001: `${var^^}` uppercase expansion is a Bash 4+ feature.
+/// Bash 3.2 (macOS default) does not support this parameter transformation.
+/// Use `$(echo "$var" | tr '[:lower:]' '[:upper:]')` instead.
+#[test]
+fn no_uppercase_expansion_bashism() {
+    let script = codex_account_script();
+    let violations: Vec<(usize, &str)> = script
+        .lines()
+        .enumerate()
+        .filter(|(_i, line)| {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') {
+                return false;
+            }
+            // Match ${var^^} pattern: a closing ^^ before }
+            line.contains("^^}")
+        })
+        .map(|(i, line)| (i + 1, line))
+        .collect();
+
+    assert!(
+        violations.is_empty(),
+        "RC1 regression: bin/codex-account uses '${{var^^}}' uppercase expansion (Bash 4+ only, \
+         breaks Bash 3.2). Use $(echo \"$var\" | tr '[:lower:]' '[:upper:]') instead. \
+         Found {} violation(s):\n{}",
+        violations.len(),
+        violations
+            .iter()
+            .map(|(n, l)| format!("  line {n}: {l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
 /// Positive check: the fixed `open_browser_url` one-liner must be present.
 /// This acts as a canary — if someone reverts to a heredoc call the test above
 /// catches it, but this test also ensures the fix itself hasn't been silently
