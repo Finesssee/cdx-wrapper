@@ -7,13 +7,14 @@
 //! VAL-CROSS-002: Selector + auth writeback consistency (same account selected and written back).
 
 use std::fs;
-use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cdx_wrapper::v2::{
     Env,
-    accounts::{Account, discover_all},
-    launch::activate_account,
+    accounts::discover_all,
+    cliproxy::UsageSnapshot,
+    launch::{activate_account, persist_runtime_auth, resolve_launch_codex_home},
+    selector::{build_candidates, select_account},
 };
 use tempfile::TempDir;
 
@@ -49,7 +50,7 @@ fn make_env(tmp: &TempDir, name: &str) -> Env {
 
 /// Create a minimal account fixture under `env.accounts_root / key`.
 /// Returns the path of the account's auth file.
-fn make_account(env: &Env, key: &str, auth_token: &str) -> PathBuf {
+fn make_account(env: &Env, key: &str, auth_token: &str) {
     let account_dir = env.accounts_root.join(key);
     let codex_dir = account_dir.join(".codex");
     fs::create_dir_all(&codex_dir).expect("create account codex dir");
@@ -59,28 +60,6 @@ fn make_account(env: &Env, key: &str, auth_token: &str) -> PathBuf {
         format!(r#"{{"tokens":{{"access_token":"{auth_token}"}}}}"#),
     )
     .expect("write account auth");
-    auth_file
-}
-
-/// Derive the expected account-scoped CODEX_HOME path (mirrors resolve_launch_codex_home logic).
-fn codex_home_for(env: &Env, account_key: &str) -> PathBuf {
-    env.base_home.join(".codex-cdx").join(account_key)
-}
-
-/// Simulate the writeback step that run_codex performs after the process exits:
-/// copy `<codex_home>/auth.json` → `<accounts_root>/<account>/.codex/auth.json`.
-fn simulate_writeback(env: &Env, account_key: &str, codex_home: &std::path::Path) {
-    let runtime_auth = codex_home.join("auth.json");
-    if !runtime_auth.exists() {
-        return;
-    }
-    let account_auth = env
-        .accounts_root
-        .join(account_key)
-        .join(".codex")
-        .join("auth.json");
-    fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
-    fs::copy(&runtime_auth, &account_auth).expect("writeback copy");
 }
 
 // ── VAL-CROSS-001 ─────────────────────────────────────────────────────────────
@@ -89,15 +68,15 @@ fn simulate_writeback(env: &Env, account_key: &str, codex_home: &std::path::Path
 ///
 /// Scenario:
 ///   1. Two mock accounts are created with distinct initial auth tokens.
-///   2. discover_all finds both.
-///   3. Account A is selected and activated (shared auth updated).
-///   4. A managed CODEX_HOME is derived for account A — it must contain the account key.
+///   2. discover_all finds both; build_candidates + select_account picks one.
+///   3. The selected account is activated (shared auth updated).
+///   4. resolve_launch_codex_home derives an account-scoped CODEX_HOME — must contain account key.
 ///   5. A simulated token refresh writes a new auth.json inside the managed CODEX_HOME.
-///   6. Writeback is simulated: the refreshed auth propagates back to account A's snapshot.
+///   6. persist_runtime_auth performs the real writeback step.
 ///   7. Invariants checked:
-///      - CODEX_HOME path contains account A's key.
-///      - Account A's snapshot holds the refreshed token.
-///      - Account B's snapshot is unchanged.
+///      - CODEX_HOME path contains the selected account's key.
+///      - The selected account's snapshot holds the refreshed token.
+///      - The non-selected account's snapshot is unchanged.
 ///      - The two CODEX_HOME paths are disjoint (no shared state).
 #[test]
 fn test_full_launch_cycle_preserves_isolation_invariants() {
@@ -105,31 +84,47 @@ fn test_full_launch_cycle_preserves_isolation_invariants() {
     let env = make_env(&tmp, &format!("cross-001-{}", nonce()));
 
     // 1. Create two accounts with distinct tokens.
-    let _auth_a = make_account(&env, "acme--alice", "token-alice-original");
-    let _auth_b = make_account(&env, "acme--bob", "token-bob-original");
+    make_account(&env, "acme--alice", "token-alice-original");
+    make_account(&env, "acme--bob", "token-bob-original");
 
-    // 2. Discover all accounts.
+    // 2. Discover all accounts and use real selector to pick one.
     let accounts = discover_all(&env).expect("discover_all");
     assert_eq!(accounts.len(), 2, "expected exactly two mock accounts");
 
-    // 3. Select account A deterministically.
-    let account_a: &Account = accounts
-        .iter()
-        .find(|a| a.key == "acme--alice")
-        .expect("acme--alice not found");
+    let snapshot = UsageSnapshot::default();
+    let candidates = build_candidates(&env, accounts.clone(), &snapshot);
+    let selected_candidate = select_account(&env, &candidates)
+        .expect("select_account")
+        .expect("at least one candidate");
+    let account_a = &selected_candidate.account;
 
-    // Activate: copies account A's auth → shared auth.
+    // The other account (not selected).
+    let other_key = accounts
+        .iter()
+        .find(|a| a.key != account_a.key)
+        .expect("other account")
+        .key
+        .clone();
+
+    // 3. Activate: copies account A's auth → shared auth.
     activate_account(&env, account_a).expect("activate_account");
 
     // Shared auth now reflects account A's original token.
+    let initial_token = if account_a.key == "acme--alice" {
+        "token-alice-original"
+    } else {
+        "token-bob-original"
+    };
     let shared_auth_content = fs::read_to_string(&env.shared_auth_file).expect("read shared auth");
     assert!(
-        shared_auth_content.contains("token-alice-original"),
-        "shared auth should contain account A's token after activation; got: {shared_auth_content}"
+        shared_auth_content.contains(initial_token),
+        "shared auth should contain selected account's token after activation; got: {shared_auth_content}"
     );
 
-    // 4. Derive and validate CODEX_HOME for account A.
-    let codex_home_a = codex_home_for(&env, &account_a.key);
+    // 4. Derive and validate CODEX_HOME for selected account using real production API.
+    let codex_home_a = resolve_launch_codex_home(&env, &account_a.key)
+        .expect("resolve_launch_codex_home")
+        .expect("codex home path");
     assert!(
         codex_home_a
             .components()
@@ -138,8 +133,10 @@ fn test_full_launch_cycle_preserves_isolation_invariants() {
         account_a.key
     );
 
-    // Derive CODEX_HOME for account B — must be distinct from A's.
-    let codex_home_b = codex_home_for(&env, "acme--bob");
+    // Derive CODEX_HOME for other account — must be distinct.
+    let codex_home_b = resolve_launch_codex_home(&env, &other_key)
+        .expect("resolve_launch_codex_home for other")
+        .expect("other codex home");
     assert_ne!(
         codex_home_a, codex_home_b,
         "each account must have a distinct CODEX_HOME"
@@ -150,47 +147,66 @@ fn test_full_launch_cycle_preserves_isolation_invariants() {
         "CODEX_HOME paths must be fully disjoint"
     );
 
-    // 5. Simulate token refresh: write a new auth.json inside account A's CODEX_HOME.
-    fs::create_dir_all(&codex_home_a).expect("create codex_home_a");
+    // 5. Simulate token refresh: write a new auth.json inside selected account's CODEX_HOME.
+    let refreshed_token = "token-selected-refreshed";
+    // auth.json in managed home is a symlink to account snapshot; write directly to the symlink
+    // target (account snapshot) to simulate what codex would do when refreshing tokens.
+    let runtime_auth = codex_home_a.join("auth.json");
+    // Follow the symlink to write to the real file.
+    let write_target = if runtime_auth.is_symlink() {
+        fs::read_link(&runtime_auth).expect("read auth symlink")
+    } else {
+        runtime_auth.clone()
+    };
     fs::write(
-        codex_home_a.join("auth.json"),
-        r#"{"tokens":{"access_token":"token-alice-refreshed"}}"#,
+        &write_target,
+        format!(r#"{{"tokens":{{"access_token":"{refreshed_token}"}}}}"#),
     )
     .expect("write refreshed runtime auth");
 
-    // 6. Simulate writeback from runtime home → account snapshot.
-    simulate_writeback(&env, &account_a.key, &codex_home_a);
+    // 6. Call real persist_runtime_auth instead of simulate_writeback.
+    persist_runtime_auth(&env, &account_a.key, Some(&codex_home_a))
+        .expect("persist_runtime_auth");
 
-    // 7a. Account A's snapshot now holds the refreshed token.
-    let alice_snapshot = fs::read_to_string(
+    // 7a. Selected account's snapshot holds the refreshed token.
+    let selected_snapshot = fs::read_to_string(
         env.accounts_root
-            .join("acme--alice")
+            .join(&account_a.key)
             .join(".codex/auth.json"),
     )
-    .expect("read alice auth after writeback");
+    .expect("read selected account auth after writeback");
     assert!(
-        alice_snapshot.contains("token-alice-refreshed"),
-        "account A snapshot must hold refreshed token; got: {alice_snapshot}"
+        selected_snapshot.contains(refreshed_token),
+        "selected account snapshot must hold refreshed token; got: {selected_snapshot}"
     );
 
-    // 7b. Account B's snapshot is unchanged.
-    let bob_snapshot =
-        fs::read_to_string(env.accounts_root.join("acme--bob").join(".codex/auth.json"))
-            .expect("read bob auth");
+    // 7b. Other account's snapshot is unchanged.
+    let other_initial_token = if other_key == "acme--alice" {
+        "token-alice-original"
+    } else {
+        "token-bob-original"
+    };
+    let other_snapshot =
+        fs::read_to_string(env.accounts_root.join(&other_key).join(".codex/auth.json"))
+            .expect("read other account auth");
     assert!(
-        bob_snapshot.contains("token-bob-original"),
-        "account B snapshot must be untouched; got: {bob_snapshot}"
+        other_snapshot.contains(other_initial_token),
+        "other account snapshot must be untouched; got: {other_snapshot}"
     );
 
-    // 7c. Account B's CODEX_HOME has no files written by A's run.
-    //     (If it doesn't exist, that's fine — no bleed at all.)
+    // 7c. Other account's CODEX_HOME has no files written by A's run.
     if codex_home_b.exists() {
         let b_auth = codex_home_b.join("auth.json");
         if b_auth.exists() {
-            let b_auth_content = fs::read_to_string(&b_auth).expect("read b runtime auth");
+            let b_auth_content = if b_auth.is_symlink() {
+                let target = fs::read_link(&b_auth).expect("read b auth link");
+                fs::read_to_string(target).expect("read b auth via link")
+            } else {
+                fs::read_to_string(&b_auth).expect("read b runtime auth")
+            };
             assert!(
-                !b_auth_content.contains("token-alice"),
-                "account B's CODEX_HOME must not contain account A's tokens; got: {b_auth_content}"
+                !b_auth_content.contains(refreshed_token),
+                "other account's CODEX_HOME must not contain selected account's refreshed token; got: {b_auth_content}"
             );
         }
     }
@@ -200,15 +216,17 @@ fn test_full_launch_cycle_preserves_isolation_invariants() {
 
 /// VAL-CROSS-002: Selector + auth writeback consistency.
 ///
-/// The account selected (activated) is the same account whose snapshot receives the auth
-/// writeback — no identity drift between selection and persistence.
+/// The account selected by build_candidates + select_account is the same account whose
+/// snapshot receives the auth writeback via persist_runtime_auth — no identity drift
+/// between selection and persistence.
 ///
 /// Scenario:
 ///   1. Two mock accounts created.
-///   2. One account is selected and activated.
-///   3. A refreshed auth token is placed in the selected account's CODEX_HOME.
-///   4. Writeback is simulated.
-///   5. Invariants checked:
+///   2. Real selector (build_candidates + select_account) picks one.
+///   3. The selected account is activated.
+///   4. A refreshed auth token is placed in the selected account's CODEX_HOME.
+///   5. persist_runtime_auth performs the writeback.
+///   6. Invariants checked:
 ///      - The account whose snapshot was updated is exactly the account that was selected.
 ///      - The other account's snapshot does NOT receive the writeback.
 #[test]
@@ -223,67 +241,96 @@ fn test_selector_writeback_targets_same_account() {
     let accounts = discover_all(&env).expect("discover_all");
     assert_eq!(accounts.len(), 2, "expected exactly two mock accounts");
 
-    // 2. Select account: pick "corp--charlie" as the chosen account.
-    let selected: &Account = accounts
-        .iter()
-        .find(|a| a.key == "corp--charlie")
-        .expect("corp--charlie not found");
-    let selected_key = selected.key.clone();
+    // 2. Use real selector to pick an account (instead of accounts.iter().find(...)).
+    let snapshot = UsageSnapshot::default();
+    let candidates = build_candidates(&env, accounts.clone(), &snapshot);
+    let selected_candidate = select_account(&env, &candidates)
+        .expect("select_account")
+        .expect("at least one candidate");
+    let selected_key = selected_candidate.account.key.clone();
 
-    activate_account(&env, selected).expect("activate");
+    // 3. Activate selected account.
+    activate_account(&env, &selected_candidate.account).expect("activate");
 
     // Verify activation wrote the correct account to shared auth.
+    let expected_initial = if selected_key == "corp--charlie" {
+        "token-charlie-original"
+    } else {
+        "token-diana-original"
+    };
     let shared = fs::read_to_string(&env.shared_auth_file).expect("read shared auth");
     assert!(
-        shared.contains("token-charlie-original"),
+        shared.contains(expected_initial),
         "shared auth must reflect the selected account; got: {shared}"
     );
 
-    // 3. Place refreshed token inside the selected account's CODEX_HOME.
-    let codex_home = codex_home_for(&env, &selected_key);
-    fs::create_dir_all(&codex_home).expect("create codex_home");
+    // 4. Use resolve_launch_codex_home to get the real CODEX_HOME for selected account.
+    let codex_home = resolve_launch_codex_home(&env, &selected_key)
+        .expect("resolve_launch_codex_home")
+        .expect("codex home");
+
+    // Write refreshed token via symlink target.
+    let refreshed_token = "token-selected-account-refreshed";
+    let runtime_auth = codex_home.join("auth.json");
+    let write_target = if runtime_auth.is_symlink() {
+        fs::read_link(&runtime_auth).expect("read auth symlink")
+    } else {
+        runtime_auth.clone()
+    };
     fs::write(
-        codex_home.join("auth.json"),
-        r#"{"tokens":{"access_token":"token-charlie-refreshed"}}"#,
+        &write_target,
+        format!(r#"{{"tokens":{{"access_token":"{refreshed_token}"}}}}"#),
     )
     .expect("write refreshed auth");
 
-    // 4. Simulate writeback.
-    simulate_writeback(&env, &selected_key, &codex_home);
+    // 5. Call real persist_runtime_auth.
+    persist_runtime_auth(&env, &selected_key, Some(&codex_home))
+        .expect("persist_runtime_auth");
 
-    // 5a. The selected account's snapshot holds the refreshed token.
-    let charlie_snapshot = fs::read_to_string(
+    // 6a. The selected account's snapshot holds the refreshed token.
+    let selected_snapshot = fs::read_to_string(
         env.accounts_root
-            .join("corp--charlie")
+            .join(&selected_key)
             .join(".codex/auth.json"),
     )
-    .expect("read charlie snapshot after writeback");
+    .expect("read selected snapshot after writeback");
     assert!(
-        charlie_snapshot.contains("token-charlie-refreshed"),
-        "selected account's snapshot must receive writeback; got: {charlie_snapshot}"
+        selected_snapshot.contains(refreshed_token),
+        "selected account's snapshot must receive writeback; got: {selected_snapshot}"
     );
 
-    // 5b. The other account's snapshot is untouched.
-    let diana_snapshot = fs::read_to_string(
+    // 6b. The other account's snapshot is untouched.
+    let other_key = accounts
+        .iter()
+        .find(|a| a.key != selected_key)
+        .expect("other account")
+        .key
+        .clone();
+    let other_initial = if other_key == "corp--charlie" {
+        "token-charlie-original"
+    } else {
+        "token-diana-original"
+    };
+    let other_snapshot = fs::read_to_string(
         env.accounts_root
-            .join("corp--diana")
+            .join(&other_key)
             .join(".codex/auth.json"),
     )
-    .expect("read diana snapshot");
+    .expect("read other account snapshot");
     assert!(
-        diana_snapshot.contains("token-diana-original"),
-        "non-selected account's snapshot must not be modified; got: {diana_snapshot}"
+        other_snapshot.contains(other_initial),
+        "non-selected account's snapshot must not be modified; got: {other_snapshot}"
     );
 
-    // 5c. Writeback key == selected key (explicit identity check).
-    //     We demonstrate this by verifying that only the selected account's snapshot changed.
-    let charlie_still_original = charlie_snapshot.contains("token-charlie-original");
+    // 6c. Explicit identity consistency: the key used for writeback matches the key selected.
+    // We verify this by asserting that only the selected account's snapshot changed and
+    // the selected_key matches the account we activated.
     assert!(
-        !charlie_still_original,
-        "charlie snapshot must have the refreshed token, not the original"
+        !selected_snapshot.contains(expected_initial),
+        "selected snapshot must have the refreshed token, not the original"
     );
-    assert_eq!(
-        selected_key, "corp--charlie",
-        "selected_key must be the account we activated"
+    assert!(
+        other_snapshot.contains(other_initial),
+        "other account snapshot must still have its original token"
     );
 }

@@ -180,7 +180,7 @@ fn decode_jwt_claims_part(token: &str) -> Option<serde_json::Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn persist_runtime_auth(env: &Env, account: &str, codex_home: Option<&Path>) -> Result<()> {
+pub fn persist_runtime_auth(env: &Env, account: &str, codex_home: Option<&Path>) -> Result<()> {
     // Guard: if a managed runtime home is provided, it must be scoped to this account.
     // A mismatch would mean we are about to write refreshed auth to the wrong account snapshot.
     if let Some(home) = codex_home {
@@ -297,7 +297,7 @@ fn codex_command_with_home(
     Ok(command)
 }
 
-fn resolve_launch_codex_home(env: &Env, account: &str) -> Result<Option<PathBuf>> {
+pub fn resolve_launch_codex_home(env: &Env, account: &str) -> Result<Option<PathBuf>> {
     if env_flag_enabled("CDX_RESPECT_CODEX_HOME")
         && let Some(explicit) = nonempty_env_path("CODEX_HOME")?
     {
@@ -1124,9 +1124,7 @@ mod tests {
         // Confirm detect_stale_shared_state finds the override-root sentinel.
         let diagnostics = detect_stale_shared_state(&override_root);
         assert!(
-            diagnostics
-                .iter()
-                .any(|d| d.path == stale_sentinel),
+            diagnostics.iter().any(|d| d.path == stale_sentinel),
             "stale sentinel at override parent must be detected; got: {diagnostics:?}"
         );
 
