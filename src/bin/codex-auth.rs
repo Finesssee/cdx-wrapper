@@ -984,3 +984,350 @@ fn command_bootstrap_import(_env: &Env, force: bool, archive: &str) -> Result<()
     );
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn default_row() -> AccountRow {
+        AccountRow {
+            account: "test-acct".to_string(),
+            label: "test".to_string(),
+            email: String::new(),
+            auth_mode: None,
+            last_refresh: None,
+            home_dir: String::new(),
+            auth_file: String::new(),
+            active: false,
+            touched: false,
+            owner_machine: "unknown".to_string(),
+            last_login_machine: String::new(),
+            last_login_at: String::new(),
+            last_bootstrap_machine: String::new(),
+            last_bootstrap_at: String::new(),
+            last_used_machine: String::new(),
+            last_used_at: String::new(),
+            auth_source: "unknown".to_string(),
+            auth_lineage_id: String::new(),
+            auth_refresh_fingerprint: String::new(),
+            auth_access_fingerprint: String::new(),
+            current_machine: "my-machine".to_string(),
+            hot: false,
+            hot_reason: String::new(),
+            lineage_risk: String::new(),
+            fresh_here: false,
+            status: None,
+            issues: vec![],
+            usable: None,
+            exit_code: None,
+            duration_sec: None,
+            checked_at: None,
+            summary: None,
+            source: None,
+            stale: false,
+        }
+    }
+
+    // ── normalize_machine ───────────────────────────────────────────
+
+    #[test]
+    fn normalize_machine_empty_returns_unknown() {
+        assert_eq!(normalize_machine(""), "unknown-machine");
+    }
+
+    #[test]
+    fn normalize_machine_special_chars_replaced() {
+        assert_eq!(normalize_machine("My Host!@#Name"), "my-host-name");
+    }
+
+    #[test]
+    fn normalize_machine_already_clean() {
+        assert_eq!(normalize_machine("clean-host"), "clean-host");
+    }
+
+    #[test]
+    fn normalize_machine_collapses_double_dashes() {
+        assert_eq!(normalize_machine("a--b---c"), "a-b-c");
+    }
+
+    #[test]
+    fn normalize_machine_trims_whitespace_and_dashes() {
+        assert_eq!(normalize_machine("  --host--  "), "host");
+    }
+
+    // ── decode_id_token_email ───────────────────────────────────────
+
+    #[test]
+    fn decode_id_token_email_valid_jwt() {
+        // Build a JWT with email in the payload
+        let claims = serde_json::json!({"email": "user@example.com"});
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&claims).unwrap());
+        let token = format!("header.{encoded}.signature");
+        let payload = serde_json::json!({"tokens": {"id_token": token}});
+        assert_eq!(decode_id_token_email(&payload), "user@example.com");
+    }
+
+    #[test]
+    fn decode_id_token_email_malformed_token() {
+        let payload = serde_json::json!({"tokens": {"id_token": "not-a-jwt"}});
+        assert_eq!(decode_id_token_email(&payload), "");
+    }
+
+    #[test]
+    fn decode_id_token_email_missing_email_field() {
+        let claims = serde_json::json!({"sub": "12345"});
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&claims).unwrap());
+        let token = format!("header.{encoded}.signature");
+        let payload = serde_json::json!({"tokens": {"id_token": token}});
+        assert_eq!(decode_id_token_email(&payload), "");
+    }
+
+    #[test]
+    fn decode_id_token_email_no_tokens_key() {
+        let payload = serde_json::json!({});
+        assert_eq!(decode_id_token_email(&payload), "");
+    }
+
+    // ── classify_probe ──────────────────────────────────────────────
+
+    #[test]
+    fn classify_probe_healthy_output() {
+        let (status, issues, summary) = classify_probe("hello\ntokens used\n1,234", 0);
+        assert_eq!(status, "healthy");
+        assert!(issues.is_empty());
+        assert_eq!(summary, "hello");
+    }
+
+    #[test]
+    fn classify_probe_refresh_token_reused() {
+        let (status, issues, _) = classify_probe("Error: refresh_token_reused", 1);
+        assert_eq!(status, "refresh_token_reused");
+        assert!(issues.contains(&"refresh_token_reused".to_string()));
+    }
+
+    #[test]
+    fn classify_probe_usage_limited() {
+        let (status, issues, summary) = classify_probe("usage limit exceeded", 1);
+        assert_eq!(status, "usage_limited");
+        assert!(issues.contains(&"usage_limited".to_string()));
+        assert_eq!(summary, "usage limited");
+    }
+
+    #[test]
+    fn classify_probe_expired() {
+        let (status, issues, summary) = classify_probe("token_expired", 1);
+        assert_eq!(status, "expired_or_unauthorized");
+        assert!(issues.contains(&"expired_or_unauthorized".to_string()));
+        assert_eq!(summary, "expired or unauthorized");
+    }
+
+    #[test]
+    fn classify_probe_combined_issues() {
+        let (status, issues, _) =
+            classify_probe("refresh_token_reused and usage limit", 1);
+        assert_eq!(status, "usage_limited");
+        assert!(issues.contains(&"refresh_token_reused".to_string()));
+        assert!(issues.contains(&"usage_limited".to_string()));
+    }
+
+    #[test]
+    fn classify_probe_nonzero_exit_no_keywords() {
+        let (status, _, _) = classify_probe("something failed", 1);
+        assert_eq!(status, "expired_or_unauthorized");
+    }
+
+    // ── infer_hot ───────────────────────────────────────────────────
+
+    #[test]
+    fn infer_hot_active_account() {
+        let mut row = default_row();
+        row.active = true;
+        let (hot, reason) = infer_hot(&row, 7);
+        assert!(hot);
+        assert_eq!(reason, "active");
+    }
+
+    #[test]
+    fn infer_hot_touched_account() {
+        let mut row = default_row();
+        row.touched = true;
+        let (hot, reason) = infer_hot(&row, 7);
+        assert!(hot);
+        assert_eq!(reason, "touched");
+    }
+
+    #[test]
+    fn infer_hot_recent_probe() {
+        let mut row = default_row();
+        row.checked_at = Some(Utc::now().to_rfc3339());
+        let (hot, reason) = infer_hot(&row, 7);
+        assert!(hot);
+        assert_eq!(reason, "recent_probe");
+    }
+
+    #[test]
+    fn infer_hot_not_hot() {
+        let row = default_row();
+        let (hot, reason) = infer_hot(&row, 7);
+        assert!(!hot);
+        assert_eq!(reason, "");
+    }
+
+    // ── infer_lineage_risk ──────────────────────────────────────────
+
+    #[test]
+    fn infer_lineage_risk_fresh_here() {
+        let mut row = default_row();
+        row.auth_source = "fresh_login".to_string();
+        row.last_login_machine = "my-machine".to_string();
+        let (risk, fresh) = infer_lineage_risk(&row);
+        assert_eq!(risk, "fresh_here");
+        assert!(fresh);
+    }
+
+    #[test]
+    fn infer_lineage_risk_shared_lineage() {
+        let mut row = default_row();
+        row.auth_source = "bootstrap_import".to_string();
+        row.owner_machine = "other-machine".to_string();
+        let (risk, fresh) = infer_lineage_risk(&row);
+        assert_eq!(risk, "shared_lineage");
+        assert!(!fresh);
+    }
+
+    #[test]
+    fn infer_lineage_risk_owner_elsewhere() {
+        let mut row = default_row();
+        row.auth_source = "some_other".to_string();
+        row.owner_machine = "other-machine".to_string();
+        let (risk, fresh) = infer_lineage_risk(&row);
+        assert_eq!(risk, "owner_elsewhere");
+        assert!(!fresh);
+    }
+
+    #[test]
+    fn infer_lineage_risk_bootstrapped() {
+        let mut row = default_row();
+        row.auth_source = "bootstrap_import".to_string();
+        row.owner_machine = "my-machine".to_string();
+        let (risk, fresh) = infer_lineage_risk(&row);
+        assert_eq!(risk, "bootstrapped_here");
+        assert!(!fresh);
+    }
+
+    #[test]
+    fn infer_lineage_risk_unknown_origin() {
+        let row = default_row();
+        let (risk, fresh) = infer_lineage_risk(&row);
+        assert_eq!(risk, "unknown_origin");
+        assert!(!fresh);
+    }
+
+    // ── warning_messages ────────────────────────────────────────────
+
+    #[test]
+    fn warning_messages_shared_lineage_warns() {
+        let mut row = default_row();
+        row.lineage_risk = "shared_lineage".to_string();
+        let warnings = warning_messages(&row);
+        assert!(warnings.iter().any(|w| w.contains("auth lineage risk")));
+    }
+
+    #[test]
+    fn warning_messages_not_fresh_warns() {
+        let row = default_row(); // fresh_here is false by default
+        let warnings = warning_messages(&row);
+        assert!(warnings.iter().any(|w| w.contains("not freshly logged in")));
+    }
+
+    #[test]
+    fn warning_messages_unhealthy_status() {
+        let mut row = default_row();
+        row.fresh_here = true;
+        row.status = Some("usage_limited".to_string());
+        let warnings = warning_messages(&row);
+        assert!(warnings.iter().any(|w| w.contains("usage_limited")));
+    }
+
+    #[test]
+    fn warning_messages_stale_unknown() {
+        let mut row = default_row();
+        row.fresh_here = true;
+        row.status = Some("stale_unknown".to_string());
+        let warnings = warning_messages(&row);
+        assert!(warnings.iter().any(|w| w.contains("unknown/stale")));
+    }
+
+    #[test]
+    fn warning_messages_fresh_healthy_no_risk_has_no_warnings() {
+        let mut row = default_row();
+        row.fresh_here = true;
+        row.lineage_risk = "fresh_here".to_string();
+        row.status = Some("healthy".to_string());
+        let warnings = warning_messages(&row);
+        assert!(warnings.is_empty());
+    }
+
+    // ── cache_entry_is_fresh ────────────────────────────────────────
+
+    #[test]
+    fn cache_entry_is_fresh_recent_check() {
+        let env = Env {
+            base_home: PathBuf::from("/tmp"),
+            root: PathBuf::from("/tmp"),
+            global_codex_dir: PathBuf::from("/tmp"),
+            active_account_file: PathBuf::from("/tmp/none"),
+            legacy_last_account_file: PathBuf::from("/tmp/none"),
+            touched_account_file: PathBuf::from("/tmp/none"),
+            cache_file: PathBuf::from("/tmp/none"),
+            cache_max_age_seconds: 300,
+            hot_window_days: 7,
+            probe_workdir: PathBuf::from("/tmp"),
+            probe_prompt: String::new(),
+        };
+        let mut row = default_row();
+        row.checked_at = Some(Utc::now().to_rfc3339());
+        assert!(cache_entry_is_fresh(&env, &row));
+    }
+
+    #[test]
+    fn cache_entry_is_fresh_old_check() {
+        let env = Env {
+            base_home: PathBuf::from("/tmp"),
+            root: PathBuf::from("/tmp"),
+            global_codex_dir: PathBuf::from("/tmp"),
+            active_account_file: PathBuf::from("/tmp/none"),
+            legacy_last_account_file: PathBuf::from("/tmp/none"),
+            touched_account_file: PathBuf::from("/tmp/none"),
+            cache_file: PathBuf::from("/tmp/none"),
+            cache_max_age_seconds: 300,
+            hot_window_days: 7,
+            probe_workdir: PathBuf::from("/tmp"),
+            probe_prompt: String::new(),
+        };
+        let mut row = default_row();
+        row.checked_at = Some("2020-01-01T00:00:00Z".to_string());
+        assert!(!cache_entry_is_fresh(&env, &row));
+    }
+
+    #[test]
+    fn cache_entry_is_fresh_no_checked_at() {
+        let env = Env {
+            base_home: PathBuf::from("/tmp"),
+            root: PathBuf::from("/tmp"),
+            global_codex_dir: PathBuf::from("/tmp"),
+            active_account_file: PathBuf::from("/tmp/none"),
+            legacy_last_account_file: PathBuf::from("/tmp/none"),
+            touched_account_file: PathBuf::from("/tmp/none"),
+            cache_file: PathBuf::from("/tmp/none"),
+            cache_max_age_seconds: 300,
+            hot_window_days: 7,
+            probe_workdir: PathBuf::from("/tmp"),
+            probe_prompt: String::new(),
+        };
+        let row = default_row();
+        assert!(!cache_entry_is_fresh(&env, &row));
+    }
+}
