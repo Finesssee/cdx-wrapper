@@ -170,22 +170,49 @@ mod tests {
 
     #[test]
     fn test_rc3_fresh_login_wins_over_higher_scoring_account_within_window() {
-        let _env = test_env("rc3-fresh-wins-within-window");
+        let env = test_env("rc3-fresh-wins-within-window");
         // A fresh-login account within the 15-minute sticky window should be
         // preferred over any non-fresh-login candidate regardless of other scoring.
         let within_window = (Utc::now() - Duration::minutes(5)).to_rfc3339();
-        let candidates = vec![
-            // A "better" account by other criteria (higher token counts, etc.) but
-            // not a fresh login — should NOT win during the sticky window.
-            candidate("high-score--team", "sso", &within_window),
-            // A fresh-login account within the sticky window — must win.
-            candidate("fresh--team", "fresh_login", &within_window),
-        ];
-        let selected = preferred_recent_login_candidate(&candidates)
-            .expect("fresh login within window should be preferred");
+
+        // Competing candidate: genuinely better in every scoring dimension
+        // (Healthy, high primary/weekly quota, large total_tokens) but NOT a
+        // fresh_login — should win when scoring alone decides.
+        let mut high_score = candidate("high-score--team", "sso", &within_window);
+        high_score.health = Health::Healthy;
+        high_score.primary_remaining = 80;
+        high_score.weekly_remaining = 80;
+        high_score.total_tokens = 5_000;
+
+        // Fresh-login candidate: worse on every scoring axis but IS a fresh_login
+        // within the sticky window — must beat real scoring via the override.
+        let mut fresh = candidate("fresh--team", "fresh_login", &within_window);
+        fresh.health = Health::Healthy;
+        fresh.primary_remaining = 30;
+        fresh.weekly_remaining = 30;
+        fresh.total_tokens = 100;
+
+        let candidates = vec![high_score, fresh];
+
+        // --- Part 1: prove scoring alone favours the high-score account ---
+        // Without the sticky-window logic select_account() must pick high-score.
+        let plain = select_account(&env, &candidates)
+            .expect("select_account must not fail")
+            .expect("at least one candidate should be selectable");
         assert_eq!(
-            selected.account.key, "fresh--team",
-            "fresh_login candidate should win over non-fresh-login within the sticky window"
+            plain.account.key, "high-score--team",
+            "without the sticky-window override, the higher-scoring account must win"
+        );
+
+        // --- Part 2: full selection path — sticky window beats real scoring ---
+        // Replicate exactly what main() does:
+        //   preferred_recent_login_candidate(...).or(select_account(...)?)
+        let sticky = preferred_recent_login_candidate(&candidates)
+            .or_else(|| select_account(&env, &candidates).expect("select_account must not fail"))
+            .expect("a candidate must be selected via the full path");
+        assert_eq!(
+            sticky.account.key, "fresh--team",
+            "fresh_login within the sticky window must override real scoring on the full path"
         );
     }
 
