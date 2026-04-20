@@ -148,21 +148,26 @@ fn test_full_launch_cycle_preserves_isolation_invariants() {
     );
 
     // 5. Simulate token refresh: write a new auth.json inside selected account's CODEX_HOME.
+    //
+    // IMPORTANT: resolve_launch_codex_home creates auth.json in the managed home as a symlink
+    // to the account snapshot.  Writing *through* that symlink would pre-mutate the account
+    // snapshot and make persist_runtime_auth a no-op — the assertions would then pass even if
+    // persist_runtime_auth were removed.
+    //
+    // Instead, we remove the symlink and create a real runtime-local auth file.  Now the
+    // account snapshot still holds the original token, so only persist_runtime_auth can
+    // produce the refreshed token in the snapshot — meaning the assertions below would fail
+    // if persist_runtime_auth were broken or removed.
     let refreshed_token = "token-selected-refreshed";
-    // auth.json in managed home is a symlink to account snapshot; write directly to the symlink
-    // target (account snapshot) to simulate what codex would do when refreshing tokens.
     let runtime_auth = codex_home_a.join("auth.json");
-    // Follow the symlink to write to the real file.
-    let write_target = if runtime_auth.is_symlink() {
-        fs::read_link(&runtime_auth).expect("read auth symlink")
-    } else {
-        runtime_auth.clone()
-    };
+    if runtime_auth.is_symlink() || runtime_auth.exists() {
+        fs::remove_file(&runtime_auth).expect("remove auth symlink/file before writing real file");
+    }
     fs::write(
-        &write_target,
+        &runtime_auth,
         format!(r#"{{"tokens":{{"access_token":"{refreshed_token}"}}}}"#),
     )
-    .expect("write refreshed runtime auth");
+    .expect("write refreshed runtime auth as real file");
 
     // 6. Call real persist_runtime_auth instead of simulate_writeback.
     persist_runtime_auth(&env, &account_a.key, Some(&codex_home_a)).expect("persist_runtime_auth");
@@ -268,19 +273,25 @@ fn test_selector_writeback_targets_same_account() {
         .expect("resolve_launch_codex_home")
         .expect("codex home");
 
-    // Write refreshed token via symlink target.
+    // Write refreshed token as a real runtime-local file (not via the symlink target).
+    //
+    // resolve_launch_codex_home creates auth.json in the managed CODEX_HOME as a symlink to
+    // the account snapshot.  Writing through that symlink pre-mutates the snapshot, so
+    // persist_runtime_auth would be a no-op and the test would not catch regressions.
+    //
+    // Fix: remove the symlink and write a genuinely separate runtime-local file, so that
+    // persist_runtime_auth is the sole mechanism that propagates the refreshed token to the
+    // account snapshot.  The assertions below then fail if persist_runtime_auth is removed.
     let refreshed_token = "token-selected-account-refreshed";
     let runtime_auth = codex_home.join("auth.json");
-    let write_target = if runtime_auth.is_symlink() {
-        fs::read_link(&runtime_auth).expect("read auth symlink")
-    } else {
-        runtime_auth.clone()
-    };
+    if runtime_auth.is_symlink() || runtime_auth.exists() {
+        fs::remove_file(&runtime_auth).expect("remove auth symlink/file before writing real file");
+    }
     fs::write(
-        &write_target,
+        &runtime_auth,
         format!(r#"{{"tokens":{{"access_token":"{refreshed_token}"}}}}"#),
     )
-    .expect("write refreshed auth");
+    .expect("write refreshed auth as real file");
 
     // 5. Call real persist_runtime_auth.
     persist_runtime_auth(&env, &selected_key, Some(&codex_home)).expect("persist_runtime_auth");
