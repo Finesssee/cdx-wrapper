@@ -8,10 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
-use rusqlite::OptionalExtension as _;
-use rusqlite::params;
 use serde::Deserialize;
-use serde_json::Value;
 use tracing::warn;
 
 /// Global child PID for signal forwarding. When cdx-wrapper receives SIGINT/SIGTERM, the
@@ -143,7 +140,6 @@ pub fn run_codex(
             diag.path.display()
         );
     }
-    stage_explicit_resume_session(env, codex_home.as_deref(), explicit_session_id)?;
     let mut command = codex_command_with_home(env, account, args, codex_home.as_deref())?;
     let mut child = command.spawn()?;
     let pid = child.id();
@@ -483,10 +479,18 @@ fn ensure_managed_codex_home(env: &Env, account: &str, managed_home: &Path) -> R
     )?;
 
     ensure_account_local_file(&managed_home.join("history.jsonl"))?;
-    ensure_account_local_file(&managed_home.join("session_index.jsonl"))?;
-    ensure_sqlite_local_file(&managed_home.join("state_5.sqlite"))?;
-
-    fs::create_dir_all(managed_home.join("sessions"))?;
+    ensure_optional_link(
+        &env.shared_codex_dir.join("session_index.jsonl"),
+        &managed_home.join("session_index.jsonl"),
+    )?;
+    ensure_optional_link(
+        &env.shared_codex_dir.join("state_5.sqlite"),
+        &managed_home.join("state_5.sqlite"),
+    )?;
+    ensure_optional_link(
+        &env.shared_codex_dir.join("sessions"),
+        &managed_home.join("sessions"),
+    )?;
     fs::create_dir_all(managed_home.join("shell_snapshots"))?;
     fs::create_dir_all(managed_home.join("sqlite"))?;
     fs::create_dir_all(managed_home.join("cache"))?;
@@ -500,527 +504,7 @@ fn ensure_managed_codex_home(env: &Env, account: &str, managed_home: &Path) -> R
         &env.shared_codex_dir.join(MANAGED_SKILLS_DIR),
         &managed_home.join(MANAGED_SKILLS_DIR),
     )?;
-    stage_all_shared_sessions(env, managed_home);
     Ok(())
-}
-
-/// Pre-stage ALL shared sessions into the account-scoped managed home so that codex's built-in
-/// session picker can find and resume any previously recorded session.  This is the batch
-/// counterpart to [`stage_explicit_resume_session`] which only stages a single named session.
-///
-/// The function is intentionally fault-tolerant: individual file or sqlite failures are logged
-/// as warnings and never abort the launch.
-fn stage_all_shared_sessions(env: &Env, managed_home: &Path) {
-    if let Err(err) = stage_all_shared_sessions_inner(env, managed_home) {
-        warn!(
-            error = %err,
-            "failed to batch-stage shared sessions into managed home — continuing anyway"
-        );
-    }
-}
-
-fn stage_all_shared_sessions_inner(env: &Env, managed_home: &Path) -> Result<()> {
-    let shared_sessions_root = env.shared_codex_dir.join("sessions");
-    let managed_sessions_root = managed_home.join("sessions");
-
-    // 1. Copy all session .jsonl files (skip existing).
-    if shared_sessions_root.exists() {
-        copy_session_files_recursive(
-            &shared_sessions_root,
-            &shared_sessions_root,
-            &managed_sessions_root,
-        )?;
-    }
-
-    // 2. Append missing session_index rows.
-    stage_all_session_index_rows(env, managed_home)?;
-
-    // 3. Batch-copy all thread rows from shared state_5.sqlite.
-    stage_all_state_sqlite_threads(env, managed_home)?;
-
-    Ok(())
-}
-
-/// Recursively copy session `.jsonl` files from `current_dir` (rooted at `shared_root`) into
-/// `managed_root`, preserving relative directory structure.  Skips files that already exist at
-/// the destination.
-fn copy_session_files_recursive(
-    shared_root: &Path,
-    current_dir: &Path,
-    managed_root: &Path,
-) -> Result<()> {
-    let entries = match fs::read_dir(current_dir) {
-        Ok(entries) => entries,
-        Err(err) => {
-            warn!(dir = %current_dir.display(), error = %err, "failed to read shared sessions subdir");
-            return Ok(());
-        }
-    };
-    for entry in entries {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(err) => {
-                warn!(error = %err, "failed to read dir entry in shared sessions");
-                continue;
-            }
-        };
-        let path = entry.path();
-        // Follow symlinks: use fs::metadata (not symlink_metadata) for type checks.
-        let meta = match fs::metadata(&path) {
-            Ok(m) => m,
-            Err(err) => {
-                warn!(path = %path.display(), error = %err, "failed to stat shared session entry");
-                continue;
-            }
-        };
-        if meta.is_dir() {
-            copy_session_files_recursive(shared_root, &path, managed_root)?;
-        } else if meta.is_file() {
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            if !name_str.ends_with(".jsonl") {
-                continue;
-            }
-            let relative = match path.strip_prefix(shared_root) {
-                Ok(r) => r,
-                Err(_) => continue,
-            };
-            let dest = managed_root.join(relative);
-            if dest.exists() {
-                continue;
-            }
-            if let Err(err) = ensure_parent(&dest) {
-                warn!(path = %dest.display(), error = %err, "failed to create parent for staged session file");
-                continue;
-            }
-            if let Err(err) = copy_file_if_distinct(&path, &dest) {
-                warn!(src = %path.display(), dst = %dest.display(), error = %err, "failed to copy shared session file");
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Append any session_index rows from the shared index that are missing in the managed index.
-fn stage_all_session_index_rows(env: &Env, managed_home: &Path) -> Result<()> {
-    let shared_index = &env.session_index_file;
-    if !shared_index.exists() {
-        return Ok(());
-    }
-    let managed_index = managed_home.join("session_index.jsonl");
-
-    // Collect existing IDs in the managed index.
-    let existing_ids: std::collections::HashSet<String> = if managed_index.exists() {
-        fs::read_to_string(&managed_index)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| {
-                serde_json::from_str::<Value>(line)
-                    .ok()
-                    .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
-            })
-            .collect()
-    } else {
-        std::collections::HashSet::new()
-    };
-
-    let shared_text = fs::read_to_string(shared_index).with_context(|| {
-        format!(
-            "failed to read shared session_index {}",
-            shared_index.display()
-        )
-    })?;
-
-    let mut to_append = Vec::new();
-    for line in shared_text.lines() {
-        let Ok(row) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let Some(id) = row.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        if !existing_ids.contains(id) {
-            to_append.push(line);
-        }
-    }
-
-    if !to_append.is_empty() {
-        ensure_parent(&managed_index)?;
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&managed_index)
-            .with_context(|| format!("failed to open {}", managed_index.display()))?;
-        use std::io::Write as _;
-        for line in to_append {
-            writeln!(file, "{line}")
-                .with_context(|| format!("failed to append to {}", managed_index.display()))?;
-        }
-    }
-    Ok(())
-}
-
-/// Batch-copy ALL thread rows from the shared `state_5.sqlite` into the managed home's
-/// `state_5.sqlite`, rewriting `rollout_path` to point at the managed sessions directory.
-fn stage_all_state_sqlite_threads(env: &Env, managed_home: &Path) -> Result<()> {
-    let shared_db_path = &env.state_sqlite_file;
-    if !shared_db_path.exists() {
-        return Ok(());
-    }
-    let managed_db_path = managed_home.join("state_5.sqlite");
-
-    let shared_conn = rusqlite::Connection::open_with_flags(
-        shared_db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-
-    let table_exists: bool = shared_conn
-        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='threads'")?
-        .exists([])?;
-    if !table_exists {
-        return Ok(());
-    }
-
-    let col_names: Vec<String> = {
-        let mut stmt = shared_conn.prepare("PRAGMA table_info(threads)")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
-        rows.filter_map(|r| r.ok()).collect()
-    };
-    if col_names.is_empty() {
-        return Ok(());
-    }
-
-    let rp_idx = col_names.iter().position(|c| c == "rollout_path");
-    let shared_sessions_prefix = format!("{}/sessions/", env.shared_codex_dir.display());
-    let managed_sessions_prefix = format!("{}/sessions/", managed_home.display());
-
-    // Read all rows.
-    let col_list = col_names.join(", ");
-    let query = format!("SELECT {col_list} FROM threads");
-    let mut stmt = shared_conn.prepare(&query)?;
-    let all_rows: Vec<Vec<rusqlite::types::Value>> = stmt
-        .query_map([], |row| {
-            let mut vals = Vec::with_capacity(col_names.len());
-            for idx in 0..col_names.len() {
-                vals.push(row.get::<_, rusqlite::types::Value>(idx)?);
-            }
-            Ok(vals)
-        })?
-        .filter_map(|r| r.ok())
-        .collect();
-
-    if all_rows.is_empty() {
-        return Ok(());
-    }
-
-    // Ensure the managed db has the threads table.
-    let create_sql: Option<String> = shared_conn
-        .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='threads'")?
-        .query_row([], |row| row.get(0))
-        .optional()?;
-
-    let managed_conn = rusqlite::Connection::open(&managed_db_path)?;
-    if let Some(ddl) = create_sql {
-        let ddl = ddl.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS");
-        managed_conn.execute_batch(&ddl)?;
-    }
-
-    let placeholders: Vec<&str> = (0..col_names.len()).map(|_| "?").collect();
-    let upsert_sql = format!(
-        "INSERT OR REPLACE INTO threads ({col_list}) VALUES ({})",
-        placeholders.join(", ")
-    );
-
-    let tx = managed_conn.unchecked_transaction()?;
-    for mut values in all_rows {
-        // Rewrite rollout_path.
-        if let Some(idx) = rp_idx {
-            if let rusqlite::types::Value::Text(ref rp) = values[idx] {
-                let rewritten = if rp.starts_with(&shared_sessions_prefix) {
-                    format!(
-                        "{}{}",
-                        managed_sessions_prefix,
-                        &rp[shared_sessions_prefix.len()..]
-                    )
-                } else {
-                    let marker = "/sessions/";
-                    if let Some(pos) = rp.find(marker) {
-                        format!("{}{}", managed_sessions_prefix, &rp[pos + marker.len()..])
-                    } else {
-                        rp.clone()
-                    }
-                };
-                values[idx] = rusqlite::types::Value::Text(rewritten);
-            }
-        }
-        let params_ref: Vec<&dyn rusqlite::types::ToSql> = values
-            .iter()
-            .map(|v| v as &dyn rusqlite::types::ToSql)
-            .collect();
-        tx.execute(&upsert_sql, params_ref.as_slice())?;
-    }
-    tx.commit()?;
-
-    Ok(())
-}
-
-fn stage_explicit_resume_session(
-    env: &Env,
-    codex_home: Option<&Path>,
-    explicit_session_id: Option<&str>,
-) -> Result<()> {
-    let Some(codex_home) = codex_home else {
-        return Ok(());
-    };
-    let Some(session_id) = explicit_session_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return Ok(());
-    };
-
-    let _ = crate::session::sync_global_session_names_if_needed_for_base_home(&env.base_home);
-    stage_session_file_into_managed_home(env, codex_home, session_id)?;
-    stage_session_index_row_into_managed_home(env, codex_home, session_id)?;
-    stage_state_sqlite_thread_into_managed_home(env, codex_home, session_id);
-    Ok(())
-}
-
-fn stage_session_file_into_managed_home(
-    env: &Env,
-    codex_home: &Path,
-    session_id: &str,
-) -> Result<()> {
-    let shared_sessions_root = env.shared_codex_dir.join("sessions");
-    let Some(shared_session_file) = find_session_file(&shared_sessions_root, session_id)? else {
-        return Ok(());
-    };
-    let relative = shared_session_file
-        .strip_prefix(&shared_sessions_root)
-        .with_context(|| {
-            format!(
-                "failed to derive shared session path relative to {}",
-                shared_sessions_root.display()
-            )
-        })?;
-    let managed_session_file = codex_home.join("sessions").join(relative);
-    if path_exists_or_link(&managed_session_file)? && managed_session_file.exists() {
-        return Ok(());
-    }
-    ensure_parent(&managed_session_file)?;
-    copy_file_if_distinct(&shared_session_file, &managed_session_file)?;
-    Ok(())
-}
-
-fn find_session_file(sessions_root: &Path, session_id: &str) -> Result<Option<PathBuf>> {
-    if !sessions_root.exists() {
-        return Ok(None);
-    }
-
-    let mut stack = vec![sessions_root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let mut entries = fs::read_dir(&dir)
-            .with_context(|| format!("failed to read sessions dir {}", dir.display()))?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .with_context(|| format!("failed to enumerate sessions dir {}", dir.display()))?;
-        entries.sort_by_key(|entry| entry.path());
-
-        for entry in entries.into_iter().rev() {
-            let path = entry.path();
-            let file_type = entry
-                .file_type()
-                .with_context(|| format!("failed to stat {}", path.display()))?;
-            if file_type.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            if !file_type.is_file() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-                continue;
-            };
-            if name.ends_with(".jsonl") && name.contains(session_id) {
-                return Ok(Some(path));
-            }
-        }
-    }
-
-    Ok(None)
-}
-
-fn stage_session_index_row_into_managed_home(
-    env: &Env,
-    codex_home: &Path,
-    session_id: &str,
-) -> Result<()> {
-    let managed_index = codex_home.join("session_index.jsonl");
-    if session_index_contains(&managed_index, session_id)? {
-        return Ok(());
-    }
-    let Some(shared_row) = read_session_index_row(&env.session_index_file, session_id)? else {
-        return Ok(());
-    };
-    ensure_parent(&managed_index)?;
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&managed_index)
-        .with_context(|| format!("failed to open {}", managed_index.display()))?;
-    use std::io::Write as _;
-    writeln!(file, "{shared_row}")
-        .with_context(|| format!("failed to append {}", managed_index.display()))?;
-    Ok(())
-}
-
-/// Copy the `threads` row for the given session from the shared `state_5.sqlite` into the
-/// managed home's `state_5.sqlite`, rewriting `rollout_path` to point at the managed home's
-/// sessions directory.  Failures are logged but never block session resume.
-fn stage_state_sqlite_thread_into_managed_home(env: &Env, codex_home: &Path, session_id: &str) {
-    if let Err(err) = stage_state_sqlite_thread_inner(env, codex_home, session_id) {
-        warn!(
-            session_id = session_id,
-            error = %err,
-            "failed to stage state_5.sqlite thread entry for resume — continuing anyway"
-        );
-    }
-}
-
-fn stage_state_sqlite_thread_inner(env: &Env, codex_home: &Path, session_id: &str) -> Result<()> {
-    let shared_db_path = &env.state_sqlite_file;
-    if !shared_db_path.exists() {
-        return Ok(());
-    }
-    let managed_db_path = codex_home.join("state_5.sqlite");
-
-    // Open the shared database and look up the thread entry.
-    let shared_conn = rusqlite::Connection::open_with_flags(
-        shared_db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .with_context(|| {
-        format!(
-            "failed to open shared state_5.sqlite at {}",
-            shared_db_path.display()
-        )
-    })?;
-
-    // Check if the threads table exists at all.
-    let table_exists: bool = shared_conn
-        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='threads'")?
-        .exists([])?;
-    if !table_exists {
-        return Ok(());
-    }
-
-    // Read column names so we can do a faithful row copy.
-    let col_names: Vec<String> = {
-        let mut stmt = shared_conn.prepare("PRAGMA table_info(threads)")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
-        rows.filter_map(|r| r.ok()).collect()
-    };
-    if col_names.is_empty() {
-        return Ok(());
-    }
-
-    // Find the row.  The `id` column stores the session/thread id.
-    let col_list = col_names.join(", ");
-    let query = format!("SELECT {col_list} FROM threads WHERE id = ?1");
-    let mut stmt = shared_conn.prepare(&query)?;
-    let row_values: Option<Vec<rusqlite::types::Value>> = stmt
-        .query_row(params![session_id], |row| {
-            let mut vals = Vec::with_capacity(col_names.len());
-            for idx in 0..col_names.len() {
-                vals.push(row.get::<_, rusqlite::types::Value>(idx)?);
-            }
-            Ok(vals)
-        })
-        .optional()?;
-
-    let Some(mut values) = row_values else {
-        return Ok(());
-    };
-
-    // Rewrite rollout_path: swap the shared sessions prefix for the managed home sessions dir.
-    let shared_sessions_prefix = format!("{}/sessions/", env.shared_codex_dir.display());
-    let managed_sessions_prefix = format!("{}/sessions/", codex_home.display());
-    if let Some(rp_idx) = col_names.iter().position(|c| c == "rollout_path") {
-        if let rusqlite::types::Value::Text(ref rp) = values[rp_idx] {
-            let rewritten = if rp.starts_with(&shared_sessions_prefix) {
-                format!(
-                    "{}{}",
-                    managed_sessions_prefix,
-                    &rp[shared_sessions_prefix.len()..]
-                )
-            } else {
-                // Try a broader heuristic: anything up to and including "/sessions/"
-                let marker = "/sessions/";
-                if let Some(pos) = rp.find(marker) {
-                    format!("{}{}", managed_sessions_prefix, &rp[pos + marker.len()..])
-                } else {
-                    rp.clone()
-                }
-            };
-            values[rp_idx] = rusqlite::types::Value::Text(rewritten);
-        }
-    }
-
-    // Upsert into managed home sqlite.
-    let managed_conn = rusqlite::Connection::open(&managed_db_path).with_context(|| {
-        format!(
-            "failed to open managed state_5.sqlite at {}",
-            managed_db_path.display()
-        )
-    })?;
-
-    // Ensure the threads table exists in the managed db with the same schema.
-    let create_sql: Option<String> = shared_conn
-        .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='threads'")?
-        .query_row([], |row| row.get(0))
-        .optional()?;
-    if let Some(ddl) = create_sql {
-        let ddl = ddl.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS");
-        managed_conn.execute_batch(&ddl)?;
-    }
-
-    let placeholders: Vec<&str> = (0..col_names.len()).map(|_| "?").collect();
-    let upsert_sql = format!(
-        "INSERT OR REPLACE INTO threads ({col_list}) VALUES ({})",
-        placeholders.join(", ")
-    );
-    let params_ref: Vec<&dyn rusqlite::types::ToSql> = values
-        .iter()
-        .map(|v| v as &dyn rusqlite::types::ToSql)
-        .collect();
-    managed_conn.execute(&upsert_sql, params_ref.as_slice())?;
-
-    Ok(())
-}
-
-fn session_index_contains(index_path: &Path, session_id: &str) -> Result<bool> {
-    Ok(read_session_index_row(index_path, session_id)?.is_some())
-}
-
-fn read_session_index_row(index_path: &Path, session_id: &str) -> Result<Option<String>> {
-    if !index_path.exists() {
-        return Ok(None);
-    }
-    let text = fs::read_to_string(index_path)
-        .with_context(|| format!("failed to read {}", index_path.display()))?;
-    for line in text.lines() {
-        let Ok(row) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let id = row
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim();
-        if id == session_id {
-            return Ok(Some(line.to_string()));
-        }
-    }
-    Ok(None)
 }
 
 fn account_auth_file(env: &Env, account: &str) -> PathBuf {
@@ -1042,34 +526,6 @@ fn ensure_account_local_file(path: &Path) -> Result<()> {
         fs::write(path, b"")
             .with_context(|| format!("failed to create local runtime file {}", path.display()))?;
     }
-    Ok(())
-}
-
-/// Like [`ensure_account_local_file`] but for `.sqlite` files.  A 0-byte sqlite file is
-/// corrupt and will cause the native codex binary to fail on resume.  Instead of creating an
-/// empty file we just remove any stale symlink and let codex create the database on first use.
-/// If a 0-byte file already exists (from a previous buggy run), we delete it as well.
-fn ensure_sqlite_local_file(path: &Path) -> Result<()> {
-    // Remove symlink if present (same as ensure_account_local_file).
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && meta.file_type().is_symlink()
-    {
-        fs::remove_file(path)
-            .with_context(|| format!("failed to remove shared link {}", path.display()))?;
-    }
-    ensure_parent(path)?;
-    // Repair: delete 0-byte sqlite files left by earlier buggy runs.
-    if let Ok(meta) = fs::metadata(path) {
-        if meta.len() == 0 {
-            fs::remove_file(path).with_context(|| {
-                format!(
-                    "failed to remove corrupt 0-byte sqlite file {}",
-                    path.display()
-                )
-            })?;
-        }
-    }
-    // Do NOT create the file — let the native binary create a valid sqlite database.
     Ok(())
 }
 
@@ -1161,20 +617,6 @@ fn remove_existing_path(path: &Path) -> Result<()> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err).with_context(|| format!("failed to stat {}", path.display())),
     }
-}
-
-fn copy_file_if_distinct(src: &Path, dst: &Path) -> Result<u64> {
-    if paths_resolve_same(src, dst) {
-        return Ok(0);
-    }
-    let src_bytes = fs::read(src).with_context(|| format!("failed to read {}", src.display()))?;
-    let dst_bytes = fs::read(dst).unwrap_or_default();
-    if src_bytes == dst_bytes {
-        return Ok(0);
-    }
-    crate::atomic_write::atomic_write_bytes(dst, &src_bytes)
-        .with_context(|| format!("failed to copy {} -> {}", src.display(), dst.display()))?;
-    Ok(src_bytes.len() as u64)
 }
 
 fn paths_resolve_same(left: &Path, right: &Path) -> bool {
@@ -1691,6 +1133,13 @@ mod tests {
             "model = 'gpt-5'\n",
         )
         .expect("write config");
+        std::fs::create_dir_all(env.shared_codex_dir.join("sessions"))
+            .expect("create shared sessions");
+        std::fs::write(
+            env.shared_codex_dir.join("session_index.jsonl"),
+            "",
+        )
+        .expect("write session_index");
 
         let managed_home = resolve_launch_codex_home(&env, "demo--team")
             .expect("resolve")
@@ -1713,10 +1162,19 @@ mod tests {
         let sessions_meta =
             std::fs::symlink_metadata(managed_home.join("sessions")).expect("sessions meta");
         assert!(
-            !sessions_meta.file_type().is_symlink(),
-            "sessions dir should stay local to the selected account"
+            sessions_meta.file_type().is_symlink(),
+            "sessions dir should be a symlink to the shared sessions dir"
         );
-        assert!(sessions_meta.is_dir(), "sessions dir should exist");
+        assert_eq!(
+            std::fs::read_link(managed_home.join("sessions")).expect("sessions link"),
+            env.shared_codex_dir.join("sessions")
+        );
+        // session_index.jsonl should be symlinked to shared
+        assert_eq!(
+            std::fs::read_link(managed_home.join("session_index.jsonl"))
+                .expect("session_index link"),
+            env.shared_codex_dir.join("session_index.jsonl")
+        );
     }
 
     #[test]
@@ -2743,220 +2201,4 @@ exit 0
         );
     }
 
-    #[test]
-    fn stage_state_sqlite_thread_copies_and_rewrites_rollout_path() {
-        let env = test_env("stage-sqlite-thread");
-        let session_id = "019d59ac-aaaa-bbbb-cccc-000000000001";
-        let account = "demo--team";
-        let managed_home = env.base_home.join(MANAGED_CODEX_HOME_DIR).join(account);
-
-        // Set up shared state_5.sqlite with a threads table and a row.
-        std::fs::create_dir_all(env.state_sqlite_file.parent().expect("parent")).expect("mkdir");
-        {
-            let conn =
-                rusqlite::Connection::open(&env.state_sqlite_file).expect("open shared sqlite");
-            conn.execute_batch(
-                "CREATE TABLE threads (
-                    id TEXT PRIMARY KEY,
-                    rollout_path TEXT,
-                    title TEXT
-                )",
-            )
-            .expect("create table");
-            let shared_rollout = format!(
-                "{}/sessions/2026/04/05/rollout-{session_id}.jsonl",
-                env.shared_codex_dir.display()
-            );
-            conn.execute(
-                "INSERT INTO threads (id, rollout_path, title) VALUES (?1, ?2, ?3)",
-                params![session_id, shared_rollout, "test thread"],
-            )
-            .expect("insert row");
-        }
-
-        // Create managed home with an empty state_5.sqlite.
-        std::fs::create_dir_all(&managed_home).expect("mkdir managed");
-        // Remove the empty file so rusqlite can create a real database.
-        let managed_db = managed_home.join("state_5.sqlite");
-        let _ = std::fs::remove_file(&managed_db);
-
-        // Run the staging function.
-        stage_state_sqlite_thread_into_managed_home(&env, &managed_home, session_id);
-
-        // Verify the managed sqlite now has the row with rewritten rollout_path.
-        let conn = rusqlite::Connection::open(&managed_db).expect("open managed sqlite");
-        let (rp, title): (String, String) = conn
-            .query_row(
-                "SELECT rollout_path, title FROM threads WHERE id = ?1",
-                params![session_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .expect("query managed thread");
-
-        let expected_prefix = format!("{}/sessions/", managed_home.display());
-        assert!(
-            rp.starts_with(&expected_prefix),
-            "rollout_path should be rewritten to managed home; got: {rp}"
-        );
-        assert!(
-            rp.contains(session_id),
-            "rollout_path should contain session_id; got: {rp}"
-        );
-        assert_eq!(title, "test thread");
-    }
-
-    #[test]
-    fn stage_all_shared_sessions_copies_files_index_and_threads() {
-        let env = test_env("stage-all-shared");
-        let account = "demo--team";
-        let managed_home = env.base_home.join(MANAGED_CODEX_HOME_DIR).join(account);
-        std::fs::create_dir_all(&managed_home).expect("mkdir managed");
-        std::fs::create_dir_all(managed_home.join("sessions")).expect("mkdir managed sessions");
-
-        // Create two shared session files with date-based subdirs.
-        let session_id_a = "aaaaaaaa-1111-2222-3333-444444444444";
-        let session_id_b = "bbbbbbbb-5555-6666-7777-888888888888";
-        let shared_sessions = env.shared_codex_dir.join("sessions");
-        let file_a = shared_sessions
-            .join("2026/04/01")
-            .join(format!("rollout-{session_id_a}.jsonl"));
-        let file_b = shared_sessions
-            .join("2026/04/02")
-            .join(format!("rollout-{session_id_b}.jsonl"));
-        std::fs::create_dir_all(file_a.parent().expect("parent")).expect("mkdir");
-        std::fs::create_dir_all(file_b.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&file_a, "{\"id\":\"a\"}\n").expect("write session a");
-        std::fs::write(&file_b, "{\"id\":\"b\"}\n").expect("write session b");
-
-        // Create shared session_index.jsonl.
-        std::fs::create_dir_all(env.session_index_file.parent().expect("parent")).expect("mkdir");
-        std::fs::write(
-            &env.session_index_file,
-            format!(
-                "{{\"id\":\"{session_id_a}\",\"thread_name\":\"a\"}}\n\
-                 {{\"id\":\"{session_id_b}\",\"thread_name\":\"b\"}}\n"
-            ),
-        )
-        .expect("write session index");
-
-        // Create shared state_5.sqlite with thread entries.
-        {
-            let conn = rusqlite::Connection::open(&env.state_sqlite_file).expect("open shared db");
-            conn.execute_batch(
-                "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, title TEXT)",
-            )
-            .expect("create table");
-            let rp_a = format!(
-                "{}/sessions/2026/04/01/rollout-{session_id_a}.jsonl",
-                env.shared_codex_dir.display()
-            );
-            let rp_b = format!(
-                "{}/sessions/2026/04/02/rollout-{session_id_b}.jsonl",
-                env.shared_codex_dir.display()
-            );
-            conn.execute(
-                "INSERT INTO threads (id, rollout_path, title) VALUES (?1, ?2, ?3)",
-                params![session_id_a, rp_a, "thread a"],
-            )
-            .expect("insert a");
-            conn.execute(
-                "INSERT INTO threads (id, rollout_path, title) VALUES (?1, ?2, ?3)",
-                params![session_id_b, rp_b, "thread b"],
-            )
-            .expect("insert b");
-        }
-
-        // Run the batch staging.
-        stage_all_shared_sessions(&env, &managed_home);
-
-        // Verify session files were copied.
-        let dest_a = managed_home
-            .join("sessions/2026/04/01")
-            .join(format!("rollout-{session_id_a}.jsonl"));
-        let dest_b = managed_home
-            .join("sessions/2026/04/02")
-            .join(format!("rollout-{session_id_b}.jsonl"));
-        assert!(dest_a.exists(), "session file a should be staged");
-        assert!(dest_b.exists(), "session file b should be staged");
-
-        // Verify session_index rows.
-        let managed_index = std::fs::read_to_string(managed_home.join("session_index.jsonl"))
-            .expect("read managed index");
-        assert!(
-            managed_index.contains(session_id_a),
-            "index should contain session a"
-        );
-        assert!(
-            managed_index.contains(session_id_b),
-            "index should contain session b"
-        );
-
-        // Verify sqlite threads with rewritten rollout_paths.
-        let conn = rusqlite::Connection::open(managed_home.join("state_5.sqlite"))
-            .expect("open managed db");
-        let managed_prefix = format!("{}/sessions/", managed_home.display());
-        for (sid, expected_title) in [(session_id_a, "thread a"), (session_id_b, "thread b")] {
-            let (rp, title): (String, String) = conn
-                .query_row(
-                    "SELECT rollout_path, title FROM threads WHERE id = ?1",
-                    params![sid],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .unwrap_or_else(|_| panic!("thread {sid} should exist in managed db"));
-            assert!(
-                rp.starts_with(&managed_prefix),
-                "rollout_path for {sid} should be rewritten; got: {rp}"
-            );
-            assert_eq!(title, expected_title);
-        }
-
-        // Run again — should be idempotent (no errors, no duplicates).
-        stage_all_shared_sessions(&env, &managed_home);
-        let managed_index_2 = std::fs::read_to_string(managed_home.join("session_index.jsonl"))
-            .expect("read managed index 2");
-        let count_a = managed_index_2.matches(session_id_a).count();
-        assert_eq!(
-            count_a, 1,
-            "session a should appear exactly once in index after re-run"
-        );
-    }
-
-    #[test]
-    fn ensure_sqlite_local_file_does_not_create_empty_file() {
-        let dir = std::env::temp_dir().join(format!(
-            "cdx-sqlite-notempty-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        let db_path = dir.join("state_5.sqlite");
-
-        // File does not exist — ensure_sqlite_local_file must NOT create it.
-        ensure_sqlite_local_file(&db_path).expect("ensure_sqlite_local_file");
-        assert!(
-            !db_path.exists(),
-            "state_5.sqlite must not be created as an empty file"
-        );
-
-        // A 0-byte file already exists — ensure_sqlite_local_file must delete it.
-        std::fs::write(&db_path, b"").expect("write empty file");
-        assert!(db_path.exists());
-        ensure_sqlite_local_file(&db_path).expect("ensure_sqlite_local_file repair");
-        assert!(
-            !db_path.exists(),
-            "0-byte state_5.sqlite must be removed by ensure_sqlite_local_file"
-        );
-
-        // A valid (non-empty) file must be left alone.
-        std::fs::write(&db_path, b"SQLite format 3").expect("write valid header");
-        ensure_sqlite_local_file(&db_path).expect("ensure_sqlite_local_file keep valid");
-        assert!(
-            db_path.exists(),
-            "non-empty state_5.sqlite must be preserved"
-        );
-
-        std::fs::remove_dir_all(&dir).ok();
-    }
 }
