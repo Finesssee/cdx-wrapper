@@ -1,0 +1,21 @@
+{
+  "featureId": "fix-launch-path-guards",
+  "reviewedAt": "2026-04-20T00:37:10.624192Z",
+  "commitId": "f194f70",
+  "transcriptSkeletonReviewed": true,
+  "diffReviewed": true,
+  "status": "pass",
+  "codeReview": {
+    "summary": "The fix resolves the prior blocking launch-path gaps. `resolve_launch_codex_home()` now enforces the same account-scope bail for `CDX_RESPECT_CODEX_HOME=1` explicit overrides as it does for managed homes, the unreachable post-`bail!` `debug_assert!` has been removed, and `run_codex()` now computes stale-state diagnostics from the resolved `CODEX_HOME` parent instead of always using the default managed root.",
+    "issues": []
+  },
+  "sharedStateObservations": [
+    {
+      "area": "knowledge",
+      "observation": "Shared architecture docs still describe only the default managed `~/.codex-cdx/{account_key}` launch home, not the supported `CDX_RESPECT_CODEX_HOME` / `CDX_CODEX_HOME` override paths that this fix had to harden.",
+      "evidence": "`.factory/library/architecture.md:14-18` describes `resolve_launch_codex_home()` as returning `~/.codex-cdx/{account_key}`, while `src/v2/launch.rs:300-320` resolves launch homes from `CDX_RESPECT_CODEX_HOME`, `CODEX_HOME`, `CDX_DISABLE_MANAGED_CODEX_HOME`, and `CDX_CODEX_HOME`."
+    }
+  ],
+  "addressesFailureFrom": "/home/fsos/Developer/cdx-wrapper/.factory/validation/hardening/scrutiny/reviews/runtime-isolation-tests-and-guards.json",
+  "summary": "Pass. I reviewed the fix transcript skeleton, handoff, commit `f194f70`, and both prior failed reviews (`runtime-isolation-tests-and-guards` and `stale-state-detection`). The implementation closes the earlier blocking gaps by guarding explicit `CDX_RESPECT_CODEX_HOME` overrides, removing the dead unreachable assertion path, and anchoring stale shared-state detection to the resolved `CODEX_HOME` parent. The added override-path tests cover the explicit-override guard and the override-parent stale-state path, so the prior blocking findings are adequately addressed."
+}

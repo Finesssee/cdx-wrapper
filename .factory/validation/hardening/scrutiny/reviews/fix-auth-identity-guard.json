@@ -1,0 +1,21 @@
+{
+  "featureId": "fix-auth-identity-guard",
+  "reviewedAt": "2026-04-20T00:35:27Z",
+  "commitId": "490841c",
+  "transcriptSkeletonReviewed": true,
+  "diffReviewed": true,
+  "status": "pass",
+  "codeReview": {
+    "summary": "This fix addresses the prior blocking review: persist_runtime_auth now fails closed on both mismatched runtime-home paths and mismatched decoded auth identities before copying auth.json, and the VAL-AUTH-002 coverage now includes matching and mismatched identity-bearing payloads.",
+    "issues": []
+  },
+  "sharedStateObservations": [
+    {
+      "area": "knowledge",
+      "observation": "The repo already has auth-identity parsing logic for real id_token payloads in src/bin/codex_account/shared_auth.rs, but v2::launch added a second JWT parser instead. Shared state does not point workers to that existing parser or explain whether launch should reuse it, which makes this invariant easier to re-implement inconsistently.",
+      "evidence": "src/bin/codex_account/shared_auth.rs:25-63 decodes nested https://api.openai.com/auth claims into identity_key; src/v2/launch.rs:116-180 adds new extract_auth_identity()/decode_jwt_claims_part() helpers with overlapping responsibility; .factory/library/architecture.md only documents the invariant, not the existing parser."
+    }
+  ],
+  "addressesFailureFrom": "/home/fsos/Developer/cdx-wrapper/.factory/validation/hardening/scrutiny/reviews/auth-writeback-tests-and-guards.json",
+  "summary": "Pass. Compared with the failed auth-writeback-tests-and-guards review, this re-run now enforces writeback rejection on decoded identity mismatch, replaces the debug-only path assert with Result::Err, and adds matching/mismatched identity tests using real auth identity fields."
+}

@@ -165,8 +165,7 @@ fn test_full_launch_cycle_preserves_isolation_invariants() {
     .expect("write refreshed runtime auth");
 
     // 6. Call real persist_runtime_auth instead of simulate_writeback.
-    persist_runtime_auth(&env, &account_a.key, Some(&codex_home_a))
-        .expect("persist_runtime_auth");
+    persist_runtime_auth(&env, &account_a.key, Some(&codex_home_a)).expect("persist_runtime_auth");
 
     // 7a. Selected account's snapshot holds the refreshed token.
     let selected_snapshot = fs::read_to_string(
@@ -284,8 +283,7 @@ fn test_selector_writeback_targets_same_account() {
     .expect("write refreshed auth");
 
     // 5. Call real persist_runtime_auth.
-    persist_runtime_auth(&env, &selected_key, Some(&codex_home))
-        .expect("persist_runtime_auth");
+    persist_runtime_auth(&env, &selected_key, Some(&codex_home)).expect("persist_runtime_auth");
 
     // 6a. The selected account's snapshot holds the refreshed token.
     let selected_snapshot = fs::read_to_string(
@@ -311,12 +309,9 @@ fn test_selector_writeback_targets_same_account() {
     } else {
         "token-diana-original"
     };
-    let other_snapshot = fs::read_to_string(
-        env.accounts_root
-            .join(&other_key)
-            .join(".codex/auth.json"),
-    )
-    .expect("read other account snapshot");
+    let other_snapshot =
+        fs::read_to_string(env.accounts_root.join(&other_key).join(".codex/auth.json"))
+            .expect("read other account snapshot");
     assert!(
         other_snapshot.contains(other_initial),
         "non-selected account's snapshot must not be modified; got: {other_snapshot}"

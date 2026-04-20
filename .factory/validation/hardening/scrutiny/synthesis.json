@@ -1,151 +1,68 @@
 {
   "milestone": "hardening",
-  "round": 1,
+  "round": 2,
   "status": "fail",
   "validatorsRun": {
     "test": {
       "passed": true,
-      "command": "cargo test --manifest-path /home/fsos/Developer/cdx-wrapper/Cargo.toml --all-features",
+      "command": "cargo test --all-features",
       "exitCode": 0
     },
     "typecheck": {
       "passed": true,
-      "command": "cargo clippy --manifest-path /home/fsos/Developer/cdx-wrapper/Cargo.toml --all-targets --all-features -- -D warnings",
+      "command": "cargo clippy --all-targets --all-features -- -D warnings",
       "exitCode": 0
     },
     "lint": {
       "passed": true,
-      "command": "cargo fmt --manifest-path /home/fsos/Developer/cdx-wrapper/Cargo.toml --all -- --check",
+      "command": "cargo fmt --all -- --check",
       "exitCode": 0
     }
   },
   "reviewsSummary": {
-    "total": 8,
-    "rawPassed": 1,
-    "rawFailed": 7,
-    "passed": 1,
-    "failed": 6,
+    "total": 5,
+    "passed": 4,
+    "failed": 1,
     "failedFeatures": [
-      "shell-compat-tests",
-      "auth-writeback-tests-and-guards",
-      "selector-sticky-window-tests",
-      "runtime-isolation-tests-and-guards",
-      "stale-state-detection",
-      "cross-area-integration-tests"
-    ],
-    "resolvedByOtherFeatures": [
-      {
-        "featureId": "baseline-commit",
-        "issue": "Default cargo test failure from unsynchronized LOCALAPPDATA env mutation tests",
-        "addressedBy": "fix-binaries-test-parallelism"
-      }
+      "fix-integration-test-production-paths"
     ]
   },
   "blockingIssues": [
     {
-      "featureId": "shell-compat-tests",
+      "featureId": "fix-integration-test-production-paths",
       "severity": "blocking",
-      "description": "bin/codex-account still contains Bash 4-only lowercase expansion `${email,,}` at line 1709, so the feature does not actually establish Bash 3.2 compatibility.",
-      "file": "bin/codex-account",
-      "line": 1709
-    },
-    {
-      "featureId": "auth-writeback-tests-and-guards",
-      "severity": "blocking",
-      "description": "persist_runtime_auth only asserts that CODEX_HOME contains the account key; it does not decode auth identity fields to verify the refreshed auth belongs to the launched account.",
-      "file": "src/v2/launch.rs",
-      "line": 102
-    },
-    {
-      "featureId": "auth-writeback-tests-and-guards",
-      "severity": "blocking",
-      "description": "The added VAL-AUTH-002 tests vary only the runtime-home path and auth fixtures without identity fields, so they do not prove mismatched decoded auth identity is rejected.",
-      "file": "src/v2/launch.rs",
-      "line": 1597
-    },
-    {
-      "featureId": "selector-sticky-window-tests",
-      "severity": "blocking",
-      "description": "The within-window RC3 test calls only preferred_recent_login_candidate() with default candidate() data, so it never proves a fresh-login account beats a genuinely higher-scoring alternative in the real selector flow.",
-      "file": "src/bin/cdx.rs",
-      "line": 177
-    },
-    {
-      "featureId": "runtime-isolation-tests-and-guards",
-      "severity": "blocking",
-      "description": "resolve_launch_codex_home returns explicit CODEX_HOME immediately when CDX_RESPECT_CODEX_HOME=1, bypassing the new account-scope guard and leaving shared/wrong-account paths accepted on that launch path.",
-      "file": "src/v2/launch.rs",
-      "line": 188
-    },
-    {
-      "featureId": "runtime-isolation-tests-and-guards",
-      "severity": "blocking",
-      "description": "The new debug_assert is unreachable after the preceding bail!, and the test only checks for Result::Err, so the requested runtime assertion behavior is not actually validated.",
-      "file": "src/v2/launch.rs",
-      "line": 208
-    },
-    {
-      "featureId": "stale-state-detection",
-      "severity": "blocking",
-      "description": "run_codex anchors stale-state detection to the default ~/.codex-cdx root before resolving the effective launch home, so supported CODEX_HOME overrides scan the wrong directory and can miss or misreport stale state.",
-      "file": "src/v2/launch.rs",
-      "line": 55
-    },
-    {
-      "featureId": "cross-area-integration-tests",
-      "severity": "blocking",
-      "description": "The integration tests choose accounts with accounts.iter().find(...) instead of exercising the production selector flow, so VAL-CROSS-002 is not validated against real selection behavior.",
+      "description": "Both hardening integration tests still write refreshed auth through the managed-home auth symlink before calling persist_runtime_auth, so the assertions can pass even if production writeback regresses.",
       "file": "tests/hardening_integration.rs",
-      "line": 116
+      "line": 156
     },
     {
-      "featureId": "cross-area-integration-tests",
+      "featureId": "fix-integration-test-production-paths",
       "severity": "blocking",
-      "description": "The integration tests reimplement launch/writeback with local helpers instead of driving run_codex/persist_runtime_auth, so VAL-CROSS-001 does not cover the production launch path.",
+      "description": "The second integration flow has the same direct-snapshot mutation pattern, so VAL-CROSS-002 still does not validate persist_runtime_auth's observable end-to-end behavior.",
       "file": "tests/hardening_integration.rs",
-      "line": 66
+      "line": 274
     }
   ],
   "appliedUpdates": [],
   "suggestedGuidanceUpdates": [
     {
-      "target": ".factory/skills/rust-hardening/SKILL.md",
-      "suggestion": "When a feature touches `bin/codex-account`, require an explicit Bash 3.2 compatibility pass that checks for known Bash 4+ constructs such as `${var,,}` in addition to targeted regression tests.",
-      "evidence": "The shell-compat reviewer found that commit d26e710 added RC1 regression tests but still left `${email,,}` in bin/codex-account:1709, which Bash 3.2 cannot parse.",
-      "isSystemic": true
-    },
-    {
-      "target": ".factory/skills/rust-hardening/SKILL.md",
-      "suggestion": "For test-hardening features, require exercising production selector/launch surfaces instead of helper-only or reimplemented flows, and call out architecture review as mandatory evidence in the worker handoff.",
-      "evidence": "The selector-sticky-window review stopped at helper-level assertions in src/bin/cdx.rs:177, and the cross-area integration review found tests/hardening_integration.rs:66 and :116 duplicated launch/selection behavior instead of using run_codex/select_account.",
-      "isSystemic": true
-    },
-    {
-      "target": ".factory/skills/rust-hardening/SKILL.md",
-      "suggestion": "When a task asks for auth-identity validation, explicitly point workers to the repo's existing auth identity signals (`tokens.account_id`, `tokens.id_token`, `chatgpt_user_id`) so path-scoping checks are not mistaken for identity guards.",
-      "evidence": "The auth-writeback reviewer found that commit 153e43b added only a CODEX_HOME path-component check in src/v2/launch.rs:102 and tests without any decoded identity fields at src/v2/launch.rs:1597.",
-      "isSystemic": false
-    },
-    {
       "target": ".factory/library/architecture.md",
-      "suggestion": "Document all supported CODEX_HOME override flows (`CDX_CODEX_HOME`, `CDX_RESPECT_CODEX_HOME`, `CODEX_HOME`) alongside the default managed layout so validators and test authors anchor checks to the effective launch home, not only ~/.codex-cdx/<account>.",
-      "evidence": "Both the runtime-isolation and stale-state reviews found remaining bugs caused by reasoning from the default managed path while explicit override flows in src/v2/launch.rs followed different behavior.",
+      "suggestion": "Document all supported launch-home override flows (`CDX_RESPECT_CODEX_HOME`, `CODEX_HOME`, `CDX_CODEX_HOME`, `CDX_DISABLE_MANAGED_CODEX_HOME`) alongside the default managed layout so future validators anchor checks to the effective CODEX_HOME, not only `~/.codex-cdx/{account}`.",
+      "evidence": "The fix-launch-path-guards re-review passed only after hardening explicit override handling in `src/v2/launch.rs`, while `.factory/library/architecture.md` still describes only the default managed path.",
+      "isSystemic": true
+    },
+    {
+      "target": ".factory/skills/rust-hardening/SKILL.md",
+      "suggestion": "Tighten procedure verification so workers must show transcript-visible evidence of reading `architecture.md` and doing the required tests-first/RED step before handoffs claim `followedProcedure: true`.",
+      "evidence": "Both the fix-selector-sticky-test and fix-integration-test-production-paths re-reviews reported transcript skeletons that lacked the required `architecture.md` read even though their handoffs said the skill procedure was fully followed.",
       "isSystemic": true
     }
   ],
   "rejectedObservations": [
     {
-      "observation": "baseline-commit feature metadata claimed the working tree already passed cargo test",
-      "reason": "superseded by the later fix-binaries-test-parallelism feature, so it is not a remaining milestone-level guidance gap to carry forward"
-    },
-    {
-      "observation": "codex-account submodules lack a shared reusable env-var lock helper",
-      "reason": "non-blocking and localized; this round surfaced one fixed race but not enough evidence that a repo-wide helper change should be mandated yet"
-    },
-    {
-      "observation": "launch tests should use tempfile::TempDir instead of the existing test_env() helper",
-      "reason": "ambiguous because the repo already relies on test_env() in launch.rs, so the observation conflicts with established local test conventions rather than identifying a clear new shared-state update"
+      "observation": "Deduplicate the new JWT/auth identity parser in `src/v2/launch.rs` with the parser in `src/bin/codex_account/shared_auth.rs`.",
+      "reason": "Ambiguous design choice: the overlap is real, but the correct reuse boundary is not obvious from the reviews and it did not block this milestone validation."
     }
   ],
-  "previousRound": null
+  "previousRound": ".factory/validation/hardening/scrutiny/synthesis.round1.json"
 }

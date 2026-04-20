@@ -1,0 +1,21 @@
+{
+  "featureId": "fix-selector-sticky-test",
+  "reviewedAt": "2026-04-20T00:32:27Z",
+  "commitId": "49a5c74",
+  "transcriptSkeletonReviewed": true,
+  "diffReviewed": true,
+  "status": "pass",
+  "codeReview": {
+    "summary": "The fix resolves the prior blocking gap. The updated RC3 within-window test now gives the competing account materially better selector inputs (`Health::Healthy`, higher primary and weekly remaining quota, and higher total tokens), proves `select_account()` alone would choose that higher-scoring account, and then verifies the sticky fresh-login path still returns the recent `fresh_login` candidate. That directly covers the previously missing end-to-end selector behavior.",
+    "issues": []
+  },
+  "sharedStateObservations": [
+    {
+      "area": "skills",
+      "observation": "The `rust-hardening` skill still requires reading `.factory/library/architecture.md`, but the fix worker transcript skeleton does not show that read even though `handoff.skillFeedback.followedProcedure` is `true`. The skill/procedure tracking is still slightly out of sync with actual worker behavior.",
+      "evidence": "`/home/fsos/Developer/cdx-wrapper/.factory/skills/rust-hardening/SKILL.md` step 2 requires reading `.factory/library/architecture.md`; the transcript skeleton for worker session `388b0965-ffae-4d58-9b41-e550c4f15a2b` shows reads of mission `AGENTS.md`, `.factory/services.yaml`, `src/v2/selector.rs`, and `src/bin/cdx.rs`, but no architecture file read."
+    }
+  ],
+  "addressesFailureFrom": "/home/fsos/Developer/cdx-wrapper/.factory/validation/hardening/scrutiny/reviews/selector-sticky-window-tests.json",
+  "summary": "Review passed: the fix closes the helper-only test gap by demonstrating that normal selector scoring prefers the stronger competing account while the sticky fresh-login override still wins on the full account-selection path."
+}

@@ -1,0 +1,15 @@
+{
+  "featureId": "fix-shell-compat-bashism",
+  "reviewedAt": "2026-04-20T00:32:47.453951Z",
+  "commitId": "3020835f17a6c682dafcdb9cb6898ceeeb72a954",
+  "transcriptSkeletonReviewed": true,
+  "diffReviewed": true,
+  "status": "pass",
+  "codeReview": {
+    "summary": "The fix addresses the prior blocking RC1 gap: `bin/codex-account` no longer uses the Bash 4-only `${email,,}` expansion, and `tests/shell_compat.rs` now includes dedicated regression checks for both `${var,,}` and `${var^^}` so this Bash 3.2 incompatibility class is caught going forward.",
+    "issues": []
+  },
+  "sharedStateObservations": [],
+  "addressesFailureFrom": "/home/fsos/Developer/cdx-wrapper/.factory/validation/hardening/scrutiny/reviews/shell-compat-tests.json",
+  "summary": "Pass. I reviewed the fix transcript skeleton, the handoff commit, and the prior failed review. Commit `3020835f17a6c682dafcdb9cb6898ceeeb72a954` replaces the blocking `${email,,}` usage at `bin/codex-account:1709` with a Bash 3.2-compatible `tr` pipeline and adds targeted regression tests in `tests/shell_compat.rs` for `${var,,}` and `${var^^}`. That directly resolves the earlier blocking shell-compatibility gap."
+}
