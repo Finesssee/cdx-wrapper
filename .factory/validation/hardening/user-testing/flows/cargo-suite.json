@@ -1,0 +1,195 @@
+{
+  "surface": "cargo test",
+  "groupId": "cargo-suite",
+  "status": "pass",
+  "assertions": [
+    {
+      "id": "VAL-SHELL-001",
+      "status": "pass",
+      "reason": "Dedicated Bash 3.2 compatibility tests passed for the shell helper constructs called out in the contract.",
+      "evidence": [
+        "tests/shell_compat.rs::no_case_fallthrough_semicolon_ampersand",
+        "tests/shell_compat.rs::no_case_resume_pattern_scan_semicolons",
+        "tests/shell_compat.rs::no_pipe_with_stderr_operator",
+        "tests/shell_compat.rs::no_lowercase_expansion_bashism",
+        "tests/shell_compat.rs::no_uppercase_expansion_bashism",
+        "cargo test output: tests/shell_compat.rs ran 7 tests and passed"
+      ],
+      "toolsUsed": [
+        "cargo test",
+        "cargo clippy"
+      ]
+    },
+    {
+      "id": "VAL-SHELL-002",
+      "status": "pass",
+      "reason": "The specific Bash 3.2 heredoc/logical-OR regression test and its inline-python canary both passed.",
+      "evidence": [
+        "tests/shell_compat.rs::no_heredoc_with_logical_or_on_same_line",
+        "tests/shell_compat.rs::open_browser_url_uses_inline_python_not_heredoc"
+      ],
+      "toolsUsed": [
+        "cargo test",
+        "cargo clippy"
+      ]
+    },
+    {
+      "id": "VAL-AUTH-001",
+      "status": "pass",
+      "reason": "Runtime auth write-back to the per-account snapshot is covered by a dedicated unit test and the broader run_codex writeback path also passed.",
+      "evidence": [
+        "src/v2/launch.rs::tests::test_persist_runtime_auth_copies_refreshed_auth_to_account_snapshot",
+        "cargo test output: v2::launch::tests::run_codex_persists_updated_auth_back_to_account_snapshot ... ok"
+      ],
+      "toolsUsed": [
+        "cargo test",
+        "cargo clippy"
+      ]
+    },
+    {
+      "id": "VAL-AUTH-002",
+      "status": "pass",
+      "reason": "Matching-identity and mismatched-identity write-back guards are both exercised and passed in the cargo suite.",
+      "evidence": [
+        "src/v2/launch.rs::tests::test_persist_runtime_auth_identity_guard_passes_for_matching_account",
+        "src/v2/launch.rs::tests::test_persist_runtime_auth_identity_guard_fires_for_mismatched_account_id",
+        "src/v2/launch.rs::tests::test_persist_runtime_auth_identity_guard_fires_for_mismatched_account"
+      ],
+      "toolsUsed": [
+        "cargo test",
+        "cargo clippy"
+      ]
+    },
+    {
+      "id": "VAL-SEL-001",
+      "status": "pass",
+      "reason": "The selector test proves a fresh-login account inside the sticky window overrides a genuinely higher-scoring competitor on the real cdx selection path.",
+      "evidence": [
+        "src/bin/cdx.rs::tests::test_rc3_fresh_login_wins_over_higher_scoring_account_within_window",
+        "cargo test output: src/bin/cdx.rs fresh-login sticky-window tests passed"
+      ],
+      "toolsUsed": [
+        "cargo test",
+        "cargo clippy"
+      ]
+    },
+    {
+      "id": "VAL-SEL-002",
+      "status": "pass",
+      "reason": "The sticky-window decay path passed, showing fresh-login preference expires and normal selection resumes.",
+      "evidence": [
+        "src/bin/cdx.rs::tests::test_rc3_fresh_login_preference_expires_after_window",
+        "src/bin/cdx.rs::tests::stale_login_does_not_override_selector"
+      ],
+      "toolsUsed": [
+        "cargo test",
+        "cargo clippy"
+      ]
+    },
+    {
+      "id": "VAL-ISO-001",
+      "status": "pass",
+      "reason": "A dedicated launch test confirmed the resolved CODEX_HOME path contains the account key as a path component.",
+      "evidence": [
+        "src/v2/launch.rs::tests::test_isolation_codex_home_contains_account_key",
+        "cargo test output: v2::launch::tests::test_isolation_codex_home_contains_account_key ... ok"
+      ],
+      "toolsUsed": [
+        "cargo test",
+        "cargo clippy"
+      ]
+    },
+    {
+      "id": "VAL-ISO-002",
+      "status": "pass",
+      "reason": "Disjoint per-account runtime trees were verified by writing sentinels into two generated CODEX_HOME paths and confirming no cross-visibility.",
+      "evidence": [
+        "src/v2/launch.rs::tests::test_isolation_two_accounts_disjoint_file_trees",
+        "tests/hardening_integration.rs::test_full_launch_cycle_preserves_isolation_invariants"
+      ],
+      "toolsUsed": [
+        "cargo test",
+        "cargo clippy"
+      ]
+    },
+    {
+      "id": "VAL-ISO-003",
+      "status": "pass",
+      "reason": "Launch refusal for a flat shared CODEX_HOME path is covered by a dedicated failing-path test and passed in cargo test.",
+      "evidence": [
+        "src/v2/launch.rs::tests::test_isolation_launch_refuses_non_account_scoped_codex_home",
+        "cargo test output: v2::launch::tests::test_isolation_launch_refuses_non_account_scoped_codex_home ... ok"
+      ],
+      "toolsUsed": [
+        "cargo test",
+        "cargo clippy"
+      ]
+    },
+    {
+      "id": "VAL-ISO-004",
+      "status": "pass",
+      "reason": "The account-in-path guard behavior was exercised through a bad-path test that confirms launch rejects a mismatched managed CODEX_HOME.",
+      "evidence": [
+        "src/v2/launch.rs::tests::test_isolation_runtime_guard_rejects_path_without_account_key",
+        "src/v2/launch.rs comments: VAL-ISO-004 is validated via the same guarded reject path as VAL-ISO-003"
+      ],
+      "toolsUsed": [
+        "cargo test",
+        "cargo clippy"
+      ]
+    },
+    {
+      "id": "VAL-STALE-001",
+      "status": "pass",
+      "reason": "Old shared-layout stale-state detection is covered by positive and negative launch tests and the positive diagnostic path passed.",
+      "evidence": [
+        "src/v2/launch.rs::tests::test_stale_state_detection_triggers_for_old_layout_files",
+        "src/v2/launch.rs::tests::test_stale_state_detection_clean_for_account_scoped_layout"
+      ],
+      "toolsUsed": [
+        "cargo test",
+        "cargo clippy"
+      ]
+    },
+    {
+      "id": "VAL-CROSS-001",
+      "status": "pass",
+      "reason": "The integration test for the full discover\u2192select\u2192activate\u2192writeback flow passed and asserts account-scoped CODEX_HOME, correct auth writeback, and no shared-state bleed.",
+      "evidence": [
+        "tests/hardening_integration.rs::test_full_launch_cycle_preserves_isolation_invariants",
+        "cargo test output: tests/hardening_integration.rs ran 2 tests and passed"
+      ],
+      "toolsUsed": [
+        "cargo test",
+        "cargo clippy"
+      ]
+    },
+    {
+      "id": "VAL-CROSS-002",
+      "status": "pass",
+      "reason": "The integration test for selector/writeback consistency passed and showed the selected account is the only snapshot updated after writeback.",
+      "evidence": [
+        "tests/hardening_integration.rs::test_selector_writeback_targets_same_account",
+        "cargo test output: tests/hardening_integration.rs ran 2 tests and passed"
+      ],
+      "toolsUsed": [
+        "cargo test",
+        "cargo clippy"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "command": "cargo test --all-features",
+      "exitCode": 0,
+      "observation": "Passed. Relevant coverage included tests/shell_compat.rs (7/7), tests/hardening_integration.rs (2/2), src/bin/cdx.rs sticky-window selector tests, and src/v2/launch.rs auth/isolation/stale-state tests."
+    },
+    {
+      "command": "cargo clippy --all-targets --all-features -- -D warnings",
+      "exitCode": 0,
+      "observation": "Passed cleanly with -D warnings; no lint diagnostics were emitted."
+    }
+  ],
+  "frictions": [],
+  "blockers": []
+}

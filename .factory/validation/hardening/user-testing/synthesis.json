@@ -1,0 +1,36 @@
+{
+  "milestone": "hardening",
+  "round": 1,
+  "status": "pass",
+  "assertionsSummary": {
+    "total": 13,
+    "passed": 13,
+    "failed": 0,
+    "blocked": 0
+  },
+  "passedAssertions": [
+    "VAL-SHELL-001",
+    "VAL-SHELL-002",
+    "VAL-AUTH-001",
+    "VAL-AUTH-002",
+    "VAL-SEL-001",
+    "VAL-SEL-002",
+    "VAL-ISO-001",
+    "VAL-ISO-002",
+    "VAL-ISO-003",
+    "VAL-ISO-004",
+    "VAL-STALE-001",
+    "VAL-CROSS-001",
+    "VAL-CROSS-002"
+  ],
+  "failedAssertions": [],
+  "blockedAssertions": [],
+  "appliedUpdates": [
+    {
+      "target": ".factory/library/user-testing.md",
+      "description": "Added Flow Validator Guidance for the cargo test surface, including isolation boundaries and validator concurrency rules.",
+      "source": "setup"
+    }
+  ],
+  "previousRound": null
+}
