@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Stub codex binary for e2e testing.
+# Prints account info and signals readiness, then exits.
+set -euo pipefail
+
+printf 'CDX_ACCOUNT_KEY=%s\n' "${CDX_ACCOUNT_KEY:-<unset>}"
+printf 'CODEX_HOME=%s\n' "${CODEX_HOME:-<unset>}"
+printf 'STUB_CODEX_READY\n'
+sleep 0.5
+exit 0
