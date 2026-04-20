@@ -144,6 +144,26 @@ die() {
   exit 1
 }
 
+validate_account_name() {
+  local name="$1"
+  # Reject empty
+  if [[ -z "$name" ]]; then
+    echo "error: account name cannot be empty" >&2
+    return 1
+  fi
+  # Reject path traversal
+  if [[ "$name" == *".."* || "$name" == *"/"* ]]; then
+    echo "error: account name contains invalid characters: $name" >&2
+    return 1
+  fi
+  # Allow only alphanumeric, dots, underscores, @, and hyphens
+  if [[ "$name" =~ [^a-zA-Z0-9._@-] ]]; then
+    echo "error: account name contains disallowed characters: $name" >&2
+    return 1
+  fi
+  return 0
+}
+
 supports_color() {
   [[ -n "${FORCE_COLOR:-}" ]] && return 0
   [[ -t 1 || -t 2 ]] || return 1
@@ -197,6 +217,7 @@ require_account() {
 }
 
 account_home() {
+  validate_account_name "$1" || return 1
   printf '%s/%s\n' "$ROOT" "$1"
 }
 
@@ -609,6 +630,7 @@ metadata_file() {
 }
 
 ensure_home() {
+  validate_account_name "$1" || return 1
   local home_dir
   home_dir="$(account_home "$1")"
   mkdir -p "$home_dir"
@@ -2426,6 +2448,7 @@ list_accounts() {
 
 resolve_account() {
   local query="$1"
+  validate_account_name "$query" || return 1
   python3 - "$ROOT" "$query" <<'PY'
 import json
 import pathlib

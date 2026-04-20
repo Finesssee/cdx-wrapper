@@ -5,11 +5,31 @@ use std::path::PathBuf;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use tracing::warn;
 
 use super::Env;
 use crate::app_server::{AppServerProbeRecord, load_probe, probe_path};
 
 const APP_SERVER_DISCOVERY_PROBE_MAX_AGE_SECS: u64 = 300;
+
+/// Validate that an account key is safe for use in path construction.
+/// Rejects empty keys, path traversal sequences, and shell metacharacters.
+/// Allows only `[a-zA-Z0-9._@-]`.
+pub fn validate_account_key(key: &str) -> Result<()> {
+    if key.is_empty() {
+        anyhow::bail!("account key cannot be empty");
+    }
+    if key.contains("..") || key.contains('/') || key.contains('\0') {
+        anyhow::bail!("account key contains invalid characters: {key}");
+    }
+    if !key
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '-'))
+    {
+        anyhow::bail!("account key contains disallowed characters: {key}");
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct AccountMetadata {
@@ -87,6 +107,10 @@ pub fn discover_all(env: &Env) -> Result<Vec<Account>> {
             continue;
         }
         let key = entry.file_name().to_string_lossy().to_string();
+        if let Err(e) = validate_account_key(&key) {
+            warn!("skipping account directory with invalid key: {e}");
+            continue;
+        }
         let auth_file = root.join(".codex").join("auth.json");
         if !auth_file.exists() {
             continue;
@@ -854,5 +878,38 @@ mod tests {
         assert!(accounts.is_empty());
 
         let _ = fs::remove_dir_all(&env.base_home);
+    }
+
+    #[test]
+    fn validate_account_key_accepts_valid_names() {
+        assert!(validate_account_key("alice").is_ok());
+        assert!(validate_account_key("user-at-example-dot-com").is_ok());
+        assert!(validate_account_key("demo.test").is_ok());
+        assert!(validate_account_key("user_name").is_ok());
+        assert!(validate_account_key("user@org").is_ok());
+        assert!(validate_account_key("a1-B2_c3.D4@E5").is_ok());
+    }
+
+    #[test]
+    fn validate_account_key_rejects_empty() {
+        assert!(validate_account_key("").is_err());
+    }
+
+    #[test]
+    fn validate_account_key_rejects_path_traversal() {
+        assert!(validate_account_key("..").is_err());
+        assert!(validate_account_key("../../../etc").is_err());
+        assert!(validate_account_key("foo/bar").is_err());
+        assert!(validate_account_key("a\0b").is_err());
+    }
+
+    #[test]
+    fn validate_account_key_rejects_shell_metacharacters() {
+        assert!(validate_account_key("foo;bar").is_err());
+        assert!(validate_account_key("$(whoami)").is_err());
+        assert!(validate_account_key("a b").is_err());
+        assert!(validate_account_key("foo`id`").is_err());
+        assert!(validate_account_key("name|cat").is_err());
+        assert!(validate_account_key("a&b").is_err());
     }
 }
