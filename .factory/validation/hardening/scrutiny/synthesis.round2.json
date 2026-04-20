@@ -1,0 +1,68 @@
+{
+  "milestone": "hardening",
+  "round": 2,
+  "status": "fail",
+  "validatorsRun": {
+    "test": {
+      "passed": true,
+      "command": "cargo test --all-features",
+      "exitCode": 0
+    },
+    "typecheck": {
+      "passed": true,
+      "command": "cargo clippy --all-targets --all-features -- -D warnings",
+      "exitCode": 0
+    },
+    "lint": {
+      "passed": true,
+      "command": "cargo fmt --all -- --check",
+      "exitCode": 0
+    }
+  },
+  "reviewsSummary": {
+    "total": 5,
+    "passed": 4,
+    "failed": 1,
+    "failedFeatures": [
+      "fix-integration-test-production-paths"
+    ]
+  },
+  "blockingIssues": [
+    {
+      "featureId": "fix-integration-test-production-paths",
+      "severity": "blocking",
+      "description": "Both hardening integration tests still write refreshed auth through the managed-home auth symlink before calling persist_runtime_auth, so the assertions can pass even if production writeback regresses.",
+      "file": "tests/hardening_integration.rs",
+      "line": 156
+    },
+    {
+      "featureId": "fix-integration-test-production-paths",
+      "severity": "blocking",
+      "description": "The second integration flow has the same direct-snapshot mutation pattern, so VAL-CROSS-002 still does not validate persist_runtime_auth's observable end-to-end behavior.",
+      "file": "tests/hardening_integration.rs",
+      "line": 274
+    }
+  ],
+  "appliedUpdates": [],
+  "suggestedGuidanceUpdates": [
+    {
+      "target": ".factory/library/architecture.md",
+      "suggestion": "Document all supported launch-home override flows (`CDX_RESPECT_CODEX_HOME`, `CODEX_HOME`, `CDX_CODEX_HOME`, `CDX_DISABLE_MANAGED_CODEX_HOME`) alongside the default managed layout so future validators anchor checks to the effective CODEX_HOME, not only `~/.codex-cdx/{account}`.",
+      "evidence": "The fix-launch-path-guards re-review passed only after hardening explicit override handling in `src/v2/launch.rs`, while `.factory/library/architecture.md` still describes only the default managed path.",
+      "isSystemic": true
+    },
+    {
+      "target": ".factory/skills/rust-hardening/SKILL.md",
+      "suggestion": "Tighten procedure verification so workers must show transcript-visible evidence of reading `architecture.md` and doing the required tests-first/RED step before handoffs claim `followedProcedure: true`.",
+      "evidence": "Both the fix-selector-sticky-test and fix-integration-test-production-paths re-reviews reported transcript skeletons that lacked the required `architecture.md` read even though their handoffs said the skill procedure was fully followed.",
+      "isSystemic": true
+    }
+  ],
+  "rejectedObservations": [
+    {
+      "observation": "Deduplicate the new JWT/auth identity parser in `src/v2/launch.rs` with the parser in `src/bin/codex_account/shared_auth.rs`.",
+      "reason": "Ambiguous design choice: the overlap is real, but the correct reuse boundary is not obvious from the reviews and it did not block this milestone validation."
+    }
+  ],
+  "previousRound": ".factory/validation/hardening/scrutiny/synthesis.round1.json"
+}

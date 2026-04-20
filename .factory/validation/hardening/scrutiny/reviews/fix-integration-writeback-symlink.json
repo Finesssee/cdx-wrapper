@@ -1,0 +1,21 @@
+{
+  "featureId": "fix-integration-writeback-symlink",
+  "reviewedAt": "2026-04-20T00:50:23Z",
+  "commitId": "b0d123c",
+  "transcriptSkeletonReviewed": true,
+  "diffReviewed": true,
+  "status": "pass",
+  "codeReview": {
+    "summary": "The fix adequately closes the prior blocking gap. Both integration tests now remove the managed-home auth.json symlink created by resolve_launch_codex_home and write refreshed auth to a real runtime-local file before calling persist_runtime_auth, so the selected account snapshot is no longer pre-mutated and the assertions would fail if persist_runtime_auth stopped copying refreshed auth.",
+    "issues": []
+  },
+  "sharedStateObservations": [
+    {
+      "area": "skills",
+      "observation": "The rust-hardening skill requires reading .factory/library/architecture.md and doing a tests-first RED step, but this worker transcript skeleton does not show either step even though handoff.skillFeedback.followedProcedure is true.",
+      "evidence": "SKILL.md step 2 requires reading .factory/library/architecture.md and step 3 requires writing/running failing tests first. The transcript skeleton for worker session de391083-8dfe-4ef4-86a6-bb0a8f653406 shows reads of mission.md, validation-contract.md, features.json, tests/hardening_integration.rs, and .factory/services.yaml, then greps in src/v2/launch.rs, followed by edits to tests/hardening_integration.rs and only passing cargo test/clippy runs afterward; no architecture.md read or RED test run appears."
+    }
+  ],
+  "addressesFailureFrom": "/home/fsos/Developer/cdx-wrapper/.factory/validation/hardening/scrutiny/reviews/fix-integration-test-production-paths.json",
+  "summary": "Pass: this fix directly addresses the prior writeback-review failure by preventing the tests from mutating the account snapshot through the managed-home auth symlink before persist_runtime_auth runs."
+}
