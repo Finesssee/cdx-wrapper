@@ -3,13 +3,19 @@ use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::Value;
 use tracing::warn;
+
+/// Global child PID for signal forwarding. When cdx-wrapper receives SIGINT/SIGTERM, the
+/// signal handler forwards the signal to this PID (if non-zero).
+#[cfg(unix)]
+static CHILD_PID: AtomicU32 = AtomicU32::new(0);
 
 use super::{
     Env,
@@ -47,6 +53,67 @@ pub fn activate_account(env: &Env, account: &Account) -> Result<()> {
     Ok(())
 }
 
+/// Install signal handlers that forward SIGINT and SIGTERM to the child process stored in
+/// [`CHILD_PID`].  No-op on non-Unix platforms.
+#[cfg(unix)]
+fn install_signal_forwarding() {
+    unsafe {
+        for sig in [libc::SIGINT, libc::SIGTERM] {
+            libc::signal(
+                sig,
+                forward_signal_to_child as *const () as libc::sighandler_t,
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+extern "C" fn forward_signal_to_child(sig: libc::c_int) {
+    let pid = CHILD_PID.load(Ordering::SeqCst);
+    if pid != 0 {
+        unsafe {
+            libc::kill(pid as libc::pid_t, sig);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn install_signal_forwarding() {}
+
+/// Parse `CDX_MAX_SESSION_SECONDS` from the environment.  Returns `None` when unset or zero.
+fn max_session_duration() -> Option<Duration> {
+    std::env::var("CDX_MAX_SESSION_SECONDS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&secs| secs > 0)
+        .map(Duration::from_secs)
+}
+
+/// Terminate a child process: send SIGTERM, wait up to `grace` for exit, then SIGKILL.
+#[cfg(unix)]
+fn terminate_child(child: &mut std::process::Child, grace: Duration) {
+    let pid = child.id();
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + grace;
+    while Instant::now() < deadline {
+        if child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Grace period expired — force kill.
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(not(unix))]
+fn terminate_child(child: &mut std::process::Child, _grace: Duration) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 pub fn run_codex(
     env: &Env,
     account: &str,
@@ -78,6 +145,12 @@ pub fn run_codex(
     let mut command = codex_command_with_home(env, account, args, codex_home.as_deref())?;
     let mut child = command.spawn()?;
     let pid = child.id();
+
+    // Register child PID for signal forwarding before any other work.
+    #[cfg(unix)]
+    CHILD_PID.store(pid, Ordering::SeqCst);
+    install_signal_forwarding();
+
     register_process(env, account, pid)?;
     let _ = record_routing_launch(env, account);
 
@@ -92,13 +165,37 @@ pub fn run_codex(
         )?;
     }
 
+    let timeout = max_session_duration();
+    let started = Instant::now();
+
     loop {
         if let Some(status) = child.try_wait()? {
+            #[cfg(unix)]
+            CHILD_PID.store(0, Ordering::SeqCst);
             unregister_process(env, pid)?;
             persist_runtime_auth(env, account, codex_home.as_deref())?;
             let _ = record_routing_exit_code(env, account, status.code());
             return Ok(status.code().unwrap_or(1));
         }
+
+        // Check session timeout.
+        if let Some(max_dur) = timeout {
+            if started.elapsed() >= max_dur {
+                warn!(
+                    timeout_secs = max_dur.as_secs(),
+                    pid = pid,
+                    "CDX_MAX_SESSION_SECONDS reached — terminating child process"
+                );
+                terminate_child(&mut child, Duration::from_secs(5));
+                #[cfg(unix)]
+                CHILD_PID.store(0, Ordering::SeqCst);
+                unregister_process(env, pid)?;
+                persist_runtime_auth(env, account, codex_home.as_deref())?;
+                let _ = record_routing_exit_code(env, account, Some(124));
+                return Ok(124);
+            }
+        }
+
         if !pinned {
             pinned = try_pin_recent_session_for_account(env, account, before_marker.clone(), None)?;
         }
@@ -2134,6 +2231,99 @@ exit 0
             std::fs::read_to_string(&account_auth).expect("read account auth"),
             "{\"tokens\":{\"refresh_token\":\"original\"}}\n",
             "account auth must not be changed when the identity guard fires"
+        );
+    }
+
+    #[test]
+    fn max_session_duration_returns_none_when_unset() {
+        let _guard = env_guard();
+        unsafe {
+            std::env::remove_var("CDX_MAX_SESSION_SECONDS");
+        }
+        assert!(max_session_duration().is_none());
+    }
+
+    #[test]
+    fn max_session_duration_parses_valid_value() {
+        let _guard = env_guard();
+        unsafe {
+            std::env::set_var("CDX_MAX_SESSION_SECONDS", "120");
+        }
+        let dur = max_session_duration();
+        unsafe {
+            std::env::remove_var("CDX_MAX_SESSION_SECONDS");
+        }
+        assert_eq!(dur, Some(Duration::from_secs(120)));
+    }
+
+    #[test]
+    fn max_session_duration_ignores_zero() {
+        let _guard = env_guard();
+        unsafe {
+            std::env::set_var("CDX_MAX_SESSION_SECONDS", "0");
+        }
+        let dur = max_session_duration();
+        unsafe {
+            std::env::remove_var("CDX_MAX_SESSION_SECONDS");
+        }
+        assert!(dur.is_none());
+    }
+
+    /// CDX_MAX_SESSION_SECONDS causes run_codex to kill a long-running child and return 124.
+    #[test]
+    #[cfg(unix)]
+    fn run_codex_terminates_child_on_session_timeout() {
+        let _guard = env_guard();
+        let env = test_env("run-codex-timeout");
+        std::fs::create_dir_all(&env.shared_codex_dir).expect("create shared codex dir");
+
+        let fake_bin_dir = env.base_home.join("fake-bin");
+        std::fs::create_dir_all(&fake_bin_dir).expect("create fake bin dir");
+        let fake_codex = fake_bin_dir.join("codex");
+        // A codex stub that sleeps forever (well, 120s) so the timeout fires first.
+        // Use exec to replace the shell with sleep so SIGTERM reaches the process directly.
+        std::fs::write(
+            &fake_codex,
+            "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf '%s\\n' 'codex-cli 0.121.0'\n  exit 0\nfi\nexec sleep 120\n",
+        )
+        .expect("write fake codex");
+        let mut perms = std::fs::metadata(&fake_codex)
+            .expect("stat fake codex")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_codex, perms).expect("chmod fake codex");
+
+        let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
+        unsafe {
+            std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+            std::env::set_var("CDX_MAX_SESSION_SECONDS", "1");
+            std::env::set_var("CDX_DISABLE_MANAGED_CODEX_HOME", "1");
+        }
+        let start = Instant::now();
+        let result = run_codex(&env, "demo--team", &["--help".to_string()], None, None);
+        let elapsed = start.elapsed();
+        unsafe {
+            std::env::remove_var("CDX_MAX_SESSION_SECONDS");
+            std::env::remove_var("CDX_DISABLE_MANAGED_CODEX_HOME");
+        }
+        match original_real_codex_bin {
+            Some(path) => unsafe {
+                std::env::set_var("REAL_CODEX_BIN", path);
+            },
+            None => unsafe {
+                std::env::remove_var("REAL_CODEX_BIN");
+            },
+        }
+
+        assert_eq!(
+            result.expect("run codex"),
+            124,
+            "timeout exit code should be 124"
+        );
+        // Should finish within roughly 1s timeout + 5s grace + margin, but definitely under 15s.
+        assert!(
+            elapsed < Duration::from_secs(15),
+            "timed out run took too long: {elapsed:?}"
         );
     }
 }
