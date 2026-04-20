@@ -1,0 +1,34 @@
+{
+  "featureId": "cross-area-integration-tests",
+  "reviewedAt": "2026-04-20T00:00:00Z",
+  "commitId": "1e7b328",
+  "transcriptSkeletonReviewed": true,
+  "diffReviewed": true,
+  "status": "fail",
+  "codeReview": {
+    "summary": "The feature adds the requested integration test file, but the tests do not exercise the production selector or launch/writeback flow. Instead they hard-code account selection and duplicate launch/writeback behavior inside test helpers, so the required discover\u2192select\u2192activate\u2192writeback coverage is not actually present.",
+    "issues": [
+      {
+        "file": "tests/hardening_integration.rs",
+        "line": 116,
+        "severity": "blocking",
+        "description": "Both tests bypass the production selector by choosing a fixed account with `accounts.iter().find(...)` (here and again at lines 227-230) instead of exercising `v2::selector::select_account`/`build_candidates` or the binary surface. That means VAL-CROSS-002 is not actually covered, and the advertised discover\u2192select flow is never tested against real selector behavior."
+      },
+      {
+        "file": "tests/hardening_integration.rs",
+        "line": 66,
+        "severity": "blocking",
+        "description": "The integration file reimplements launch behavior with local helpers (`codex_home_for` and `simulate_writeback`) instead of driving `v2::launch::run_codex`/`persist_runtime_auth` through the public launch surface. As a result, VAL-CROSS-001 does not verify the real CODEX_HOME resolution or production auth writeback path, and these tests could keep passing even if the actual launch implementation regresses."
+      }
+    ]
+  },
+  "sharedStateObservations": [
+    {
+      "area": "skills",
+      "observation": "The hardening worker guidance tells implementers to reuse existing test patterns, but it does not clearly forbid hand-simulating production behavior when public selector/launch surfaces already exist. That gap let this feature duplicate selector/launch logic inside the integration test instead of validating the real flow.",
+      "evidence": ".factory/skills/rust-hardening/SKILL.md says to read existing test helpers/patterns, while tests/hardening_integration.rs:27-79 introduces custom `make_env`, `codex_home_for`, and `simulate_writeback` helpers and never calls `select_account` or `run_codex` despite .factory/library/architecture.md:12-18 documenting those as the intended selection and launch surfaces."
+    }
+  ],
+  "addressesFailureFrom": null,
+  "summary": "Review failed: the new test file exists, but it does not cover the real discover\u2192select\u2192activate\u2192writeback path. The tests hard-code the selected account and duplicate launch/writeback logic, so they miss the production selector and launch surfaces that this feature was supposed to harden."
+}

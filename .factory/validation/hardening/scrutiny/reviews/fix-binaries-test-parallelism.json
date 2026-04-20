@@ -1,0 +1,21 @@
+{
+  "featureId": "fix-binaries-test-parallelism",
+  "reviewedAt": "2026-04-20T00:00:31Z",
+  "commitId": "9d62a27",
+  "transcriptSkeletonReviewed": true,
+  "diffReviewed": true,
+  "status": "pass",
+  "codeReview": {
+    "summary": "The change directly addresses the reported race by serializing all three binaries.rs tests that read or mutate LOCALAPPDATA. The diff is minimal, restores the env var after each test, and matches the intended behavior for parallel test execution.",
+    "issues": []
+  },
+  "sharedStateObservations": [
+    {
+      "area": "conventions",
+      "observation": "The repo guidance points workers to env_guard()/TEST_ENV_LOCK patterns for env-var tests, but the codex-account binary submodules do not have a reusable shared helper. binaries.rs added its own local mutex, while other codex_account submodule tests still mutate process env directly, so the convention is not centralized for this test binary.",
+      "evidence": ".factory/skills/rust-hardening/SKILL.md step 2 references env_guard() for env-var tests; src/bin/codex-account.rs:756-767 defines a private env_lock() only inside the root test module; src/bin/codex_account/binaries.rs:232-234 adds another local TEST_ENV_LOCK; src/bin/codex_account/tool_paths.rs:40-52 and src/bin/codex_account/legacy_bundle.rs:163-176 still call set_var/remove_var without any lock."
+    }
+  ],
+  "addressesFailureFrom": null,
+  "summary": "Review passed: commit 9d62a27 fixes the targeted LOCALAPPDATA test parallelism bug in src/bin/codex_account/binaries.rs by serializing every env-mutating test in that module. No blocking correctness or regression issues were found in the implementation reviewed."
+}

@@ -1,0 +1,39 @@
+{
+  "featureId": "runtime-isolation-tests-and-guards",
+  "reviewedAt": "2026-04-19T23:56:52.595378Z",
+  "commitId": "f88f78b",
+  "transcriptSkeletonReviewed": true,
+  "diffReviewed": true,
+  "status": "fail",
+  "codeReview": {
+    "summary": "The change adds useful RC4 coverage for the default managed CODEX_HOME layout and for disjoint per-account trees, but it does not fully enforce or verify the account-scoping invariant across all launch paths.",
+    "issues": [
+      {
+        "file": "src/v2/launch.rs",
+        "line": 188,
+        "severity": "blocking",
+        "description": "`CDX_RESPECT_CODEX_HOME=1` returns the explicit `CODEX_HOME` before the new account-scope guard runs, so launch still accepts a flat/shared or wrong-account path through this code path. That leaves VAL-ISO-003 unmet for a resolved non-account-scoped CODEX_HOME."
+      },
+      {
+        "file": "src/v2/launch.rs",
+        "line": 208,
+        "severity": "blocking",
+        "description": "The new `debug_assert!` is unreachable because the immediately preceding `bail!` handles the same predicate first. The added VAL-ISO-004 test only checks for `Result::Err` and explicitly states it is indirect, so the required runtime assertion for account/path mismatch is never actually exercised or validated."
+      }
+    ]
+  },
+  "sharedStateObservations": [
+    {
+      "area": "conventions",
+      "observation": "Mission guidance says filesystem fixtures should use `tempfile::TempDir`, but the launch-module test pattern still uses `test_env()` backed by `std::env::temp_dir()` paths. The feature followed the local pattern, which means the documented convention and the actual helper diverge.",
+      "evidence": "Mission AGENTS.md:13 says `Use tempfile::TempDir for all filesystem fixtures`; src/v2/launch.rs:805-823 defines `test_env()` using `std::env::temp_dir()`; new RC4 tests use `test_env()` rather than a TempDir fixture."
+    },
+    {
+      "area": "knowledge",
+      "observation": "Shared architecture docs state that `CODEX_HOME` must always contain the account key, but they do not mention the `CDX_RESPECT_CODEX_HOME` escape hatch that bypasses managed scoping. That undocumented exception made it easy for the worker to miss the remaining unsafe path.",
+      "evidence": ".factory/library/architecture.md:24 says `CODEX_HOME must always contain the account key as a path segment`; src/v2/launch.rs:185-188 still returns explicit `CODEX_HOME` unchanged when `CDX_RESPECT_CODEX_HOME=1`."
+    }
+  ],
+  "addressesFailureFrom": null,
+  "summary": "Reviewed handoff, transcript skeleton, mission context, skill, and commit `f88f78b`. The feature correctly adds default-path isolation tests and a non-account-scoped guard for `CDX_CODEX_HOME`, but it misses the explicit `CDX_RESPECT_CODEX_HOME` launch path and does not actually validate the requested debug assertion behavior, so the feature should not pass scrutiny as-is."
+}

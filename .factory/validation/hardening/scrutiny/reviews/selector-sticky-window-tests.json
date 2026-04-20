@@ -1,0 +1,28 @@
+{
+  "featureId": "selector-sticky-window-tests",
+  "reviewedAt": "2026-04-19T23:56:08Z",
+  "commitId": "1ce2e1f",
+  "transcriptSkeletonReviewed": true,
+  "diffReviewed": true,
+  "status": "fail",
+  "codeReview": {
+    "summary": "The change adds the requested RC3 unit tests, but the within-window regression does not actually exercise a higher-scoring alternative. It only proves that a fresh_login candidate inside the sticky window is returned by the sticky helper when a non-fresh candidate is also present.",
+    "issues": [
+      {
+        "file": "src/bin/cdx.rs",
+        "line": 177,
+        "severity": "blocking",
+        "description": "The within-window RC3 test labels `high-score--team` as a higher-scoring alternative, but both candidates use the default `candidate()` helper state (`health: Unknown`, `primary_remaining: 0`, `weekly_remaining: 0`, `total_tokens: 0`) and the test only calls `preferred_recent_login_candidate()`. Because no scoring inputs are made better for `high-score--team` and `select_account()` is never exercised, the test does not prove that sticky fresh-login preference overrides a candidate that would otherwise win normal selection scoring."
+      }
+    ]
+  },
+  "sharedStateObservations": [
+    {
+      "area": "skills",
+      "observation": "The worker handoff says the `rust-hardening` procedure was followed, but the transcript skeleton does not show the architecture read required by step 2 of the skill. That missing architecture pass likely made it easier to stop at helper-level assertions instead of proving the documented two-phase selector behavior end-to-end.",
+      "evidence": "`.factory/skills/rust-hardening/SKILL.md` step 2 requires reading `.factory/library/architecture.md`; the transcript skeleton for worker session `af46e885-9904-4356-b1c8-b469236bf873` shows reads of mission `AGENTS.md`, `.factory/services.yaml`, and `src/bin/cdx.rs`, but no architecture file read."
+    }
+  ],
+  "addressesFailureFrom": null,
+  "summary": "Review failed: the commit adds two RC3 tests and covers sticky-window expiry, but it does not actually model the promised case where a fresh-login account beats a genuinely higher-scoring alternative within the sticky window."
+}

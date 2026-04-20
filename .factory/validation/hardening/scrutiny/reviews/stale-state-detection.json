@@ -1,0 +1,28 @@
+{
+  "featureId": "stale-state-detection",
+  "reviewedAt": "2026-04-20T00:00:00Z",
+  "commitId": "99a1cae",
+  "transcriptSkeletonReviewed": true,
+  "diffReviewed": true,
+  "status": "fail",
+  "codeReview": {
+    "summary": "The feature adds a stale shared-state detector, launch warning, and focused unit tests, but the launch-path integration checks the wrong directory whenever CODEX_HOME is overridden. That means the implementation does not reliably inspect the actual CODEX_HOME parent level required by the feature.",
+    "issues": [
+      {
+        "file": "src/v2/launch.rs",
+        "line": 55,
+        "severity": "blocking",
+        "description": "run_codex computes the stale-state scan root as env.base_home.join(MANAGED_CODEX_HOME_DIR) before resolving the effective CODEX_HOME. If launch uses CDX_CODEX_HOME or CDX_RESPECT_CODEX_HOME/CODEX_HOME, detection scans the default ~/.codex-cdx root instead of the actual CODEX_HOME parent, so stale old-layout files at the real launch root are missed and unrelated default-root files can generate false warnings."
+      }
+    ]
+  },
+  "sharedStateObservations": [
+    {
+      "area": "knowledge",
+      "observation": "The repo-level shared state documents the legacy ~/.codex-cdx root layout, but it does not capture that launch path selection can be overridden by CDX_CODEX_HOME or CDX_RESPECT_CODEX_HOME/CODEX_HOME. That gap likely made it easy to wire stale-state detection to the default root instead of the effective launch root.",
+      "evidence": "src/v2/launch.rs:184-215 resolves effective launch homes from CDX_RESPECT_CODEX_HOME, CODEX_HOME, CDX_DISABLE_MANAGED_CODEX_HOME, and CDX_CODEX_HOME, while .factory/library/architecture.md only describes the default ~/.codex-cdx/{account_key} path."
+    }
+  ],
+  "addressesFailureFrom": null,
+  "summary": "Review failed: the new detector and tests are present, but launch-time stale-state detection is anchored to the default ~/.codex-cdx root rather than the effective CODEX_HOME parent. This breaks the feature under supported CODEX_HOME override flows."
+}

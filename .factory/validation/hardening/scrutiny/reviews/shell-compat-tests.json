@@ -1,0 +1,33 @@
+{
+  "featureId": "shell-compat-tests",
+  "reviewedAt": "2026-04-19T23:55:44.941324Z",
+  "commitId": "d26e710",
+  "transcriptSkeletonReviewed": true,
+  "diffReviewed": true,
+  "status": "fail",
+  "codeReview": {
+    "summary": "The feature adds a focused RC1 regression suite, but it does not satisfy the promised Bash 3.2 compatibility check: `bin/codex-account` still contains a Bash 4-only lowercase expansion (`${email,,}`), and the new tests never look for it.",
+    "issues": [
+      {
+        "file": "bin/codex-account",
+        "line": 1709,
+        "severity": "blocking",
+        "description": "`auth_identity_key()` still uses `${email,,}` to lowercase email. That parameter expansion was added in Bash 4, so Bash 3.2 cannot parse this script. Because `tests/shell_compat.rs` is supposed to verify that `bin/codex-account` contains no Bash 3.2-breaking bashisms, this uncaught syntax means VAL-SHELL-001 is still unmet even though the new tests pass."
+      }
+    ]
+  },
+  "sharedStateObservations": [
+    {
+      "area": "knowledge",
+      "observation": "Shared repo guidance says `bin/codex-account` must work on Bash 3.2, but it does not record concrete forbidden Bash 4+ constructs or a canonical compatibility check. That gap made it easy for the new test suite to claim coverage while missing `${var,,}` entirely.",
+      "evidence": ".factory/library/environment.md:20 and .factory/library/architecture.md:21 require Bash 3.2 compatibility; tests/shell_compat.rs only checks heredoc+`||`, `;&`, `;;&`, and `|&`, while `bin/codex-account:1709` still contains `${email,,}`."
+    },
+    {
+      "area": "skills",
+      "observation": "The `rust-hardening` skill is Rust-centric and does not instruct workers to do shell-specific compatibility validation when a feature targets `bin/codex-account`, which likely contributed to the narrow token-based checks here.",
+      "evidence": ".factory/skills/rust-hardening/SKILL.md only prescribes Rust test/guard workflows; the worker transcript for session `1689ee60-e92f-4f69-ac7d-44bc550912e6` shows token greps and a Rust integration test, but no Bash-3.2 parser check or shellcheck-style compatibility pass."
+    }
+  ],
+  "addressesFailureFrom": null,
+  "summary": "Fail. The added regression tests cover the specific heredoc regression and a few Bash 4 operators, but they do not actually prove Bash 3.2 compatibility: the script still contains `${email,,}` at `bin/codex-account:1709`, which Bash 3.2 cannot parse."
+}

@@ -1,0 +1,34 @@
+{
+  "featureId": "auth-writeback-tests-and-guards",
+  "reviewedAt": "2026-04-19T23:55:06Z",
+  "commitId": "153e43b",
+  "transcriptSkeletonReviewed": true,
+  "diffReviewed": true,
+  "status": "fail",
+  "codeReview": {
+    "summary": "The refreshed-auth writeback regression test is adequate, but the new guard does not validate decoded auth identity as required. It only checks whether the runtime home path contains the account key, so RC2's cross-account auth writeback invariant remains effectively untested.",
+    "issues": [
+      {
+        "file": "src/v2/launch.rs",
+        "line": 102,
+        "severity": "blocking",
+        "description": "VAL-AUTH-002 requires `persist_runtime_auth` to verify that the auth being written back decodes to the same launched account identity. The implementation only `debug_assert!`s that `codex_home` contains the account key as a path component, which is a path-scoping check rather than an auth-identity check. Since `persist_runtime_auth` still blindly copies whatever `auth.json` is present, a foreign auth payload placed in the expected runtime home would be written into the account snapshot without tripping this guard."
+      },
+      {
+        "file": "src/v2/launch.rs",
+        "line": 1597,
+        "severity": "blocking",
+        "description": "The matching/mismatched VAL-AUTH-002 tests only vary the runtime-home path and use auth fixtures that contain no identity fields. Because they never exercise decoding `account_id`, `id_token`, `chatgpt_user_id`, or any other auth identity signal already present elsewhere in the codebase, they do not verify the expected behavior from the mission/validation contract: that mismatched decoded auth identity triggers the guard while matching decoded identity passes."
+      }
+    ]
+  },
+  "sharedStateObservations": [
+    {
+      "area": "knowledge",
+      "observation": "Mission/shared-state docs say auth writeback should validate decoded auth identity, but neither they nor the rust-hardening skill point to the existing auth identity fields already used in this repo (`tokens.account_id`, `tokens.id_token`, and `chatgpt_user_id`). That left room for a weaker path-based guard that satisfied RC4-style path scoping instead of RC2 identity validation.",
+      "evidence": "mission.md:25 and validation-contract.md:23 require decoded auth identity validation; src/bin/codex-account.rs:857-905 shows auth fixtures carrying `tokens.account_id` and `tokens.id_token`; src/v2/launch.rs:102-107 only checks `codex_home` path components."
+    }
+  ],
+  "addressesFailureFrom": null,
+  "summary": "Review failed: VAL-AUTH-001 is covered, but VAL-AUTH-002 is not implemented as specified. The added guard/tests validate runtime-home path scoping, not decoded auth identity, so cross-account auth payloads can still be written back if they appear under the expected account-scoped home."
+}
