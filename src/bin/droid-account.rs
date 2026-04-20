@@ -342,7 +342,7 @@ fn set_marker(path: &Path, value: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, format!("{value}\n"))?;
+    cdx_wrapper::atomic_write::atomic_write_bytes(path, format!("{value}\n").as_bytes())?;
     Ok(())
 }
 
@@ -424,7 +424,10 @@ where
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, format!("{}\n", serde_json::to_string_pretty(&root)?))?;
+    cdx_wrapper::atomic_write::atomic_write_bytes(
+        path,
+        format!("{}\n", serde_json::to_string_pretty(&root)?).as_bytes(),
+    )?;
     Ok(())
 }
 
@@ -868,9 +871,9 @@ fn set_session_pin(env: &Env, session_id: &str, account: &str) -> Result<()> {
     if let Some(parent) = env.session_pins_file.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(
+    cdx_wrapper::atomic_write::atomic_write_bytes(
         &env.session_pins_file,
-        format!("{}\n", serde_json::to_string_pretty(&payload)?),
+        format!("{}\n", serde_json::to_string_pretty(&payload)?).as_bytes(),
     )?;
     Ok(())
 }

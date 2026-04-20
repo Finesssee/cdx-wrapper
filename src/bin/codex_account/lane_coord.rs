@@ -194,7 +194,10 @@ where
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, format!("{}\n", serde_json::to_string_pretty(&root)?))?;
+    cdx_wrapper::atomic_write::atomic_write_bytes(
+        path,
+        format!("{}\n", serde_json::to_string_pretty(&root)?).as_bytes(),
+    )?;
     Ok(())
 }
 

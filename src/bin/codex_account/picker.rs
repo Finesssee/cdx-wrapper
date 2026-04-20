@@ -129,7 +129,7 @@ pub(super) fn save_routing_memory(env: &Env, memory: &RoutingMemory) -> Result<(
         fs::create_dir_all(parent)?;
     }
     let rendered = format!("{}\n", serde_json::to_string_pretty(memory)?);
-    fs::write(&path, rendered)?;
+    cdx_wrapper::atomic_write::atomic_write_bytes(&path, rendered.as_bytes())?;
     ensure_owner_only_file(&path)?;
     Ok(())
 }

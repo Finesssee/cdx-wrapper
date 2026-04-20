@@ -883,13 +883,15 @@ fn command_mirror_base(env: &Env, account: Option<String>, as_json: bool) -> Res
             "auth.json.bak-{}",
             Utc::now().format("%Y%m%d%H%M%S")
         ));
-        fs::copy(&dst, &backup)?;
+        let backup_bytes = fs::read(&dst)?;
+        cdx_wrapper::atomic_write::atomic_write_bytes(&backup, &backup_bytes)?;
         ensure_owner_only_file(&backup)?;
         Some(backup)
     } else {
         None
     };
-    fs::copy(&src, &dst)?;
+    let src_bytes = fs::read(&src)?;
+    cdx_wrapper::atomic_write::atomic_write_bytes(&dst, &src_bytes)?;
     ensure_owner_only_file(&dst)?;
 
     let payload = json!({

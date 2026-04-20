@@ -32,7 +32,9 @@ const EXCLUDED_MANAGED_SKILL_ENTRIES: &[&str] = &[
 
 pub fn activate_account(env: &Env, account: &Account) -> Result<()> {
     ensure_parent(&env.shared_auth_file)?;
-    fs::copy(&account.auth_file, &env.shared_auth_file).with_context(|| {
+    let bytes = fs::read(&account.auth_file)
+        .with_context(|| format!("failed to read auth {}", account.auth_file.display()))?;
+    crate::atomic_write::atomic_write_bytes(&env.shared_auth_file, &bytes).with_context(|| {
         format!(
             "failed to activate auth {} -> {}",
             account.auth_file.display(),
@@ -204,53 +206,73 @@ pub fn persist_runtime_auth(env: &Env, account: &str, codex_home: Option<&Path>)
         return Ok(());
     }
 
+    // Read runtime auth bytes ONCE to avoid TOCTOU races: the same bytes are used for the
+    // identity guard below AND for the subsequent atomic writes.
+    let runtime_bytes = match fs::read(&runtime_auth_file) {
+        Ok(bytes) => bytes,
+        Err(_) => return Ok(()),
+    };
+
     // Identity guard: decode the runtime auth and compare against the account snapshot auth.
     // If both have a recognizable identity field and they differ, refuse the writeback to
     // prevent cross-account token bleed.
     let account_auth_file = account_auth_file(env, account);
-    if let Ok(runtime_bytes) = fs::read(&runtime_auth_file) {
-        if let Ok(runtime_auth_json) = serde_json::from_slice::<serde_json::Value>(&runtime_bytes) {
-            if let Some(runtime_identity) = extract_auth_identity(&runtime_auth_json) {
-                // Only compare when the account snapshot already has a recorded identity.
-                if let Ok(snapshot_bytes) = fs::read(&account_auth_file) {
-                    if let Ok(snapshot_auth_json) =
-                        serde_json::from_slice::<serde_json::Value>(&snapshot_bytes)
-                    {
-                        if let Some(snapshot_identity) = extract_auth_identity(&snapshot_auth_json)
-                        {
-                            if runtime_identity != snapshot_identity {
-                                anyhow::bail!(
-                                    "persist_runtime_auth: identity mismatch — runtime auth has \
-                                     identity '{}' but account '{}' snapshot has identity '{}'; \
-                                     refusing writeback to prevent cross-account token bleed",
-                                    runtime_identity,
-                                    account,
-                                    snapshot_identity
-                                );
-                            }
+    if let Ok(runtime_auth_json) = serde_json::from_slice::<serde_json::Value>(&runtime_bytes) {
+        if let Some(runtime_identity) = extract_auth_identity(&runtime_auth_json) {
+            // Only compare when the account snapshot already has a recorded identity.
+            if let Ok(snapshot_bytes) = fs::read(&account_auth_file) {
+                if let Ok(snapshot_auth_json) =
+                    serde_json::from_slice::<serde_json::Value>(&snapshot_bytes)
+                {
+                    if let Some(snapshot_identity) = extract_auth_identity(&snapshot_auth_json) {
+                        if runtime_identity != snapshot_identity {
+                            anyhow::bail!(
+                                "persist_runtime_auth: identity mismatch — runtime auth has \
+                                 identity '{}' but account '{}' snapshot has identity '{}'; \
+                                 refusing writeback to prevent cross-account token bleed",
+                                runtime_identity,
+                                account,
+                                snapshot_identity
+                            );
                         }
                     }
                 }
             }
         }
     }
+
+    // Write runtime auth to account snapshot (atomic, using pre-read bytes).
     ensure_parent(&account_auth_file)?;
-    copy_file_if_distinct(&runtime_auth_file, &account_auth_file).with_context(|| {
-        format!(
-            "failed to persist auth {} -> {}",
-            runtime_auth_file.display(),
-            account_auth_file.display()
-        )
-    })?;
+    if !paths_resolve_same(&runtime_auth_file, &account_auth_file) {
+        let dst_bytes = fs::read(&account_auth_file).unwrap_or_default();
+        if runtime_bytes != dst_bytes {
+            crate::atomic_write::atomic_write_bytes(&account_auth_file, &runtime_bytes)
+                .with_context(|| {
+                    format!(
+                        "failed to persist auth {} -> {}",
+                        runtime_auth_file.display(),
+                        account_auth_file.display()
+                    )
+                })?;
+        }
+    }
     ensure_owner_only_file(&account_auth_file)?;
+
+    // Sync account snapshot to shared auth file (atomic, using pre-read bytes).
     ensure_parent(&env.shared_auth_file)?;
-    copy_file_if_distinct(&account_auth_file, &env.shared_auth_file).with_context(|| {
-        format!(
-            "failed to sync auth {} -> {}",
-            account_auth_file.display(),
-            env.shared_auth_file.display()
-        )
-    })?;
+    if !paths_resolve_same(&account_auth_file, &env.shared_auth_file) {
+        let dst_bytes = fs::read(&env.shared_auth_file).unwrap_or_default();
+        if runtime_bytes != dst_bytes {
+            crate::atomic_write::atomic_write_bytes(&env.shared_auth_file, &runtime_bytes)
+                .with_context(|| {
+                    format!(
+                        "failed to sync auth {} -> {}",
+                        account_auth_file.display(),
+                        env.shared_auth_file.display()
+                    )
+                })?;
+        }
+    }
     ensure_owner_only_file(&env.shared_auth_file)?;
     Ok(())
 }
@@ -632,8 +654,14 @@ fn copy_file_if_distinct(src: &Path, dst: &Path) -> Result<u64> {
     if paths_resolve_same(src, dst) {
         return Ok(0);
     }
-    fs::copy(src, dst)
-        .with_context(|| format!("failed to copy {} -> {}", src.display(), dst.display()))
+    let src_bytes = fs::read(src).with_context(|| format!("failed to read {}", src.display()))?;
+    let dst_bytes = fs::read(dst).unwrap_or_default();
+    if src_bytes == dst_bytes {
+        return Ok(0);
+    }
+    crate::atomic_write::atomic_write_bytes(dst, &src_bytes)
+        .with_context(|| format!("failed to copy {} -> {}", src.display(), dst.display()))?;
+    Ok(src_bytes.len() as u64)
 }
 
 fn paths_resolve_same(left: &Path, right: &Path) -> bool {

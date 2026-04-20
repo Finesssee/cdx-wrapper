@@ -249,9 +249,9 @@ pub(super) fn maybe_start_runtime_cleanup_with_binary(
         pid: Some(child.id()),
         trigger_source: trigger_source.to_string(),
     };
-    fs::write(
+    cdx_wrapper::atomic_write::atomic_write_bytes(
         &state_path,
-        format!("{}\n", serde_json::to_string_pretty(&state)?),
+        format!("{}\n", serde_json::to_string_pretty(&state)?).as_bytes(),
     )?;
     Ok(true)
 }
@@ -293,9 +293,9 @@ pub(super) fn maybe_start_quota_prewarm(env: &Env) -> Result<bool> {
         started_at: now_rfc3339(),
         pid: Some(child.id()),
     };
-    fs::write(
+    cdx_wrapper::atomic_write::atomic_write_bytes(
         &state_path,
-        format!("{}\n", serde_json::to_string_pretty(&state)?),
+        format!("{}\n", serde_json::to_string_pretty(&state)?).as_bytes(),
     )?;
     Ok(true)
 }

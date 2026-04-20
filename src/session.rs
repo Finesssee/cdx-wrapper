@@ -1898,7 +1898,10 @@ fn sync_session_names(env: &Env, refresh_mode: &str) -> Result<()> {
         if let Some(parent) = env.global_session_index_file.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(&env.global_session_index_file, serialized)?;
+        crate::atomic_write::atomic_write_bytes(
+            &env.global_session_index_file,
+            serialized.as_bytes(),
+        )?;
     }
 
     if env.global_state_sqlite_file.exists()

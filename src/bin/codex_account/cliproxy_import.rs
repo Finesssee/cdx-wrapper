@@ -472,12 +472,13 @@ pub(super) fn import_cliproxy_lane_shadow_root(
     if let Some(parent) = auth_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(
+    cdx_wrapper::atomic_write::atomic_write_bytes(
         &auth_path,
         format!(
             "{}\n",
             serde_json::to_string_pretty(&cdx_auth_payload_from_cliproxy(export))?
-        ),
+        )
+        .as_bytes(),
     )?;
     ensure_owner_only_file(&auth_path)?;
 
@@ -955,12 +956,13 @@ pub(super) fn import_cliproxy_export(
     if let Some(parent) = auth_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(
+    cdx_wrapper::atomic_write::atomic_write_bytes(
         &auth_path,
         format!(
             "{}\n",
             serde_json::to_string_pretty(&cdx_auth_payload_from_cliproxy(export))?
-        ),
+        )
+        .as_bytes(),
     )?;
     ensure_owner_only_file(&auth_path)?;
 
