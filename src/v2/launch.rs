@@ -721,6 +721,7 @@ fn stage_all_state_sqlite_threads(env: &Env, managed_home: &Path) -> Result<()> 
 
     let managed_conn = rusqlite::Connection::open(&managed_db_path)?;
     if let Some(ddl) = create_sql {
+        let ddl = ddl.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS");
         managed_conn.execute_batch(&ddl)?;
     }
 
@@ -978,6 +979,7 @@ fn stage_state_sqlite_thread_inner(env: &Env, codex_home: &Path, session_id: &st
         .query_row([], |row| row.get(0))
         .optional()?;
     if let Some(ddl) = create_sql {
+        let ddl = ddl.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS");
         managed_conn.execute_batch(&ddl)?;
     }
 
