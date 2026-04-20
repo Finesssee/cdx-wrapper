@@ -1125,8 +1125,7 @@ mod tests {
 
     #[test]
     fn classify_probe_combined_issues() {
-        let (status, issues, _) =
-            classify_probe("refresh_token_reused and usage limit", 1);
+        let (status, issues, _) = classify_probe("refresh_token_reused and usage limit", 1);
         assert_eq!(status, "usage_limited");
         assert!(issues.contains(&"refresh_token_reused".to_string()));
         assert!(issues.contains(&"usage_limited".to_string()));

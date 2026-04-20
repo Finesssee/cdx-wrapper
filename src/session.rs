@@ -2388,4 +2388,292 @@ mod tests {
         let resolved = resolve_resume_target(&env, known).expect("resolve target");
         assert_eq!(resolved, known);
     }
+
+    // --- clean_prompt tests ---
+
+    #[test]
+    fn clean_prompt_strips_urls() {
+        let result = clean_prompt("check https://example.com/foo please");
+        assert!(!result.contains("https://"));
+        assert!(!result.contains("example.com"));
+    }
+
+    #[test]
+    fn clean_prompt_converts_github_issue_url() {
+        let result = clean_prompt("see https://github.com/owner/repo/issues/42 for details");
+        assert!(result.contains("owner/repo issue #42"));
+        assert!(!result.contains("https://"));
+    }
+
+    #[test]
+    fn clean_prompt_converts_github_repo_url() {
+        let result = clean_prompt("look at https://github.com/owner/repo stuff");
+        assert!(result.contains("owner/repo"));
+        assert!(!result.contains("https://"));
+    }
+
+    #[test]
+    fn clean_prompt_strips_turn_aborted_marker() {
+        let result = clean_prompt("<turn_aborted> some leftover text");
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn clean_prompt_strips_emoji() {
+        let result = clean_prompt("deploy is broken 🔥🔥🔥 help");
+        assert!(!result.contains('🔥'));
+    }
+
+    #[test]
+    fn clean_prompt_strips_greeting_prefix() {
+        let result = clean_prompt("hey, refactor the parser");
+        assert!(!result.starts_with("hey"));
+        assert!(result.contains("refactor"));
+    }
+
+    #[test]
+    fn clean_prompt_returns_empty_for_empty() {
+        assert!(clean_prompt("").is_empty());
+    }
+
+    #[test]
+    fn clean_prompt_preserves_normal_text() {
+        let result = clean_prompt("refactor the parser module");
+        assert_eq!(result, "refactor the parser module");
+    }
+
+    // --- greeting_only_text tests ---
+
+    #[test]
+    fn greeting_only_text_detects_common_greetings() {
+        assert!(greeting_only_text("hi"));
+        assert!(greeting_only_text("hello"));
+        assert!(greeting_only_text("hey"));
+        assert!(greeting_only_text("yo"));
+        assert!(greeting_only_text("  ok  "));
+    }
+
+    #[test]
+    fn greeting_only_text_rejects_non_greetings() {
+        assert!(!greeting_only_text("refactor the parser"));
+        assert!(!greeting_only_text("add unit tests"));
+    }
+
+    #[test]
+    fn greeting_only_text_returns_false_for_empty() {
+        assert!(!greeting_only_text(""));
+    }
+
+    #[test]
+    fn greeting_only_text_detects_punctuation_sequences() {
+        // After trim_matches strips outer punctuation, inner chars like ">>" remain
+        assert!(greeting_only_text(" >> "));
+        assert!(greeting_only_text("]]"));
+    }
+
+    // --- meaningful_label tests ---
+
+    #[test]
+    fn meaningful_label_returns_empty_for_empty_texts() {
+        assert!(meaningful_label(&[]).is_empty());
+    }
+
+    #[test]
+    fn meaningful_label_skips_greeting_only_entries() {
+        let texts = vec!["hi".to_string(), "hello".to_string()];
+        let label = meaningful_label(&texts);
+        // Both are short greetings; fallback is cleaned first non-empty but still short
+        assert!(label.is_empty() || label.len() < 12);
+    }
+
+    #[test]
+    fn meaningful_label_picks_first_substantial_text() {
+        let texts = vec![
+            "hey".to_string(),
+            "refactor the parser module in session.rs".to_string(),
+        ];
+        let label = meaningful_label(&texts);
+        assert!(label.contains("refactor"));
+    }
+
+    // --- is_codex_command tests ---
+
+    #[test]
+    fn is_codex_command_matches_codex_paths() {
+        assert!(is_codex_command("/usr/local/bin/codex --flag"));
+        assert!(is_codex_command(
+            "/vendor/aarch64-apple-darwin/codex/codex run"
+        ));
+        assert!(is_codex_command("some codex-account manager"));
+    }
+
+    #[test]
+    fn is_codex_command_rejects_non_codex() {
+        assert!(!is_codex_command("/usr/bin/python3 script.py"));
+        assert!(!is_codex_command("node server.js"));
+    }
+
+    // --- account_from_command tests ---
+
+    #[test]
+    fn account_from_command_extracts_account() {
+        let result = account_from_command("/home/user/.codex-accounts/myaccount/bin/codex");
+        assert_eq!(result, "myaccount");
+    }
+
+    #[test]
+    fn account_from_command_returns_global_on_no_match() {
+        let result = account_from_command("/usr/bin/codex");
+        assert_eq!(result, "global");
+    }
+
+    // --- matches_server_command tests ---
+
+    #[test]
+    fn matches_server_command_detects_morph_mcp() {
+        assert!(matches_server_command(
+            "node @morphllm/morphmcp/index.js",
+            "morph-mcp"
+        ));
+        assert!(matches_server_command(
+            "/path/to/morph-mcp serve",
+            "morph-mcp"
+        ));
+    }
+
+    #[test]
+    fn matches_server_command_rejects_non_matching() {
+        assert!(!matches_server_command("node server.js", "morph-mcp"));
+        assert!(!matches_server_command("python app.py", "morph-mcp"));
+    }
+
+    // --- split_marker tests ---
+
+    #[test]
+    fn split_marker_splits_on_tab() {
+        let (id, updated) = split_marker("abc123\t2026-04-01T00:00:00Z");
+        assert_eq!(id, "abc123");
+        assert_eq!(updated, "2026-04-01T00:00:00Z");
+    }
+
+    #[test]
+    fn split_marker_returns_empty_for_no_delimiter() {
+        let (id, updated) = split_marker("nope");
+        assert!(id.is_empty());
+        assert!(updated.is_empty());
+    }
+
+    #[test]
+    fn split_marker_returns_empty_for_empty_input() {
+        let (id, updated) = split_marker("");
+        assert!(id.is_empty());
+        assert!(updated.is_empty());
+    }
+
+    // --- session pin round-trip ---
+
+    #[test]
+    fn session_pin_round_trip() {
+        let env = test_env("pin-round-trip");
+        set_session_pin(&env, "sess-001", "account-a").expect("set pin");
+        let result = get_session_pin(&env, "sess-001").expect("get pin");
+        assert_eq!(result, "account-a");
+    }
+
+    #[test]
+    fn session_pin_returns_empty_for_unknown() {
+        let env = test_env("pin-unknown");
+        let result = get_session_pin(&env, "nonexistent").expect("get pin");
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn session_pin_skips_empty_session_id() {
+        let env = test_env("pin-empty-id");
+        set_session_pin(&env, "", "account-a").expect("set pin");
+        let result = get_session_pin(&env, "").expect("get pin");
+        assert!(result.is_empty());
+    }
+
+    // --- default_threshold_for_group ---
+
+    #[test]
+    fn default_threshold_uses_explicit_value_when_provided() {
+        let group = McpGroupSummary {
+            server: "morph-mcp".to_string(),
+            pgid: 1,
+            account: "test".to_string(),
+            active: false,
+            safe_group: true,
+            age_seconds: 0,
+            rss_kb: 0,
+            pids: vec![],
+            commands: vec![],
+            rows: vec![],
+        };
+        assert_eq!(
+            default_threshold_for_group(&group, "status", Some(999)),
+            999
+        );
+    }
+
+    #[test]
+    fn default_threshold_uses_post_run_seconds_for_post_run_trigger() {
+        let group = McpGroupSummary {
+            server: "morph-mcp".to_string(),
+            pgid: 1,
+            account: "test".to_string(),
+            active: false,
+            safe_group: true,
+            age_seconds: 0,
+            rss_kb: 0,
+            pids: vec![],
+            commands: vec![],
+            rows: vec![],
+        };
+        assert_eq!(
+            default_threshold_for_group(&group, "post_run", None),
+            MCP_POST_RUN_STALE_SECONDS
+        );
+    }
+
+    #[test]
+    fn default_threshold_uses_stale_seconds_for_non_post_run() {
+        let group = McpGroupSummary {
+            server: "morph-mcp".to_string(),
+            pgid: 1,
+            account: "test".to_string(),
+            active: false,
+            safe_group: true,
+            age_seconds: 0,
+            rss_kb: 0,
+            pids: vec![],
+            commands: vec![],
+            rows: vec![],
+        };
+        assert_eq!(
+            default_threshold_for_group(&group, "status", None),
+            MCP_STALE_SECONDS
+        );
+    }
+
+    #[test]
+    fn default_threshold_falls_back_for_unknown_server() {
+        let group = McpGroupSummary {
+            server: "unknown-server".to_string(),
+            pgid: 1,
+            account: "test".to_string(),
+            active: false,
+            safe_group: true,
+            age_seconds: 0,
+            rss_kb: 0,
+            pids: vec![],
+            commands: vec![],
+            rows: vec![],
+        };
+        assert_eq!(
+            default_threshold_for_group(&group, "post_run", None),
+            MCP_STALE_SECONDS
+        );
+    }
 }
