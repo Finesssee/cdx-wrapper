@@ -24,7 +24,7 @@ sysinfo = "0.33"
 thiserror = "2.0.18"
 toml = "0.8"
 tracing = "0.1"
-tungstenite = "0.24"
+tungstenite = "0.29"
 uuid = { version = "1", features = ["v4"] }
 which = "8"
 
