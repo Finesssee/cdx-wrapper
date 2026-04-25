@@ -1,4 +1,5 @@
 use std::fs;
+use std::io;
 use std::io::Write;
 use std::path::Component;
 use std::path::Path;
@@ -38,6 +39,7 @@ const EXCLUDED_MANAGED_SKILL_ENTRIES: &[&str] = &[
     "tlq5l-hormozi",
 ];
 
+#[derive(Debug)]
 pub(crate) struct LaunchLock {
     path: PathBuf,
 }
@@ -46,16 +48,14 @@ impl LaunchLock {
     pub(crate) fn acquire(env: &Env, account: &str, command_name: &str) -> Result<Self> {
         let path = env.accounts_root.join(".lock");
         ensure_parent(&path)?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .with_context(|| {
-                format!(
-                    "another cdx-managed Codex session is running; shared auth switching is serialized for safety ({})",
-                    path.display()
-                )
-            })?;
+        let mut file = match create_lock_file(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                recover_stale_lock(env, &path)?;
+                create_lock_file(&path).with_context(|| lock_busy_message(&path))?
+            }
+            Err(err) => return Err(err).with_context(|| lock_busy_message(&path)),
+        };
         let payload = serde_json::json!({
             "pid": std::process::id(),
             "account": account,
@@ -68,6 +68,71 @@ impl LaunchLock {
         file.write_all(b"\n")?;
         Ok(Self { path })
     }
+}
+
+fn create_lock_file(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+fn recover_stale_lock(env: &Env, path: &Path) -> Result<()> {
+    let pid = lock_pid(path);
+    if !pid.map(pid_is_dead).unwrap_or(false) {
+        bail!("{}", lock_busy_message(path));
+    }
+    let recovered_dir = env.accounts_root.join(".recovered");
+    fs::create_dir_all(&recovered_dir)?;
+    let stamp = chrono::Utc::now()
+        .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+        .replace([':', '.'], "-");
+    let recovered = recovered_dir.join(format!("lock-stale-{stamp}.json"));
+    fs::rename(path, &recovered).with_context(|| {
+        format!(
+            "failed to move stale lock {} -> {}",
+            path.display(),
+            recovered.display()
+        )
+    })?;
+    eprintln!(
+        "cdx: recovered stale lock for dead pid {}",
+        pid.unwrap_or_default()
+    );
+    Ok(())
+}
+
+fn lock_pid(path: &Path) -> Option<u32> {
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()?
+        .get("pid")?
+        .as_u64()
+        .and_then(|value| u32::try_from(value).ok())
+}
+
+#[cfg(unix)]
+fn pid_is_dead(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if rc == 0 {
+        return false;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(not(unix))]
+fn pid_is_dead(_pid: u32) -> bool {
+    false
+}
+
+fn lock_busy_message(path: &Path) -> String {
+    format!(
+        "another cdx-managed Codex session is running; shared auth switching is serialized for safety ({})",
+        path.display()
+    )
 }
 
 impl Drop for LaunchLock {
@@ -1188,6 +1253,63 @@ mod tests {
             auth_file,
             metadata: super::super::accounts::AccountMetadata::default(),
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn launch_lock_recovers_stale_dead_pid_lock() {
+        let env = test_env("stale-lock");
+        std::fs::create_dir_all(&env.accounts_root).expect("mkdir accounts");
+        let lock_path = env.accounts_root.join(".lock");
+        std::fs::write(
+            &lock_path,
+            serde_json::json!({
+                "pid": 999999,
+                "account": "old",
+                "command": "cdx",
+            })
+            .to_string(),
+        )
+        .expect("write stale lock");
+
+        let lock = LaunchLock::acquire(&env, "alice", "cdxusage").expect("recover stale lock");
+
+        assert!(lock_path.exists());
+        assert!(
+            std::fs::read_dir(env.accounts_root.join(".recovered"))
+                .expect("recovered dir")
+                .any(|entry| entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("lock-stale-"))
+        );
+        drop(lock);
+        assert!(!lock_path.exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn launch_lock_refuses_live_pid_lock() {
+        let env = test_env("live-lock");
+        std::fs::create_dir_all(&env.accounts_root).expect("mkdir accounts");
+        std::fs::write(
+            env.accounts_root.join(".lock"),
+            serde_json::json!({
+                "pid": std::process::id(),
+                "account": "active",
+                "command": "cdx",
+            })
+            .to_string(),
+        )
+        .expect("write live lock");
+
+        let err = LaunchLock::acquire(&env, "alice", "cdxusage").expect_err("live lock fails");
+
+        assert!(
+            err.to_string()
+                .contains("another cdx-managed Codex session")
+        );
     }
 
     #[cfg(unix)]
