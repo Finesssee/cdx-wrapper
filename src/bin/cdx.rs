@@ -55,7 +55,7 @@ cdx - Codex account wrapper
 
 Usage:
   cdx [--account <account>] [--] [codex args...]
-  cdx login [--account <account>] [codex login args...]
+  cdx login [--account <account>] [--browser|--device|--manual-callback]
   cdx login --account <account> --manual-callback
   cdx usage [--json]
   cdx list
@@ -66,7 +66,18 @@ Usage:
   cdx install [options]
   cdx uninstall [options]
 
-Use `cdx -- --help` to pass --help through to native Codex."
+Examples:
+  cdx login --account personal --browser
+  cdx login --account work --manual-callback
+  cdx --account personal
+  cdx --account work -- --help
+  cdx usage --json
+  cdxr --account personal <session-id-or-thread-name>
+
+Notes:
+  cdx serializes wrapper-managed Codex launches around shared ~/.codex/auth.json.
+  Use `cdx <subcommand> --help` for subcommand-specific examples.
+  Use `cdx -- --help` to pass --help through to native Codex."
     );
 }
 
@@ -142,7 +153,7 @@ fn parse_args(args: Vec<String>) -> Result<(Option<String>, Vec<String>)> {
             "--account" => {
                 let account = iter
                     .next()
-                    .ok_or_else(|| anyhow::anyhow!("--account requires a value"))?;
+                    .ok_or_else(|| anyhow::anyhow!(missing_account_value_error("cdx")))?;
                 requested_account = Some(account);
             }
             value if value.starts_with("--account=") => {
@@ -163,6 +174,7 @@ fn select_account<'a>(
         if let Some(account) = find_account(accounts, key) {
             return Ok(account);
         }
+        bail!("{}", unknown_account_error("cdx", key, accounts));
     }
     if let Ok(key) = std::env::var("CDX_ACCOUNT") {
         if let Some(account) = find_account(accounts, key.trim()) {
@@ -194,7 +206,9 @@ fn prompt_for_account(accounts: &[Account]) -> Result<&Account> {
             .map(|account| account.key.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        bail!("multiple accounts available; pass --account <name>. Accounts: {keys}");
+        bail!(
+            "multiple accounts available; pass --account <name>\n  example: cdx --account <name>\n  accounts: {keys}"
+        );
     }
     eprintln!("Select Codex account:");
     for (index, account) in accounts.iter().enumerate() {
@@ -209,8 +223,25 @@ fn prompt_for_account(accounts: &[Account]) -> Result<&Account> {
         .parse::<usize>()
         .ok()
         .and_then(|index| accounts.get(index.saturating_sub(1)))
-        .ok_or_else(|| anyhow::anyhow!("invalid account selection"))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!("invalid account selection; enter a number from the list")
+        })?;
     Ok(selected)
+}
+
+fn missing_account_value_error(command: &str) -> String {
+    format!("--account requires a value\n  example: {command} --account personal")
+}
+
+fn unknown_account_error(command: &str, requested: &str, accounts: &[Account]) -> String {
+    let keys = accounts
+        .iter()
+        .map(|account| account.key.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "unknown account: {requested}\n  example: {command} --account <name>\n  accounts: {keys}"
+    )
 }
 
 #[cfg(test)]

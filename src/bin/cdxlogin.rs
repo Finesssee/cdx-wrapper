@@ -9,8 +9,17 @@ use cdx_wrapper::v2::{
 };
 
 fn main() -> Result<()> {
+    let raw_args = std::env::args().skip(1).collect::<Vec<_>>();
+    if matches!(
+        raw_args.first().map(String::as_str),
+        Some("-h" | "--help" | "help")
+    ) {
+        print_help();
+        return Ok(());
+    }
+
     let env = Env::load();
-    let options = choose_login_mode(parse_args(std::env::args().skip(1).collect())?)?;
+    let options = choose_login_mode(parse_args(raw_args)?)?;
     let result = run_login(&env, options)?;
     if result.created {
         println!("Saved account as: {}", result.account);
@@ -18,6 +27,36 @@ fn main() -> Result<()> {
         println!("Updated account from fresh login: {}", result.account);
     }
     Ok(())
+}
+
+fn print_help() {
+    println!(
+        "\
+cdxlogin - capture a Codex login into cdx account storage
+
+Usage:
+  cdxlogin [--account <account>] [--browser|--device|--manual-callback] [--replace]
+  cdx login [--account <account>] [--browser|--device|--manual-callback] [--replace]
+  cdxlogin --account <account> -- [native codex login args...]
+
+Options:
+  --account <account>      Saved cdx account label
+  --browser                Native Codex browser login
+  --device, --device-auth  Native Codex device-code login
+  --manual-callback        Print auth URL and paste final callback URL
+  --fallback-url           Alias for --manual-callback
+  --replace                Replace an existing account with a different identity
+
+Examples:
+  cdx login --account personal --browser
+  cdx login --account work --device
+  cdx login --account personal --manual-callback
+  cdxlogin --account work --replace --browser
+
+Notes:
+  With no login-mode flag in a terminal, cdxlogin shows a small menu.
+  In noninteractive scripts, pass --browser, --device, or --manual-callback."
+    );
 }
 
 fn choose_login_mode(mut options: LoginOptions) -> Result<LoginOptions> {
@@ -71,7 +110,7 @@ fn parse_args(args: Vec<String>) -> Result<LoginOptions> {
             "--account" => {
                 account_label = Some(
                     iter.next()
-                        .ok_or_else(|| anyhow::anyhow!("--account requires a value"))?,
+                        .ok_or_else(|| anyhow::anyhow!(missing_account_value_error()))?,
                 );
             }
             "--replace" => replace = true,
@@ -89,13 +128,17 @@ fn parse_args(args: Vec<String>) -> Result<LoginOptions> {
                 if account_label.is_none() {
                     account_label = Some(value.to_string());
                 } else {
-                    bail!("unexpected positional argument: {value}");
+                    bail!(
+                        "unexpected positional argument: {value}\n  example: cdx login --account personal --browser"
+                    );
                 }
             }
         }
     }
     if manual_callback && !codex_login_args.is_empty() {
-        bail!("--manual-callback cannot be combined with native codex login flags");
+        bail!(
+            "--manual-callback cannot be combined with native codex login flags\n  example: cdx login --account personal --manual-callback"
+        );
     }
     Ok(LoginOptions {
         account_label,
@@ -103,6 +146,10 @@ fn parse_args(args: Vec<String>) -> Result<LoginOptions> {
         manual_callback,
         codex_login_args,
     })
+}
+
+fn missing_account_value_error() -> String {
+    "--account requires a value\n  example: cdx login --account personal --browser".to_string()
 }
 
 #[cfg(test)]

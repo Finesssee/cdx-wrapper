@@ -15,6 +15,7 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx login --account <account> --browser\|--device` | skip the menu and pass the explicit native login mode through to Codex |
 | `cdx login --account <account> --manual-callback` | fallback browser flow: print auth URL, let you paste the final callback URL, then save/activate `auth.json`; alias: `--fallback-url` |
 | `cdx usage [--json]` | lock-protected active-account structured usage snapshot with per-account cache |
+| `cdx <subcommand> --help` | focused help and copy-pasteable examples for that subcommand |
 | `cdxr` | select account, activate it, then run native `codex resume` |
 | `cdxr --account <account> <session-id-or-thread-name>` | resume with that account |
 | `cdxr <session-id-or-thread-name>` | pass the target through to native resume |
@@ -31,6 +32,20 @@ Usage prefers Codex app-server RPC (`account/read` and
 `account/rateLimits/read`) and falls back to `/status` text only if structured
 RPC fails. It never selects accounts and never blocks `cdx` / `cdxr` when usage
 probing fails.
+
+## Agent-friendly CLI behavior
+
+- Every primary entry point supports `--help`: `cdx`, `cdx login`,
+  `cdx usage`, and `cdxr`.
+- Help output is layered and includes examples instead of dumping the whole
+  manual on every command.
+- Noninteractive runs should pass `--account <account>` or `CDX_ACCOUNT`.
+  If multiple accounts exist and stdin is not a terminal, `cdx` and `cdxr`
+  fail immediately with the available account names and an example invocation.
+- Explicit bad account names fail immediately instead of falling through to an
+  interactive picker or marker account.
+- `cdx usage` accepts only documented flags, so typos fail fast instead of
+  silently changing output.
 
 ## Legacy import
 

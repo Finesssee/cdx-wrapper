@@ -11,13 +11,22 @@ use cdx_wrapper::v2::{
 };
 
 fn main() -> Result<()> {
+    let raw_args = std::env::args().skip(1).collect::<Vec<_>>();
+    if matches!(
+        raw_args.first().map(String::as_str),
+        Some("-h" | "--help" | "help")
+    ) {
+        print_help();
+        return Ok(());
+    }
+
     let env = Env::load();
     ensure_shared_codex(&env)?;
     if !native_codex_exists() {
         bail!("native codex binary not found in PATH");
     }
 
-    let (requested_account, raw_args) = parse_args(std::env::args().skip(1).collect())?;
+    let (requested_account, raw_args) = parse_args(raw_args)?;
     let mut codex_args = vec!["resume".to_string()];
     codex_args.extend(resolve_resume_args(&env, raw_args)?);
 
@@ -28,6 +37,27 @@ fn main() -> Result<()> {
     let selected = select_account(&env, &accounts, requested_account.as_deref())?;
     let code = run_selected_account_codex_command(&env, selected, &codex_args, "cdxr")?;
     std::process::exit(code);
+}
+
+fn print_help() {
+    println!(
+        "\
+cdxr - resume Codex with a selected cdx account
+
+Usage:
+  cdxr [--account <account>] [session-id-or-thread-name] [codex resume args...]
+  cdxr --account <account> -- [codex resume args...]
+
+Examples:
+  cdxr --account personal
+  cdxr --account work 019c7714-3b77-74d1-9866-e1f484aae2ab
+  cdxr --account personal latest
+  CDX_ACCOUNT=work cdxr
+
+Notes:
+  cdxr activates the selected account, then runs native `codex resume`.
+  Use `cdx list` to see accounts."
+    );
 }
 
 fn parse_args(args: Vec<String>) -> Result<(Option<String>, Vec<String>)> {
@@ -43,7 +73,7 @@ fn parse_args(args: Vec<String>) -> Result<(Option<String>, Vec<String>)> {
             "--account" => {
                 let account = iter
                     .next()
-                    .ok_or_else(|| anyhow::anyhow!("--account requires a value"))?;
+                    .ok_or_else(|| anyhow::anyhow!(missing_account_value_error()))?;
                 requested_account = Some(account);
             }
             value if value.starts_with("--account=") => {
@@ -89,6 +119,7 @@ fn select_account<'a>(
         if let Some(account) = find_account(accounts, key) {
             return Ok(account);
         }
+        bail!("{}", unknown_account_error(key, accounts));
     }
     if let Ok(key) = std::env::var("CDX_ACCOUNT") {
         if let Some(account) = find_account(accounts, key.trim()) {
@@ -120,7 +151,9 @@ fn prompt_for_account(accounts: &[Account]) -> Result<&Account> {
             .map(|account| account.key.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        bail!("multiple accounts available; pass --account <name>. Accounts: {keys}");
+        bail!(
+            "multiple accounts available; pass --account <name>\n  example: cdxr --account <name>\n  accounts: {keys}"
+        );
     }
     eprintln!("Select Codex account:");
     for (index, account) in accounts.iter().enumerate() {
@@ -135,6 +168,21 @@ fn prompt_for_account(accounts: &[Account]) -> Result<&Account> {
         .parse::<usize>()
         .ok()
         .and_then(|index| accounts.get(index.saturating_sub(1)))
-        .ok_or_else(|| anyhow::anyhow!("invalid account selection"))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!("invalid account selection; enter a number from the list")
+        })?;
     Ok(selected)
+}
+
+fn missing_account_value_error() -> String {
+    "--account requires a value\n  example: cdxr --account personal".to_string()
+}
+
+fn unknown_account_error(requested: &str, accounts: &[Account]) -> String {
+    let keys = accounts
+        .iter()
+        .map(|account| account.key.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("unknown account: {requested}\n  example: cdxr --account <name>\n  accounts: {keys}")
 }
