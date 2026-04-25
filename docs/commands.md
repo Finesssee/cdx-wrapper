@@ -60,8 +60,8 @@ running Codex session.
 `cdx migrate` is the supported migration path. It imports only `auth.json`
 files from older wrapper storage, reconciles the current shared
 `~/.codex/auth.json`, and leaves legacy sessions/config/cache/log/sqlite state
-untouched. Old archive and cliproxy commands remain hidden compatibility
-commands, but they are not the normal workflow.
+untouched. Old archive and cliproxy scripts are retained only as source archive
+material, not as normal workflow commands.
 
 See [`docs/accounts.md`](accounts.md) for identity and auth-file storage
 semantics.

@@ -12,7 +12,7 @@ pub mod session;
 pub mod shell_init;
 pub mod v2;
 
-pub use shell_init::{codex_shell_init, droid_shell_init};
+pub use shell_init::codex_shell_init;
 
 #[cfg(test)]
 pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

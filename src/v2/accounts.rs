@@ -778,23 +778,6 @@ mod tests {
             session_index_file: PathBuf::from(
                 "/tmp/cdx-v2-accounts-free/.codex/session_index.jsonl",
             ),
-            session_pins_file: PathBuf::from(
-                "/tmp/cdx-v2-accounts-free/.codex/cache/cdx-v2-session-pins.json",
-            ),
-            activity_state_file: PathBuf::from(
-                "/tmp/cdx-v2-accounts-free/.codex/cache/cdx-v2-activity.json",
-            ),
-            process_state_file: PathBuf::from(
-                "/tmp/cdx-v2-accounts-free/.codex/cache/cdx-v2-processes.json",
-            ),
-            state_sqlite_file: PathBuf::from("/tmp/cdx-v2-accounts-free/.codex/state_5.sqlite"),
-            cliproxy_state_dir: PathBuf::from("/tmp/cdx-v2-accounts-free/cli-proxy-plus"),
-            cliproxy_usage_snapshot: PathBuf::from(
-                "/tmp/cdx-v2-accounts-free/cli-proxy-plus/logs/codex-usage.latest.json",
-            ),
-            round_robin_state_file: PathBuf::from(
-                "/tmp/cdx-v2-accounts-free/.codex/cache/cdx-v2-round-robin.json",
-            ),
         };
 
         fs::create_dir_all(env.accounts_root.join("paid/.codex")).unwrap();
@@ -828,25 +811,6 @@ mod tests {
             shared_auth_file: PathBuf::from("/tmp/cdx-v2-accounts-probe-override/.codex/auth.json"),
             session_index_file: PathBuf::from(
                 "/tmp/cdx-v2-accounts-probe-override/.codex/session_index.jsonl",
-            ),
-            session_pins_file: PathBuf::from(
-                "/tmp/cdx-v2-accounts-probe-override/.codex/cache/cdx-v2-session-pins.json",
-            ),
-            activity_state_file: PathBuf::from(
-                "/tmp/cdx-v2-accounts-probe-override/.codex/cache/cdx-v2-activity.json",
-            ),
-            process_state_file: PathBuf::from(
-                "/tmp/cdx-v2-accounts-probe-override/.codex/cache/cdx-v2-processes.json",
-            ),
-            state_sqlite_file: PathBuf::from(
-                "/tmp/cdx-v2-accounts-probe-override/.codex/state_5.sqlite",
-            ),
-            cliproxy_state_dir: PathBuf::from("/tmp/cdx-v2-accounts-probe-override/cli-proxy-plus"),
-            cliproxy_usage_snapshot: PathBuf::from(
-                "/tmp/cdx-v2-accounts-probe-override/cli-proxy-plus/logs/codex-usage.latest.json",
-            ),
-            round_robin_state_file: PathBuf::from(
-                "/tmp/cdx-v2-accounts-probe-override/.codex/cache/cdx-v2-round-robin.json",
             ),
         };
 

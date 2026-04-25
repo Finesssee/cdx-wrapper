@@ -2,8 +2,6 @@ use std::env;
 
 use anyhow::Result;
 
-use cdx_wrapper::v2::{activity, process_usage as v2_process_usage, sessions as v2_sessions};
-
 use super::Commands;
 use super::accounts::{display_name, physical_account_metas, resolved_account_metas};
 use super::cliproxy_import::{auto_import_cliproxy_new_accounts, materialize_cliproxy_lane_roots};
@@ -16,8 +14,6 @@ use super::metadata::metadata_identity_key;
 use super::picker::{load_routing_memory, render_routing_score_summary};
 use super::pressure::{
     apply_app_server_usage_to_account_records, apply_combined_pressure_to_account_records,
-    apply_process_usage_to_account_records, apply_recent_activity_to_account_records,
-    apply_session_usage_to_account_records,
 };
 use super::probe::{
     app_server_probe_plan_type, app_server_quota_summary_from_probe, build_app_server_usage_report,
@@ -83,10 +79,6 @@ pub(super) fn build_local_account_records(
         .map(|row| (row.account.clone(), row))
         .collect::<std::collections::BTreeMap<_, _>>();
     let app_server_unmanaged_total = app_server_usage.summary.unmanaged_discovered_instances;
-    let runtime_env = cdx_wrapper::v2::Env::load();
-    let process_usage = v2_process_usage::load_process_usage(&runtime_env);
-    let recent_activity = activity::load_activity_usage(&runtime_env);
-    let session_usage = v2_sessions::load_session_usage(&runtime_env).unwrap_or_default();
     let routing_memory = load_routing_memory(env);
     let mut rows = Vec::new();
     let mut live_quota_accounts = std::collections::BTreeSet::new();
@@ -94,18 +86,6 @@ pub(super) fn build_local_account_records(
         let account = row.account;
         let meta = row.metadata;
         let identity_key = metadata_identity_key(&meta);
-        let _account_is_hot = account == active
-            || account == touched
-            || app_server_usage_by_account.contains_key(&account)
-            || process_usage
-                .get(&account)
-                .is_some_and(|usage| usage.live_processes > 0)
-            || recent_activity
-                .get(&account)
-                .is_some_and(|usage| usage.hot_events > 0 || usage.warm_events > 0)
-            || session_usage.get(&account).is_some_and(|usage| {
-                usage.hot_sessions > 0 || usage.warm_sessions > 0 || usage.pinned_sessions > 0
-            });
         let cached_probe = cached_or_missing_app_server_probe(env, &account);
         let probe_plan_type = cached_probe
             .as_ref()
@@ -125,27 +105,14 @@ pub(super) fn build_local_account_records(
             .get(&account)
             .cloned()
             .unwrap_or_default();
-        let live_pressure_score = -(process_usage
+        let live_pressure_score = -(app_server_usage_by_account
             .get(&account)
-            .map(|usage| usage.live_processes)
-            .unwrap_or(0) as i64
-            * 10_000
-            + recent_activity
-                .get(&account)
-                .map(|usage| usage.hot_events as i64 * 20 + usage.warm_events as i64 * 5)
-                .unwrap_or(0)
-            + session_usage
-                .get(&account)
-                .map(|usage| usage.hot_sessions as i64 * 800 + usage.warm_sessions as i64 * 80)
-                .unwrap_or(0)
-            + app_server_usage_by_account
-                .get(&account)
-                .map(|usage| {
-                    usage.managed_live_socket_count as i64 * 500
-                        + usage.managed_listener_count as i64 * 200
-                        + usage.managed_instance_count as i64 * 50
-                })
-                .unwrap_or(0));
+            .map(|usage| {
+                usage.managed_live_socket_count as i64 * 500
+                    + usage.managed_listener_count as i64 * 200
+                    + usage.managed_instance_count as i64 * 50
+            })
+            .unwrap_or(0));
         rows.push(AccountRecord {
             account: account.clone(),
             label: display_name(env, &account)?,
@@ -225,9 +192,6 @@ pub(super) fn build_local_account_records(
         &app_server_usage_by_account,
         app_server_unmanaged_total,
     );
-    apply_process_usage_to_account_records(&mut rows, &process_usage);
-    apply_recent_activity_to_account_records(&mut rows, &recent_activity);
-    apply_session_usage_to_account_records(&mut rows, &session_usage);
     apply_combined_pressure_to_account_records(&mut rows);
     rows = collapse_duplicate_account_records(rows);
 

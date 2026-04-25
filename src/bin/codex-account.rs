@@ -448,7 +448,7 @@ pub(crate) struct Env {
     pub(crate) touched_account_file: PathBuf,
 }
 
-pub(crate) const SPECIAL_FRONTDOOR_SHIMS: &[&str] = &[];
+pub(crate) const SPECIAL_FRONTDOOR_SHIMS: &[&str] = &["cdx", "cdxr"];
 
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedAccountMeta {
@@ -2153,108 +2153,6 @@ mod tests {
     }
 
     #[test]
-    fn best_account_for_smart_resume_prefers_lower_live_pressure_when_otherwise_equal() {
-        let _guard = env_lock();
-        let env = test_env("smart-resume-live-pressure");
-        write_test_account(
-            &env,
-            "busy",
-            &json!({
-                "label": "busy",
-                "email": "busy@example.com",
-                "identity_key": "account:busy",
-                "lane_key": "plus"
-            }),
-        );
-        write_test_account(
-            &env,
-            "calm",
-            &json!({
-                "label": "calm",
-                "email": "calm@example.com",
-                "identity_key": "account:calm",
-                "lane_key": "plus"
-            }),
-        );
-
-        let cache_path = env.root.join("snapshot.json");
-        fs::write(
-            &cache_path,
-            serde_json::to_string_pretty(&json!({
-                "accounts": [
-                    {
-                        "source_account": "busy",
-                        "email": "busy@example.com",
-                        "identity_key": "account:busy",
-                        "lane_key": "plus",
-                        "record_key": "account:busy::plus",
-                        "quota": {
-                            "plan_type": "plus",
-                            "allowed": true,
-                            "limit_reached": false,
-                            "primary_window": {"remaining_percent": 80},
-                            "secondary_window": {"remaining_percent": 80}
-                        },
-                        "alerts": []
-                    },
-                    {
-                        "source_account": "calm",
-                        "email": "calm@example.com",
-                        "identity_key": "account:calm",
-                        "lane_key": "plus",
-                        "record_key": "account:calm::plus",
-                        "quota": {
-                            "plan_type": "plus",
-                            "allowed": true,
-                            "limit_reached": false,
-                            "primary_window": {"remaining_percent": 80},
-                            "secondary_window": {"remaining_percent": 80}
-                        },
-                        "alerts": []
-                    }
-                ]
-            }))
-            .expect("serialize cache"),
-        )
-        .expect("write cache");
-        unsafe {
-            std::env::set_var("CODEX_USAGE_CACHE_FILE", &cache_path);
-            std::env::set_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS", "9999");
-        }
-
-        fs::create_dir_all(env.global_cache_dir.as_path()).expect("create cache dir");
-        fs::write(
-            env.global_cache_dir.join("cdx-v2-processes.json"),
-            serde_json::to_string_pretty(&json!({
-                "entries": [
-                    {"account": "busy", "pid": std::process::id(), "started_at": Utc::now().timestamp()},
-                    {"account": "busy", "pid": std::process::id(), "started_at": Utc::now().timestamp()}
-                ]
-            }))
-            .expect("serialize process usage"),
-        )
-        .expect("write process usage");
-        unsafe {
-            std::env::set_var("CODEX_BASE_HOME", &env.base_home);
-            std::env::set_var("CODEX_ACCOUNT_ROOT", &env.root);
-            std::env::set_var("CLIPROXY_STATE_HOME", env.base_home.join("cli-proxy-plus"));
-        }
-
-        assert_eq!(
-            launch::best_account_for_smart_resume(&env).expect("best account"),
-            Some("calm".to_string())
-        );
-
-        unsafe {
-            std::env::remove_var("CODEX_USAGE_CACHE_FILE");
-            std::env::remove_var("CODEX_USAGE_CACHE_MAX_AGE_SECONDS");
-            std::env::remove_var("CODEX_BASE_HOME");
-            std::env::remove_var("CODEX_ACCOUNT_ROOT");
-            std::env::remove_var("CLIPROXY_STATE_HOME");
-        }
-    }
-
-    #[test]
     fn find_cached_quota_row_falls_back_to_source_account_when_lane_changes() {
         let rows = vec![json!({
             "source_account": "demo",
@@ -3626,6 +3524,11 @@ mod tests {
             Path::new("/tmp/codex-account"),
         );
         assert!(launcher.contains("CDX_BIN=${CDX_BIN:-\"/tmp/cdx\"}"));
+        assert!(
+            launcher
+                .contains("CDX_CODEX_ACCOUNT_BIN=${CDX_CODEX_ACCOUNT_BIN:-\"/tmp/codex-account\"}")
+        );
+        assert!(launcher.contains("export CDX_CODEX_ACCOUNT_BIN"));
         assert!(launcher.contains("exec \"$CDX_BIN\" \"$@\""));
 
         let resume_launcher = render_posix_launcher(
@@ -3672,6 +3575,7 @@ mod tests {
             Path::new(r"C:\bin\codex-account.exe"),
         );
         assert!(cmd.contains("set \"CDX_BIN=C:\\bin\\cdx.exe\""));
+        assert!(cmd.contains("set \"CDX_CODEX_ACCOUNT_BIN=C:\\bin\\codex-account.exe\""));
         assert!(cmd.contains("\"%CDX_BIN%\" %*"));
 
         let ps1 = render_powershell_launcher(
@@ -5141,172 +5045,6 @@ mod tests {
     }
 
     #[test]
-    fn account_records_include_recent_activity_fields() {
-        let _guard = env_lock();
-        let env = test_env("account-records-recent-activity");
-        write_test_account(
-            &env,
-            "demo",
-            &json!({
-                "label": "demo",
-                "email": "demo@example.com",
-                "identity_key": "account:demo",
-                "lane_key": "team"
-            }),
-        );
-        fs::create_dir_all(env.global_cache_dir.as_path()).expect("create cache dir");
-        fs::write(
-            env.global_cache_dir.join("cdx-v2-activity.json"),
-            json!({
-                "events": [
-                    {"account": "demo", "at_unix": Utc::now().timestamp()},
-                    {"account": "demo", "at_unix": Utc::now().timestamp()},
-                ]
-            })
-            .to_string(),
-        )
-        .expect("write activity ledger");
-        unsafe {
-            std::env::set_var("CODEX_BASE_HOME", &env.base_home);
-            std::env::set_var("CODEX_ACCOUNT_ROOT", &env.root);
-            std::env::set_var("CLIPROXY_STATE_HOME", env.base_home.join("cli-proxy-plus"));
-        }
-
-        let rows = account_records(&env).expect("account records");
-
-        unsafe {
-            std::env::remove_var("CODEX_BASE_HOME");
-            std::env::remove_var("CODEX_ACCOUNT_ROOT");
-            std::env::remove_var("CLIPROXY_STATE_HOME");
-        }
-
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].recent_hot_activity, 2);
-        assert_eq!(rows[0].recent_warm_activity, 2);
-        assert_eq!(rows[0].recent_activity_summary, "recent hot:2 warm:2");
-    }
-
-    #[test]
-    fn account_records_include_session_pressure_fields() {
-        let _guard = env_lock();
-        let env = test_env("account-records-session-pressure");
-        write_test_account(
-            &env,
-            "demo",
-            &json!({
-                "label": "demo",
-                "email": "demo@example.com",
-                "identity_key": "account:demo",
-                "lane_key": "team"
-            }),
-        );
-        if let Some(parent) = env.global_session_index_file.parent() {
-            fs::create_dir_all(parent).expect("create session index dir");
-        }
-        fs::write(
-            &env.global_session_index_file,
-            format!(
-                "{}\n{}\n",
-                json!({
-                    "id": "11111111-1111-1111-1111-111111111111",
-                    "thread_name": "alpha",
-                    "updated_at": Utc::now().to_rfc3339(),
-                }),
-                json!({
-                    "id": "22222222-2222-2222-2222-222222222222",
-                    "thread_name": "beta",
-                    "updated_at": (Utc::now() - chrono::TimeDelta::minutes(45)).to_rfc3339(),
-                })
-            ),
-        )
-        .expect("write session index");
-        fs::create_dir_all(env.global_cache_dir.as_path()).expect("create cache dir");
-        fs::write(
-            env.global_cache_dir.join("cdx-v2-session-pins.json"),
-            json!({
-                "11111111-1111-1111-1111-111111111111": {
-                    "account": "demo",
-                    "updated_at": Utc::now().to_rfc3339(),
-                },
-                "22222222-2222-2222-2222-222222222222": {
-                    "account": "demo",
-                    "updated_at": Utc::now().to_rfc3339(),
-                }
-            })
-            .to_string(),
-        )
-        .expect("write session pins");
-        unsafe {
-            std::env::set_var("CODEX_BASE_HOME", &env.base_home);
-            std::env::set_var("CODEX_ACCOUNT_ROOT", &env.root);
-            std::env::set_var("CLIPROXY_STATE_HOME", env.base_home.join("cli-proxy-plus"));
-        }
-
-        let rows = account_records(&env).expect("account records");
-
-        unsafe {
-            std::env::remove_var("CODEX_BASE_HOME");
-            std::env::remove_var("CODEX_ACCOUNT_ROOT");
-            std::env::remove_var("CLIPROXY_STATE_HOME");
-        }
-
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].active_hot_sessions, 1);
-        assert_eq!(rows[0].active_warm_sessions, 2);
-        assert_eq!(rows[0].pinned_sessions, 2);
-        assert_eq!(
-            rows[0].session_pressure_summary,
-            "sessions live:1 warm:2 pins:2"
-        );
-    }
-
-    #[test]
-    fn account_records_include_live_process_fields() {
-        let _guard = env_lock();
-        let env = test_env("account-records-live-process");
-        write_test_account(
-            &env,
-            "demo",
-            &json!({
-                "label": "demo",
-                "email": "demo@example.com",
-                "identity_key": "account:demo",
-                "lane_key": "team"
-            }),
-        );
-        fs::create_dir_all(env.global_cache_dir.as_path()).expect("create cache dir");
-        fs::write(
-            env.global_cache_dir.join("cdx-v2-processes.json"),
-            json!({
-                "entries": [
-                    {"account": "demo", "pid": std::process::id(), "started_at": Utc::now().timestamp()}
-                ]
-            })
-            .to_string(),
-        )
-        .expect("write process ledger");
-        unsafe {
-            std::env::set_var("CODEX_BASE_HOME", &env.base_home);
-            std::env::set_var("CODEX_ACCOUNT_ROOT", &env.root);
-            std::env::set_var("CLIPROXY_STATE_HOME", env.base_home.join("cli-proxy-plus"));
-        }
-
-        let rows = account_records(&env).expect("account records");
-
-        unsafe {
-            std::env::remove_var("CODEX_BASE_HOME");
-            std::env::remove_var("CODEX_ACCOUNT_ROOT");
-            std::env::remove_var("CLIPROXY_STATE_HOME");
-        }
-
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].live_codex_processes, 1);
-        assert_eq!(rows[0].process_pressure_summary, "codex-live:1");
-        assert_eq!(rows[0].combined_pressure_score, 10_000);
-        assert_eq!(rows[0].combined_pressure_summary, "pressure 10000 cdx:1");
-    }
-
-    #[test]
     fn account_records_include_routing_score_fields() {
         let _guard = env_lock();
         let env = test_env("account-records-routing-score");
@@ -5320,7 +5058,6 @@ mod tests {
                 "lane_key": "team"
             }),
         );
-        fs::create_dir_all(env.global_cache_dir.as_path()).expect("create cache dir");
         save_routing_memory(
             &env,
             &RoutingMemory {
@@ -5339,29 +5076,8 @@ mod tests {
             },
         )
         .expect("save routing memory");
-        fs::write(
-            env.global_cache_dir.join("cdx-v2-processes.json"),
-            json!({
-                "entries": [
-                    {"account": "demo", "pid": std::process::id(), "started_at": Utc::now().timestamp()}
-                ]
-            })
-            .to_string(),
-        )
-        .expect("write process ledger");
-        unsafe {
-            std::env::set_var("CODEX_BASE_HOME", &env.base_home);
-            std::env::set_var("CODEX_ACCOUNT_ROOT", &env.root);
-            std::env::set_var("CLIPROXY_STATE_HOME", env.base_home.join("cli-proxy-plus"));
-        }
 
         let rows = account_records(&env).expect("account records");
-
-        unsafe {
-            std::env::remove_var("CODEX_BASE_HOME");
-            std::env::remove_var("CODEX_ACCOUNT_ROOT");
-            std::env::remove_var("CLIPROXY_STATE_HOME");
-        }
 
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].routing_learned_score, 240);
@@ -5371,7 +5087,7 @@ mod tests {
         assert_eq!(rows[0].routing_last_selected_at, "2026-04-14T01:00:00Z");
         assert_eq!(rows[0].routing_last_success_at, "2026-04-14T01:05:00Z");
         assert_eq!(rows[0].routing_last_failure_at, "2026-04-14T01:10:00Z");
-        assert_eq!(rows[0].routing_live_pressure_score, -10000);
+        assert_eq!(rows[0].routing_live_pressure_score, 0);
         assert!(
             rows[0].routing_score_summary.contains("learned:240"),
             "unexpected routing summary: {}",
@@ -6439,10 +6155,10 @@ mod tests {
             }
         };
 
-        assert_eq!(combined_pressure_score(&row), 12_450);
+        assert_eq!(combined_pressure_score(&row), 1250);
         assert_eq!(
             render_combined_pressure_summary(&row),
-            "pressure 12450 cdx:1 sess:1/2/3 recent:1/2 app:1/1/2"
+            "pressure 1250 app:1/1/2"
         );
     }
 

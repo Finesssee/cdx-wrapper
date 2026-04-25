@@ -1,18 +1,18 @@
 # Legacy Bash/Python layer
 
-`cdx-wrapper` is mid-migration from Bash/Python to Rust. The Rust binaries are
-the primary implementations; the scripts under `bin/` are retained only where
-Rust parity isn't fully verified yet.
+`cdx-wrapper` has moved the normal Codex path to Rust. The scripts under
+`bin/` are retained as source archive and migration reference material; they are
+not part of the normal installed `cdx` surface.
 
 ## Parity matrix
 
 | Legacy script       | Rust successor                                 | Status            |
 | ------------------- | ---------------------------------------------- | ----------------- |
-| `bin/codex-account` | `src/bin/codex-account.rs`                     | Primary in Rust; Bash fallback remains for `clone`, `export`, `import`, `remove`, `logout`, `login`, and generic external passthroughs that are not ported yet. |
-| `bin/codex-auth`    | `src/bin/codex-auth.rs`                        | Fully ported.     |
-| `bin/codex-session` | `src/bin/codex-session.rs` + `src/session.rs`  | Fully ported.     |
-| `bin/cdx-panel`     | `src/bin/cdx-panel.rs`                         | Fully ported.     |
-| `bin/droid-account` | `src/bin/droid-account.rs`                     | Fully ported.     |
+| `bin/codex-account` | `src/bin/codex-account.rs`                     | Internal Rust helper remains; Bash script is archive material. |
+| `bin/codex-auth`    | none                                           | Pruned from compiled Rust surface. |
+| `bin/codex-session` | `src/session.rs` for shared index sync only    | Standalone Rust binary pruned. |
+| `bin/cdx-panel`     | none                                           | Pruned from compiled Rust surface. |
+| `bin/droid-account` | none                                           | Pruned from compiled Rust surface. |
 | `bin/cdx`           | `src/bin/cdx.rs`                               | Fully ported.     |
 | `bin/cdxr`          | `src/bin/cdxr.rs`                              | Fully ported.     |
 
@@ -20,28 +20,17 @@ Rust parity isn't fully verified yet.
 
 The legacy scripts will be removed in stages:
 
-1. **Now:** Installer prefers Rust binaries whenever `cargo` is available.
-2. **Next release:** Fully-ported scripts (`codex-auth`, `codex-session`,
-   `cdx-panel`, `droid-account`, `cdx`, `cdxr`) deleted. Their functionality is
-   already 100 % in Rust.
-3. **Following release:** `codex-account` remaining legacy-backed paths
-   (`clone`, `export`, `import`, `remove`, `logout`, `login`, and generic
-   passthroughs) ported to Rust; Bash `codex-account` deleted.
-4. **Cleanup release:** `bin/__pycache__/`, any remaining Python helpers, and
-   the shell `shell/cdx.zsh` / `shell/ddx.zsh` (already intentionally thin).
+1. **Now:** Installer exposes only `cdx`, `cdxr`, `cdxlogin`, and `cdxusage`.
+   The `codex-account` binary is built only as an internal helper for `cdx`.
+2. **Next:** Port the remaining `codex-account` install/account-management
+   internals directly into `cdx` subcommands.
+3. **Cleanup:** Delete the archived Bash/Python scripts once the internal
+   `codex-account` helper is no longer needed.
 
 No release numbers are committed here — this is an ordering, not a schedule.
 
 ## Why keep the fallback at all?
 
-One: archive-management commands touch filesystem layout and per-account
-encrypted state; they're low-traffic but high-blast-radius, so we want two
-independent implementations to diff against until the Rust port has real-world
-coverage.
-
-Two: `login` and generic passthroughs still delegate to the legacy layer until
-the remaining CLI parity and compatibility edges are proven in Rust.
-
-Three: the installer gracefully degrades on systems without `cargo`. The Rust
-binaries are preferred, but a read-only tarball drop onto a fresh box can still
-use the scripts until Rust binaries are built or shipped as release artifacts.
+Only as reference material. The supported user workflow is `cdx`, and the
+compiled Rust surface no longer includes the old diagnostic/panel/Droid
+binaries.

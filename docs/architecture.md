@@ -5,11 +5,10 @@ together. It is intentionally short; specifics live next to the code.
 
 ## High-level shape
 
-`cdx-wrapper` sits between your shell and the real `codex` / `droid` binaries.
+`cdx-wrapper` sits between your shell and the real `codex` binary.
 In a wrapped shell, `cdx` / `cdxr` select the right account, mirror only its
 `auth.json` into shared `~/.codex/auth.json`, and then spawn the real `codex`
-with file-backed auth forced. The same broad wrapper pattern applies to `droid`
-via `droid-account`.
+with file-backed auth forced.
 
 ```
 shell ──► cdx/cdxr ──► shared ~/.codex auth swap ──► real codex binary
@@ -27,17 +26,13 @@ shell ──► cdx/cdxr ──► shared ~/.codex auth swap ──► real code
 | `cdxlogin`       | Temporary `CODEX_HOME` login capture. Stores only `auth.json` per account. |
 | `cdxusage`       | Active-account app-server rate-limit snapshot with per-account cache. |
 | `codex-account`  | Control-plane front door for install/uninstall, account metadata, migration, and compatibility commands. |
-| `codex-auth`     | Auth-health probing for legacy/control-plane diagnostics. |
-| `codex-session`  | Session-name sync, rollout cleanup, post-run queue worker, wrapper-owned MCP janitor. |
-| `cdx-panel`      | Legacy keyboard-driven account panel.                              |
-| `droid-account`  | Droid-side equivalent of `codex-account`.                                     |
 
 ## Library (`src/`)
 
 - `lib.rs` — shell-init template generation, `default_base_home`, auth path
   resolution, `ensure_owner_only_file`.
-- `runtime_health.rs` — stale Codex runtime detection (Linux-specific cleanup).
-- `session.rs` — rollout session cleanup and post-run queue worker.
+- `runtime_health.rs` — stale Codex runtime detection.
+- `session.rs` — shared session-index sync used by `cdxr` target resolution.
 - `v2/` — the account selection subsystem:
   - `accounts.rs` — identity/lane model, dedup, canonical lane ranking.
   - `launch.rs` — shared-home auth activation, process locking, writeback, and env scrubbing.
@@ -53,9 +48,6 @@ shell ──► cdx/cdxr ──► shared ~/.codex auth swap ──► real code
 - `~/.codex-accounts/.recovered/` — auth files recovered after identity mismatches.
 - `~/.codex/tmp/cdx-login-*` — temporary login capture homes, removed after
   successful or failed `cdxlogin` runs.
-- `~/.droid-accounts/<account>/` — per-account Droid root.
-- `~/.codex/cache/mcp-janitor-state.json` — MCP janitor state.
-- `~/.codex/log/mcp-janitor-events.jsonl` — periodic janitor event log.
 
 ## Resume flow shapes
 
@@ -67,8 +59,8 @@ Two wrapper resume shapes exist on purpose:
 Native `codex resume ...` is left untouched by shell init. Use `cdxr` when the
 resume needs account activation.
 
-## Legacy layer
+## Legacy Layer
 
-The Bash/Python `bin/*` scripts are retained for fallback coverage of a small
-residual set of archive-management commands. See [`legacy.md`](legacy.md) for
-the current parity matrix and removal targets.
+The Bash/Python `bin/*` scripts are retained in source as migration/archive
+material. They are not built as Rust binaries and are not part of the normal
+`cdx` / `cdxr` launch path.

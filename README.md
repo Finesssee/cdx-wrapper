@@ -1,8 +1,7 @@
 # cdx-wrapper
 
 Local Codex CLI account wrapper for switching ChatGPT-backed Codex
-identities without constant browser login churn. Also ships a parallel
-Droid wrapper.
+identities without constant browser login churn.
 
 ## Quickstart
 
@@ -85,9 +84,7 @@ Topic-level docs live in [`docs/`](docs/):
 - [`docs/quota.md`](docs/quota.md) — active-account usage snapshot behavior
 - [`docs/sessions.md`](docs/sessions.md) — resume shapes, account selection,
   name backfill, post-run queue, rollout storage
-- [`docs/runtime.md`](docs/runtime.md) — MCP janitor and legacy runtime notes
-- [`docs/droid.md`](docs/droid.md) — Droid wrapper storage model and
-  command surface
+- [`docs/runtime.md`](docs/runtime.md) — shared-auth runtime and pruned legacy notes
 - [`docs/architecture.md`](docs/architecture.md) — how the Rust binaries
   and legacy Bash fallback fit together
 - [`docs/legacy.md`](docs/legacy.md) — legacy `bin/*` scripts and their

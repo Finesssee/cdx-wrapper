@@ -44,6 +44,10 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 - CLI surface: stop accepting `cdx account ...` / `cdx accounts` as public
   aliases; keep `codex-account` as an installed internal compatibility/admin
   helper until the remaining management paths are fully ported.
+- Legacy pruning: remove the compiled v2 selector/cliproxy/process/activity
+  stack, remove session-account pinning from `cdxr`, drop the old managed
+  `CODEX_HOME` launch path, and stop building Rust binaries for `codex-auth`,
+  `codex-session`, `cdx-panel`, and `droid-account`.
 - Install layout: `codex-account install` now exposes only `cdx`, `cdxr`,
   `cdxlogin`, `cdxusage`, and `codex-account`; shell init leaves native
   `codex` untouched and clears old in-memory helper aliases/functions.

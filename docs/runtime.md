@@ -18,34 +18,18 @@ The current Codex launch path is deliberately small:
 Everything else under `~/.codex` stays shared: config, `AGENTS.md`, sessions,
 skills, history, logs, cache, and temporary files.
 
-## Legacy Runtime Helpers
+## Pruned Legacy Runtime
 
-Some older control-plane binaries and modules still exist for diagnostics,
-maintenance, or migration compatibility:
+The shared-auth runtime no longer builds or uses the old selector stack:
 
-- `codex-auth` for auth-health probes
-- `codex-session` for session cleanup/name sync and MCP janitor commands
-- `cdx-panel` as a legacy TUI
-- legacy app-server/websocket bridge code for older control-plane workflows
+- no managed per-account `CODEX_HOME`
+- no v2 round-robin selector cache
+- no v2 cliproxy quota snapshot reader
+- no v2 activity/process ledgers
+- no session-account pin map for `cdxr`
+- no compiled `codex-auth`, `codex-session`, `cdx-panel`, or `droid-account`
+  Rust binaries
 
-These helpers are no longer part of the normal `cdx` / `cdxr` launch path.
-
-## MCP Janitor
-
-Wrapper-owned MCP cleanup is part of session maintenance.
-
-- `codex-session mcp-status` and `codex-account mcp-status` show
-  candidate/stale account-local `morph-mcp` groups that no longer have a live
-  Codex ancestor.
-- `codex-account cleanup` reaps them.
-
-The old macOS LaunchAgent path is no longer installed by default. If you keep
-the legacy `codex-session` binary around manually, the historical janitor
-command was:
-
-```text
-codex-session cleanup-stale-mcp \
-  --quiet --trigger-source periodic --require-consecutive-stale
-```
-
-Event logs used `~/.codex/log/mcp-janitor-events.jsonl`.
+The remaining `codex-account` binary is an internal compatibility/control-plane
+helper for install, migration, and simple account metadata commands exposed
+through `cdx`.

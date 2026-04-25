@@ -73,7 +73,6 @@ old quota/panel alias surface is not installed by default.
 
 - shared Codex state: `~/.codex`
 - per-account auth roots: `~/.codex-accounts`
-- per-account Droid roots: `~/.droid-accounts`
 
 v2 launchers also respect `CODEX_ACCOUNT_ROOT`. Normal `cdx` / `cdxr` launches
 do not set `CODEX_HOME`; native Codex therefore keeps using the real shared

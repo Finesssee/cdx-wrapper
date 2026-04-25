@@ -3,7 +3,9 @@
 **Date:** April 2026  
 **Component:** cdx-wrapper (Rust CLI toolkit for multi-account Codex management)  
 **Severity:** High — cross-account state bleed, auth failures, login unreliability  
-**Status:** Resolved
+**Status:** Resolved; historical architecture notes superseded by the shared-home auth-file-only runtime.
+
+> Current runtime note: the old managed `CODEX_HOME` repair described below is no longer the active architecture. `cdx` now leaves Codex on the normal shared `~/.codex` home, swaps only `~/.codex/auth.json`, forces file auth, and uses identity-checked post-exit writeback plus pre-switch reconciliation.
 
 ---
 
@@ -42,7 +44,7 @@ All six issues were discovered and fixed over a single hardening cycle. RC1–RC
 
 **Root Cause:** When Codex refreshed OAuth tokens during a session, the updated `auth.json` was written to the shared `~/.codex/auth.json`. The per-account snapshot was never updated, so the next launch restored the old (now-invalid) tokens.
 
-**Fix:** Added `persist_runtime_auth` in `src/v2/launch.rs` to copy refreshed auth back to the account snapshot after each session. Includes an identity-aware guard that decodes the `account_id` from the JWT and bails on mismatch to prevent writing one account's tokens into another's snapshot (`490841c`).
+**Fix:** Added post-exit auth writeback in `src/v2/launch.rs` to copy refreshed auth back to the account snapshot after each session. Includes an identity-aware guard that bails on mismatch to prevent writing one account's tokens into another's snapshot (`490841c`; current implementation is the shared-home writeback path).
 
 **Proof:** Auth writeback regression tests verify the round-trip. The identity guard (`490841c`) returns `Err` on account mismatch, preventing cross-account token contamination.
 
@@ -66,7 +68,7 @@ All six issues were discovered and fixed over a single hardening cycle. RC1–RC
 
 **Root Cause:** `CODEX_HOME` was set to a single shared directory (`~/.codex-cdx/`) for all accounts. All session state, databases, and history files were co-mingled.
 
-**Fix:** Made `CODEX_HOME` account-scoped: `~/.codex-cdx/{account_key}/`. Each account now gets a fully isolated runtime directory. Guards validate account-scoping for both managed and explicit (`CDX_RESPECT_CODEX_HOME`) paths (`f194f70`).
+**Fix at the time:** Made `CODEX_HOME` account-scoped: `~/.codex-cdx/{account_key}/`. That repair has since been replaced by the shared-home auth-file-only design, so current launches do not set managed per-account `CODEX_HOME`.
 
 **Proof:** 4 runtime isolation tests verify that `CODEX_HOME` is always account-scoped. Path guards reject any `CODEX_HOME` that resolves to the shared parent.
 
@@ -78,7 +80,7 @@ All six issues were discovered and fixed over a single hardening cycle. RC1–RC
 
 **Root Cause:** No migration or cleanup logic existed when the directory layout changed.
 
-**Fix:** Added `detect_stale_shared_state()` that scans the effective `CODEX_HOME` parent directory at launch time. Old shared state is archived and a warning is emitted. Detection is anchored to the effective `CODEX_HOME` parent, not a hardcoded path (`f194f70`).
+**Fix at the time:** Added stale-state detection for the managed-home migration. That diagnostic belonged to the old managed-home path and has been pruned from active runtime code with the rest of the per-account `CODEX_HOME` stack.
 
 **Proof:** Stale-state detection tests (`99a1cae`) verify that leftover files are detected and that clean directories pass without warning.
 

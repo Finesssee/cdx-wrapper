@@ -1,4 +1,4 @@
-//! Integration test for `codex-account install` / `uninstall`.
+//! Integration test for the cdx installer surfaced through the internal helper.
 //!
 //! Drives the installer against a temp HOME + bin dir + profile file, then
 //! asserts the expected launcher layout and profile block. This replaces the
@@ -11,7 +11,7 @@ use assert_cmd::Command;
 use tempfile::TempDir;
 
 #[cfg(unix)]
-const LAUNCHER_NAMES: &[&str] = &["cdx", "cdxr", "cdxlogin", "cdxusage", "codex-account"];
+const LAUNCHER_NAMES: &[&str] = &["cdx", "cdxr", "cdxlogin", "cdxusage"];
 #[cfg(unix)]
 const REMOVED_LAUNCHER_NAMES: &[&str] = &[
     "cdxquota",
@@ -21,18 +21,13 @@ const REMOVED_LAUNCHER_NAMES: &[&str] = &[
     "cdxu",
     "codex-auth",
     "codex-session",
+    "codex-account",
     "cdx-panel",
     "droid-account",
 ];
 
 #[cfg(windows)]
-const LAUNCHER_NAMES: &[&str] = &[
-    "cdx.exe",
-    "cdxr.exe",
-    "cdxlogin.exe",
-    "cdxusage.exe",
-    "codex-account.exe",
-];
+const LAUNCHER_NAMES: &[&str] = &["cdx.exe", "cdxr.exe", "cdxlogin.exe", "cdxusage.exe"];
 #[cfg(windows)]
 const REMOVED_LAUNCHER_NAMES: &[&str] = &[
     "cdxquota.cmd",
@@ -42,6 +37,7 @@ const REMOVED_LAUNCHER_NAMES: &[&str] = &[
     "cdxu.cmd",
     "codex-auth.exe",
     "codex-session.exe",
+    "codex-account.exe",
     "cdx-panel.exe",
     "droid-account.exe",
 ];

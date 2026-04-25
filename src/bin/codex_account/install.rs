@@ -93,10 +93,15 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
     link_or_copy(&cdxr_bin, &bin_dir.join(binary_name("cdxr")))?;
     link_or_copy(&cdxlogin_bin, &bin_dir.join(binary_name("cdxlogin")))?;
     link_or_copy(&cdxusage_bin, &bin_dir.join(binary_name("cdxusage")))?;
-    link_or_copy(
-        &codex_account_bin,
-        &bin_dir.join(binary_name("codex-account")),
-    )?;
+    for legacy_name in [
+        "codex-account",
+        "codex-auth",
+        "codex-session",
+        "cdx-panel",
+        "droid-account",
+    ] {
+        remove_path_if_exists(&bin_dir.join(binary_name(legacy_name)))?;
+    }
 
     install_frontdoor_shims(
         &bin_dir,
@@ -138,11 +143,6 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
         "Linked wrapper: {} -> {}",
         bin_dir.join(binary_name("cdxusage")).display(),
         cdxusage_bin.display()
-    );
-    println!(
-        "Linked wrapper: {} -> {}",
-        bin_dir.join(binary_name("codex-account")).display(),
-        codex_account_bin.display()
     );
     println!(
         "Installed launcher: {}",
@@ -289,13 +289,14 @@ pub(super) fn render_posix_launcher(
     cdxr_bin: &Path,
     cdxlogin_bin: &Path,
     cdxusage_bin: &Path,
-    _codex_account_bin: &Path,
+    codex_account_bin: &Path,
 ) -> String {
     match name {
         "cdx" => {
             let cdx = shell_double_quote(cdx_bin);
+            let codex_account = shell_double_quote(codex_account_bin);
             format!(
-                "#!/usr/bin/env sh\nset -eu\nCDX_BIN=${{CDX_BIN:-{cdx}}}\nexec \"$CDX_BIN\" \"$@\"\n"
+                "#!/usr/bin/env sh\nset -eu\nCDX_BIN=${{CDX_BIN:-{cdx}}}\nCDX_CODEX_ACCOUNT_BIN=${{CDX_CODEX_ACCOUNT_BIN:-{codex_account}}}\nexport CDX_CODEX_ACCOUNT_BIN\nexec \"$CDX_BIN\" \"$@\"\n"
             )
         }
         "cdxr" => {
@@ -322,13 +323,14 @@ pub(super) fn render_cmd_launcher(
     cdxr_bin: &Path,
     cdxlogin_bin: &Path,
     cdxusage_bin: &Path,
-    _codex_account_bin: &Path,
+    codex_account_bin: &Path,
 ) -> String {
     match name {
         "cdx" => {
             let cdx = cdx_bin.display();
+            let codex_account = codex_account_bin.display();
             format!(
-                "@echo off\r\nsetlocal\r\nif defined CDX_BIN (\r\n  set \"CDX_BIN=%CDX_BIN%\"\r\n) else (\r\n  set \"CDX_BIN={cdx}\"\r\n)\r\n\"%CDX_BIN%\" %*\r\n"
+                "@echo off\r\nsetlocal\r\nif defined CDX_BIN (\r\n  set \"CDX_BIN=%CDX_BIN%\"\r\n) else (\r\n  set \"CDX_BIN={cdx}\"\r\n)\r\nif defined CDX_CODEX_ACCOUNT_BIN (\r\n  set \"CDX_CODEX_ACCOUNT_BIN=%CDX_CODEX_ACCOUNT_BIN%\"\r\n) else (\r\n  set \"CDX_CODEX_ACCOUNT_BIN={codex_account}\"\r\n)\r\n\"%CDX_BIN%\" %*\r\n"
             )
         }
         "cdxr" => {
@@ -355,13 +357,14 @@ pub(super) fn render_powershell_launcher(
     cdxr_bin: &Path,
     cdxlogin_bin: &Path,
     cdxusage_bin: &Path,
-    _codex_account_bin: &Path,
+    codex_account_bin: &Path,
 ) -> String {
     match name {
         "cdx" => {
             let cdx = powershell_quote(cdx_bin);
+            let codex_account = powershell_quote(codex_account_bin);
             format!(
-                "$ErrorActionPreference = 'Stop'\n$cdxBin = if ($env:CDX_BIN) {{ $env:CDX_BIN }} else {{ {cdx} }}\n& $cdxBin @Args\nexit $LASTEXITCODE\n"
+                "$ErrorActionPreference = 'Stop'\n$cdxBin = if ($env:CDX_BIN) {{ $env:CDX_BIN }} else {{ {cdx} }}\nif (-not $env:CDX_CODEX_ACCOUNT_BIN) {{ $env:CDX_CODEX_ACCOUNT_BIN = {codex_account} }}\n& $cdxBin @Args\nexit $LASTEXITCODE\n"
             )
         }
         "cdxr" => {

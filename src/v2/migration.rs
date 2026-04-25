@@ -340,13 +340,6 @@ mod tests {
             shared_codex_dir: base.join(".codex"),
             shared_auth_file: base.join(".codex/auth.json"),
             session_index_file: base.join(".codex/session_index.jsonl"),
-            session_pins_file: base.join(".codex/cache/pins.json"),
-            activity_state_file: base.join(".codex/cache/activity.json"),
-            process_state_file: base.join(".codex/cache/process.json"),
-            state_sqlite_file: base.join(".codex/state_5.sqlite"),
-            cliproxy_state_dir: base.join("cli-proxy-plus"),
-            cliproxy_usage_snapshot: base.join("cli-proxy-plus/logs/codex-usage.latest.json"),
-            round_robin_state_file: base.join(".codex/cache/round-robin.json"),
         }
     }
 

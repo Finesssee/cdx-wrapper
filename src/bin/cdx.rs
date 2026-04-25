@@ -152,6 +152,14 @@ fn run_helper(binary: &str, args: &[String]) -> Result<std::process::ExitStatus>
 }
 
 fn resolve_helper_binary(binary: &str) -> Result<PathBuf> {
+    if binary == "codex-account"
+        && let Ok(value) = std::env::var("CDX_CODEX_ACCOUNT_BIN")
+    {
+        let path = PathBuf::from(value);
+        if path.exists() {
+            return Ok(path);
+        }
+    }
     let name = binary_name(binary);
     if let Ok(current) = std::env::current_exe() {
         if let Some(dir) = current.parent() {

@@ -1,8 +1,7 @@
 //! Shared helpers for durable on-disk state updates.
 //!
-//! Every small JSON/marker file the wrapper writes — routing memory,
-//! round-robin state, activity/process ledgers, session pins, launch
-//! markers — lives in a shared cache directory and is re-read by
+//! Every small JSON/marker file the wrapper writes — account markers, launch
+//! locks, usage cache, and recovered auth snapshots — may be re-read by
 //! concurrent `cdx` / `codex-account` invocations. A plain
 //! `std::fs::write` leaves the target zero-length for a window while the
 //! new contents are being flushed, so a crash or a parallel reader hit
