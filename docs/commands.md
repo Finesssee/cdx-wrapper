@@ -14,7 +14,7 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx login [--account <account>]` | choose native browser, native device-code, or manual callback login; save only `auth.json`, then activate it |
 | `cdx login --account <account> --browser\|--device` | skip the menu and pass the explicit native login mode through to Codex |
 | `cdx login --account <account> --manual-callback` | fallback browser flow: print auth URL, let you paste the final callback URL, then save/activate `auth.json`; alias: `--fallback-url` |
-| `cdx usage [--json]` | lock-protected active-account `/status` usage snapshot with per-account cache |
+| `cdx usage [--json]` | lock-protected active-account structured usage snapshot with per-account cache |
 | `cdxr` | select account, activate it, then run native `codex resume` |
 | `cdxr --account <account> <session-id-or-thread-name>` | resume with that account |
 | `cdxr <session-id-or-thread-name>` | pass the target through to native resume |
@@ -24,11 +24,13 @@ survive across shell re-sources and stay unlinked from any shell functions.
 
 | command | behavior |
 |---|---|
-| `cdx usage` | active-account Codex `/status` usage snapshot |
-| `cdx usage --json` | write the cached snapshot shape as JSON |
+| `cdx usage` | active-account Codex app-server rate-limit snapshot |
+| `cdx usage --json` | write the structured cached snapshot shape as JSON |
 
-Usage is best-effort and cache-backed. It never selects accounts and never
-blocks `cdx` / `cdxr` when status parsing fails.
+Usage prefers Codex app-server RPC (`account/read` and
+`account/rateLimits/read`) and falls back to `/status` text only if structured
+RPC fails. It never selects accounts and never blocks `cdx` / `cdxr` when usage
+probing fails.
 
 ## Legacy import
 
@@ -62,6 +64,6 @@ scripts/launch-agent-helper.sh   macOS LaunchAgent helper
 src/bin/cdx.rs            serialized shared-home launcher and account front door
 src/bin/cdxr.rs           serialized shared-home Codex resume launcher
 src/bin/cdxlogin.rs       temporary-home login capture
-src/bin/cdxusage.rs       active-account status usage probe
+src/bin/cdxusage.rs       active-account structured usage probe
 src/bin/codex-account.rs  internal compatibility/admin implementation
 ```

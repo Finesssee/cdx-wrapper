@@ -64,7 +64,7 @@ The core Codex launchers use shared `~/.codex` state and only swap
 | `CODEX_ACCOUNT_ROOT` | override `~/.codex-accounts` |
 | `CDX_CODEX_BIN` | path to the real `codex` binary |
 | `CDX_PRESERVE_PROVIDER_ENV=1` | keep host `OPENAI_*` overrides when launching |
-| `CDX_USAGE_TIMEOUT_SECONDS` | timeout for `cdxusage` status probes |
+| `CDX_USAGE_TIMEOUT_SECONDS` | timeout for `cdxusage` app-server and fallback status probes |
 
 `cdx`, `cdxr`, `cdxlogin`, and `cdxusage` are installed as real binaries. The
 old quota/panel alias surface is not installed by default.

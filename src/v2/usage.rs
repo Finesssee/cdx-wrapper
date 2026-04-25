@@ -1,11 +1,15 @@
+use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::{
     Env,
@@ -21,8 +25,42 @@ pub struct UsageSnapshot {
     pub account: String,
     pub source: String,
     pub captured_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_identity: Option<UsageAccountIdentity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rate_limits: Vec<UsageRateLimit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<Value>,
     pub raw_summary: Option<String>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UsageAccountIdentity {
+    pub auth_mode: Option<String>,
+    pub email: Option<String>,
+    pub plan_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UsageRateWindow {
+    pub used_percent: Option<f64>,
+    pub remaining_percent: Option<f64>,
+    pub window_duration_mins: Option<i64>,
+    pub resets_at: Option<String>,
+    pub resets_at_unix: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UsageRateLimit {
+    pub limit_id: Option<String>,
+    pub limit_name: Option<String>,
+    pub plan_type: Option<String>,
+    pub primary: Option<UsageRateWindow>,
+    pub secondary: Option<UsageRateWindow>,
+    pub rate_limit_reached_type: Option<String>,
 }
 
 pub fn run_active_usage(env: &Env, json: bool) -> Result<i32> {
@@ -63,31 +101,388 @@ fn capture_usage(env: &Env, account_key: &str) -> Result<UsageSnapshot> {
         .ok_or_else(|| anyhow!("active account not found: {account_key}"))?;
     activate_account(env, &account)?;
 
-    let result = run_status_command(env);
     let captured_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let mut snapshot = UsageSnapshot {
-        schema_version: 1,
-        account: account_key.to_string(),
-        source: "status_stdin".to_string(),
-        captured_at,
-        raw_summary: None,
-        error: None,
-    };
-    match result {
-        Ok(output) => {
-            let summary = summarize_status_output(&output);
-            if summary.is_empty() {
-                snapshot.error = Some("status output was empty or unparseable".to_string());
-                snapshot.raw_summary = Some(output);
-            } else {
-                snapshot.raw_summary = Some(summary);
-            }
+
+    match run_app_server_usage(env) {
+        Ok(report) => {
+            let raw_summary = render_app_server_summary(&report);
+            Ok(UsageSnapshot {
+                schema_version: 2,
+                account: account_key.to_string(),
+                source: "app_server_rpc".to_string(),
+                captured_at,
+                account_identity: report.account_identity,
+                rate_limits: report.rate_limits,
+                credits: report.credits,
+                raw_summary: Some(raw_summary),
+                error: None,
+                fallback_error: None,
+            })
         }
-        Err(err) => {
-            snapshot.error = Some(err.to_string());
+        Err(rpc_err) => {
+            let mut snapshot = UsageSnapshot {
+                schema_version: 2,
+                account: account_key.to_string(),
+                source: "status_stdin_fallback".to_string(),
+                captured_at,
+                account_identity: None,
+                rate_limits: Vec::new(),
+                credits: None,
+                raw_summary: None,
+                error: None,
+                fallback_error: Some(rpc_err.to_string()),
+            };
+            match run_status_command(env) {
+                Ok(output) => {
+                    let summary = summarize_status_output(&output);
+                    if summary.is_empty() {
+                        snapshot.error = Some(format!(
+                            "app-server RPC failed: {rpc_err}; status output was empty or unparseable"
+                        ));
+                        snapshot.raw_summary = Some(output);
+                    } else {
+                        snapshot.raw_summary = Some(summary);
+                    }
+                }
+                Err(status_err) => {
+                    snapshot.error = Some(format!(
+                        "app-server RPC failed: {rpc_err}; status fallback failed: {status_err}"
+                    ));
+                }
+            }
+            Ok(snapshot)
         }
     }
-    Ok(snapshot)
+}
+
+#[derive(Debug, Clone, Default)]
+struct AppServerUsageReport {
+    account_identity: Option<UsageAccountIdentity>,
+    rate_limits: Vec<UsageRateLimit>,
+    credits: Option<Value>,
+}
+
+fn run_app_server_usage(env: &Env) -> Result<AppServerUsageReport> {
+    let codex = resolve_real_codex_bin()
+        .or_else(|| which::which("codex").ok())
+        .context("failed to locate codex")?;
+    let mut command = Command::new(codex);
+    scrub_provider_env(&mut command);
+    command
+        .env("HOME", &env.base_home)
+        .env_remove("CODEX_HOME")
+        .env_remove("CODEX_SQLITE_HOME")
+        .arg("-c")
+        .arg(r#"cli_auth_credentials_store="file""#)
+        .arg("-c")
+        .arg("check_for_update_on_startup=false");
+
+    let mut rpc = AppServerRpcSession::spawn(command)?;
+    rpc.initialize("cdx-wrapper", env!("CARGO_PKG_VERSION"))?;
+    let account_value = rpc.request("account/read", json!({ "refreshToken": false }))?;
+    let rate_limits_value = rpc.request("account/rateLimits/read", json!({}))?;
+
+    let report = AppServerUsageReport {
+        account_identity: parse_account_identity(account_value.get("account")),
+        rate_limits: parse_rate_limits_response(&rate_limits_value),
+        credits: rate_limits_value
+            .get("credits")
+            .cloned()
+            .or_else(|| rate_limits_value.pointer("/rateLimits/credits").cloned()),
+    };
+    if report.rate_limits.is_empty() {
+        bail!("app-server returned no rate limits");
+    }
+    Ok(report)
+}
+
+struct AppServerRpcSession {
+    child: Child,
+    stdin: ChildStdin,
+    receiver: mpsc::Receiver<Result<Value, String>>,
+    next_id: u64,
+    timeout: Duration,
+}
+
+impl AppServerRpcSession {
+    fn spawn(mut command: Command) -> Result<Self> {
+        let mut child = command
+            .args(["-s", "read-only", "-a", "untrusted", "app-server"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("failed to start codex app-server usage probe")?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow!("missing app-server stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("missing app-server stdout"))?;
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                match line {
+                    Ok(line) if line.trim().is_empty() => continue,
+                    Ok(line) => {
+                        let parsed = serde_json::from_str(line.trim_end())
+                            .map_err(|err| format!("failed to parse app-server JSON: {err}"));
+                        if sender.send(parsed).is_err() {
+                            return;
+                        }
+                    }
+                    Err(err) => {
+                        let _ =
+                            sender.send(Err(format!("failed to read app-server output: {err}")));
+                        return;
+                    }
+                }
+            }
+            let _ = sender.send(Err("codex app-server closed stdout".to_string()));
+        });
+        Ok(Self {
+            child,
+            stdin,
+            receiver,
+            next_id: 1,
+            timeout: usage_timeout(),
+        })
+    }
+
+    fn initialize(&mut self, client_name: &str, client_version: &str) -> Result<()> {
+        let _ = self.request(
+            "initialize",
+            json!({
+                "clientInfo": {
+                    "name": client_name,
+                    "version": client_version,
+                },
+                "capabilities": Value::Null,
+            }),
+        )?;
+        self.notify("initialized", json!({}))
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({
+            "id": id,
+            "method": method,
+            "params": params,
+        }))?;
+        loop {
+            let message = self
+                .receiver
+                .recv_timeout(self.timeout)
+                .map_err(|_| anyhow!("app-server {method} timed out"))?
+                .map_err(anyhow::Error::msg)?;
+            if message.get("method").is_some() && message.get("id").is_none() {
+                continue;
+            }
+            if message.get("id").and_then(value_as_u64) != Some(id) {
+                continue;
+            }
+            if let Some(error) = message.get("error") {
+                bail!("app-server {method} failed: {}", compact_json(error));
+            }
+            return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+        }
+    }
+
+    fn notify(&mut self, method: &str, params: Value) -> Result<()> {
+        self.send(json!({
+            "method": method,
+            "params": params,
+        }))
+    }
+
+    fn send(&mut self, payload: Value) -> Result<()> {
+        self.stdin
+            .write_all(serde_json::to_string(&payload)?.as_bytes())?;
+        self.stdin.write_all(b"\n")?;
+        self.stdin.flush()?;
+        Ok(())
+    }
+}
+
+impl Drop for AppServerRpcSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn parse_account_identity(value: Option<&Value>) -> Option<UsageAccountIdentity> {
+    let object = value?.as_object()?;
+    Some(UsageAccountIdentity {
+        auth_mode: object
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        email: object
+            .get("email")
+            .and_then(Value::as_str)
+            .map(|value| value.to_ascii_lowercase()),
+        plan_type: object
+            .get("planType")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+fn parse_rate_limits_response(value: &Value) -> Vec<UsageRateLimit> {
+    let mut limits = BTreeMap::<String, UsageRateLimit>::new();
+    if let Some(map) = value.get("rateLimitsByLimitId").and_then(Value::as_object) {
+        for (key, value) in map {
+            if let Some(limit) = parse_rate_limit(value) {
+                limits.insert(key.clone(), limit);
+            }
+        }
+    }
+    if let Some(limit) = value.get("rateLimits").and_then(parse_rate_limit) {
+        let key = limit
+            .limit_id
+            .clone()
+            .unwrap_or_else(|| "rateLimits".to_string());
+        limits.entry(key).or_insert(limit);
+    }
+    limits.into_values().collect()
+}
+
+fn parse_rate_limit(value: &Value) -> Option<UsageRateLimit> {
+    let object = value.as_object()?;
+    Some(UsageRateLimit {
+        limit_id: object
+            .get("limitId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        limit_name: object
+            .get("limitName")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        plan_type: object
+            .get("planType")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        primary: object.get("primary").and_then(parse_rate_window),
+        secondary: object.get("secondary").and_then(parse_rate_window),
+        rate_limit_reached_type: object
+            .get("rateLimitReachedType")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+fn parse_rate_window(value: &Value) -> Option<UsageRateWindow> {
+    let object = value.as_object()?;
+    let used_percent = object.get("usedPercent").and_then(value_as_f64);
+    Some(UsageRateWindow {
+        used_percent,
+        remaining_percent: used_percent.map(|value| 100.0 - value),
+        window_duration_mins: object.get("windowDurationMins").and_then(value_as_i64),
+        resets_at: object
+            .get("resetsAt")
+            .and_then(value_as_i64)
+            .and_then(epoch_seconds_to_rfc3339),
+        resets_at_unix: object.get("resetsAt").and_then(value_as_i64),
+    })
+}
+
+fn render_app_server_summary(report: &AppServerUsageReport) -> String {
+    let mut lines = Vec::new();
+    if let Some(identity) = &report.account_identity {
+        if let Some(plan) = &identity.plan_type {
+            lines.push(format!("Plan: {plan}"));
+        }
+        if let Some(email) = &identity.email {
+            lines.push(format!("Account: {email}"));
+        }
+    }
+    for limit in &report.rate_limits {
+        let label = limit
+            .limit_name
+            .as_deref()
+            .or(limit.limit_id.as_deref())
+            .unwrap_or("codex");
+        if let Some(primary) = &limit.primary {
+            let mut line = format!("{label} primary");
+            if let Some(percent) = primary.used_percent {
+                line.push_str(&format!(": {}% used", render_percent(percent)));
+            }
+            if let Some(resets_at) = &primary.resets_at {
+                line.push_str(&format!(", resets at {resets_at}"));
+            }
+            lines.push(line);
+        }
+        if let Some(secondary) = &limit.secondary {
+            let mut line = format!("{label} secondary");
+            if let Some(percent) = secondary.used_percent {
+                line.push_str(&format!(": {}% used", render_percent(percent)));
+            }
+            if let Some(resets_at) = &secondary.resets_at {
+                line.push_str(&format!(", resets at {resets_at}"));
+            }
+            lines.push(line);
+        }
+        if let Some(reached) = &limit.rate_limit_reached_type {
+            lines.push(format!("{label} reached: {reached}"));
+        }
+    }
+    if let Some(credits) = &report.credits {
+        lines.push(format!("Credits: {}", compact_json(credits)));
+    }
+    lines.join("\n")
+}
+
+fn render_percent(value: f64) -> String {
+    if (value.fract()).abs() < f64::EPSILON {
+        format!("{}", value as i64)
+    } else {
+        format!("{value:.1}")
+    }
+}
+
+fn usage_timeout() -> Duration {
+    Duration::from_secs(
+        std::env::var("CDX_USAGE_TIMEOUT_SECONDS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(15),
+    )
+}
+
+fn value_as_i64(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_f64().map(|value| value as i64))
+}
+
+fn value_as_u64(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_i64().map(|value| value.max(0) as u64))
+}
+
+fn value_as_f64(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_i64().map(|value| value as f64))
+        .or_else(|| value.as_u64().map(|value| value as f64))
+}
+
+fn epoch_seconds_to_rfc3339(value: i64) -> Option<String> {
+    chrono::DateTime::<Utc>::from_timestamp(value, 0).map(|time| time.to_rfc3339())
+}
+
+fn compact_json(value: &Value) -> String {
+    if let Some(text) = value.as_str() {
+        return text.to_string();
+    }
+    serde_json::to_string(value).unwrap_or_else(|_| "unknown".to_string())
 }
 
 fn run_status_command(env: &Env) -> Result<String> {
@@ -109,12 +504,7 @@ fn run_status_command(env: &Env) -> Result<String> {
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(b"/status\n/quit\n")?;
     }
-    let timeout = Duration::from_secs(
-        std::env::var("CDX_USAGE_TIMEOUT_SECONDS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(15),
-    );
+    let timeout = usage_timeout();
     let started = Instant::now();
     loop {
         if child.try_wait()?.is_some() {
@@ -239,8 +629,58 @@ mod tests {
     }
 
     #[test]
+    fn parses_structured_rate_limits_response() {
+        let value = json!({
+            "rateLimits": {
+                "limitId": "codex",
+                "planType": "pro",
+                "primary": {
+                    "usedPercent": 12.5,
+                    "windowDurationMins": 300,
+                    "resetsAt": 1775167629
+                },
+                "secondary": {
+                    "usedPercent": 44,
+                    "windowDurationMins": 10080,
+                    "resetsAt": 1775500000
+                }
+            },
+            "rateLimitsByLimitId": {
+                "codex": {
+                    "limitId": "codex",
+                    "planType": "pro",
+                    "primary": {
+                        "usedPercent": 12.5,
+                        "windowDurationMins": 300,
+                        "resetsAt": 1775167629
+                    }
+                }
+            }
+        });
+
+        let limits = parse_rate_limits_response(&value);
+
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0].limit_id.as_deref(), Some("codex"));
+        assert_eq!(
+            limits[0]
+                .primary
+                .as_ref()
+                .and_then(|window| window.used_percent),
+            Some(12.5)
+        );
+        assert_eq!(
+            limits[0]
+                .primary
+                .as_ref()
+                .and_then(|window| window.resets_at_unix),
+            Some(1775167629)
+        );
+    }
+
+    #[test]
     #[cfg(unix)]
-    fn active_usage_captures_and_caches_status() {
+    fn active_usage_prefers_app_server_rpc_and_caches_structured_limits() {
         let _guard = crate::TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|err| err.into_inner());
@@ -257,7 +697,22 @@ mod tests {
         let fake_codex = env.base_home.join("fake-bin/codex");
         write_executable(
             &fake_codex,
-            "#!/bin/sh\nset -eu\nif [ \"${CODEX_HOME+x}\" = x ]; then exit 2; fi\ncat >/dev/null\nprintf '%s\n' 'Plan: Pro' '5h limit: 10% used' 'resets in 1h'\n",
+            r#"#!/bin/sh
+set -eu
+if [ "${CODEX_HOME+x}" = x ]; then exit 2; fi
+if [ "${*#*app-server}" != "$*" ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+      *'"method":"account/read"'*) printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt","email":"alice@example.com","planType":"pro"}}}' ;;
+      *'"method":"account/rateLimits/read"'*) printf '%s\n' '{"id":3,"result":{"rateLimits":{"limitId":"codex","planType":"pro","primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":1775167629}},"rateLimitsByLimitId":{"codex":{"limitId":"codex","planType":"pro","primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":1775167629}}},"credits":{"balance":"unlimited"}}}' ;;
+    esac
+  done
+  exit 0
+fi
+cat >/dev/null
+printf '%s\n' 'Plan: Pro' '5h limit: 10% used' 'resets in 1h'
+"#,
         );
         let previous = std::env::var_os("REAL_CODEX_BIN");
         unsafe {
@@ -271,6 +726,8 @@ mod tests {
 
         assert_eq!(code, 0);
         let cache = fs::read_to_string(env.accounts_root.join("alice/.codex-usage.json")).unwrap();
-        assert!(cache.contains("5h limit"));
+        assert!(cache.contains(r#""source": "app_server_rpc""#));
+        assert!(cache.contains(r#""used_percent": 10.0"#));
+        assert!(cache.contains("alice@example.com"));
     }
 }

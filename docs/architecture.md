@@ -15,7 +15,7 @@ via `droid-account`.
 shell ──► cdx/cdxr ──► shared ~/.codex auth swap ──► real codex binary
           │
           ├─ cdxlogin       (temporary-home login capture)
-          ├─ cdxusage       (active-account status probe)
+          ├─ cdxusage       (active-account structured usage probe)
           └─ codex-account  (install, metadata, migration, compatibility)
 ```
 
@@ -25,7 +25,7 @@ shell ──► cdx/cdxr ──► shared ~/.codex auth swap ──► real code
 | ---------------- | ----------------------------------------------------------------------------- |
 | `cdx` / `cdxr`   | Active Rust launchers. Select an account, serialize auth switching, force file auth, and spawn real Codex. |
 | `cdxlogin`       | Temporary `CODEX_HOME` login capture. Stores only `auth.json` per account. |
-| `cdxusage`       | Active-account best-effort `/status` snapshot with per-account cache. |
+| `cdxusage`       | Active-account app-server rate-limit snapshot with per-account cache. |
 | `codex-account`  | Control-plane front door for install/uninstall, account metadata, migration, and compatibility commands. |
 | `codex-auth`     | Auth-health probing for legacy/control-plane diagnostics. |
 | `codex-session`  | Session-name sync, rollout cleanup, post-run queue worker, wrapper-owned MCP janitor. |
@@ -43,7 +43,7 @@ shell ──► cdx/cdxr ──► shared ~/.codex auth swap ──► real code
   - `launch.rs` — shared-home auth activation, process locking, writeback, and env scrubbing.
   - `login.rs` — temporary-home file-auth login capture.
   - `migration.rs` — auth-only import from legacy `~/.codex-cdx`.
-  - `usage.rs` — active-account `/status` usage capture and cache.
+  - `usage.rs` — active-account app-server usage capture, `/status` fallback, and cache.
 
 ## Storage layout
 

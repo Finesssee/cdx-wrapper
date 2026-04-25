@@ -20,7 +20,7 @@ source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
 
 cdx login --account personal  # choose browser/device/manual login method
 cdx login --account personal --manual-callback  # paste callback URL fallback
-cdx usage                     # active account /status usage snapshot
+cdx usage                     # active account structured usage snapshot
 cdx list                      # list saved accounts
 cdx migrate                   # import old auth-only account stores
 cdx                           # account picker → launch Codex under the selected account
@@ -62,7 +62,7 @@ The shared-home auth migration has landed for the core Codex surfaces:
 
 - `cdx` — serialized shared-`~/.codex` Codex launch
 - `cdx login` — temporary-home login capture that stores only `auth.json`
-- `cdx usage` — active-account best-effort `/status` snapshot
+- `cdx usage` — active-account structured app-server usage snapshot
 - `cdx list` / `cdx active` / `cdx use <account>` — account management
 - `cdx migrate` — auth-only import from legacy `~/.codex-cdx`
 - `cdx install` / `cdx uninstall` — shell and launcher wiring

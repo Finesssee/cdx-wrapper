@@ -6,13 +6,13 @@ contract is intentionally simple:
 - `cdx` selects an account, activates only that account's `auth.json`, and
   launches Codex.
 - `cdxr` does the same thing, but prepends native `codex resume`.
-- `cdxusage` reports the active account's `/status` output as best-effort
-  cached data.
+- `cdxusage` reports the active account's structured Codex app-server rate
+  limits and caches the result per account.
 
 ## `cdxusage`
 
-`cdxusage` is lock-protected because reading status requires activating the
-same shared `~/.codex/auth.json` used by interactive launches.
+`cdxusage` is lock-protected because reading account rate limits requires
+activating the same shared `~/.codex/auth.json` used by interactive launches.
 
 ```bash
 cdxusage
@@ -24,12 +24,15 @@ Behavior:
 - uses the current `.active_account`
 - acquires the same global lock as `cdx`, `cdxr`, and `cdxlogin`
 - activates the account auth into `~/.codex/auth.json`
-- runs real Codex with `cli_auth_credentials_store="file"`
-- caches the parsed summary in
+- runs real Codex app-server RPC with `cli_auth_credentials_store="file"`
+- calls `account/read` and `account/rateLimits/read`
+- caches the structured snapshot in
   `~/.codex-accounts/<account>/.codex-usage.json`
 
 If another wrapper-managed Codex process is active, `cdxusage` prints the last
 cached snapshot when one exists and otherwise exits without switching auth.
 
 Usage failures are non-fatal. They do not block `cdx` or `cdxr`, and usage is
-never used to select an account.
+never used to select an account. If structured RPC fails, `cdxusage` can still
+fall back to native `/status` text so the command remains useful, but successful
+structured RPC snapshots are marked with `source = "app_server_rpc"`.
