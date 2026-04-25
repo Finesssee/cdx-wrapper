@@ -42,5 +42,6 @@ The shared-auth runtime no longer builds or uses the old selector stack:
 
 The remaining `codex-account` binary is an internal compatibility/control-plane
 helper for install, migration, and account mutation commands exposed through
-`cdx`. `cdx list` is native so it reports the current shared-CLI model directly
-instead of old quota/proxy wording.
+`cdx`. `cdx list`, `cdx active`, and `cdx use` are native so normal account
+inspection and activation report the current shared-CLI model directly instead
+of old quota/proxy wording.

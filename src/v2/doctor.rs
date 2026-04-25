@@ -6,7 +6,7 @@ use serde::Serialize;
 use super::{
     Env,
     accounts::discover_all,
-    launch::active_lock_metadata,
+    launch::{active_lock_metadata, friendly_auth_probe_error},
     usage::{UsageCacheIdentityStatus, cached_snapshot_identity_status, probe_active_usage_live},
 };
 
@@ -15,6 +15,7 @@ struct DoctorReport {
     ok: bool,
     active_account: Option<String>,
     account_count: usize,
+    quarantined_account_count: usize,
     shared_auth_exists: bool,
     active_account_auth_exists: bool,
     shared_auth_matches_active_account: Option<bool>,
@@ -67,6 +68,15 @@ fn build_report(env: &Env) -> DoctorReport {
         Vec::new()
     });
     let active_account = active_account(env);
+    let quarantined_account_count = accounts
+        .iter()
+        .filter(|account| !account.metadata.quarantine_reason.trim().is_empty())
+        .count();
+    if quarantined_account_count > 0 {
+        warnings.push(format!(
+            "{quarantined_account_count} account(s) are quarantined; run `cdx list --all`"
+        ));
+    }
     let active = active_account
         .as_deref()
         .and_then(|key| accounts.iter().find(|account| account.key == key));
@@ -172,6 +182,10 @@ fn build_report(env: &Env) -> DoctorReport {
                 let error = snapshot
                     .error
                     .unwrap_or_else(|| "usage probe failed".to_string());
+                let error = active_account
+                    .as_deref()
+                    .map(|account| friendly_auth_probe_error(account, &error))
+                    .unwrap_or(error);
                 failures.push(format!("token check failed: {error}"));
                 TokenReport {
                     valid: false,
@@ -181,7 +195,11 @@ fn build_report(env: &Env) -> DoctorReport {
                 }
             }
             Err(err) => {
-                let error = err.to_string();
+                let raw_error = err.to_string();
+                let error = active_account
+                    .as_deref()
+                    .map(|account| friendly_auth_probe_error(account, &raw_error))
+                    .unwrap_or(raw_error);
                 if error.contains("cdx-managed") || error.contains(".lock") {
                     warnings.push(format!("token check skipped: {error}"));
                 } else {
@@ -207,6 +225,7 @@ fn build_report(env: &Env) -> DoctorReport {
         ok: failures.is_empty(),
         active_account,
         account_count: accounts.len(),
+        quarantined_account_count,
         shared_auth_exists,
         active_account_auth_exists,
         shared_auth_matches_active_account,
@@ -229,6 +248,12 @@ fn print_report(report: &DoctorReport) {
         "saved-accounts",
         &report.account_count.to_string(),
     );
+    if report.quarantined_account_count > 0 {
+        println!(
+            "WARN  quarantined-accounts: {}",
+            report.quarantined_account_count
+        );
+    }
     print_line(
         report.shared_auth_exists,
         "shared-auth",

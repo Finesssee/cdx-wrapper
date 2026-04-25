@@ -18,6 +18,7 @@ cargo build --release \
 source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
 
 cdx login                     # choose browser/device/manual login method
+cdx login --bulk              # keep adding accounts in one interactive run
 cdx login --manual-callback   # paste callback URL fallback
 cdx usage                     # active account structured usage snapshot
 cdx list                      # list saved accounts
@@ -71,6 +72,10 @@ leave the active shared auth untouched. After native login succeeds, `cdx`
 queries Codex's app-server account/rate-limit data from that temporary home,
 records the confirmed plan in account metadata, and rejects free-tier or
 unknown-plan accounts before saving or activating them.
+
+`cdx login --bulk` repeats that same login capture in one terminal run. Each
+pass derives the account label from the logged-in Codex identity, saves or
+updates it, and then asks whether to login another account.
 
 ## Status
 

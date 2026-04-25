@@ -12,6 +12,7 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx --account <account>` | launch Codex under that account directly |
 | `cdx -- <codex args...>` | pass arguments through to native Codex |
 | `cdx login` | choose native browser, native device-code, or manual callback login; derive the account label from Codex identity, verify the paid plan, and reject free-tier accounts |
+| `cdx login --bulk` | keep logging into more accounts in one interactive run; each account label is auto-derived from the logged-in Codex identity |
 | `cdx login --browser\|--device` | skip the menu and use the explicit native login mode |
 | `cdx login --manual-callback` | fallback browser flow: print auth URL, let you paste the final callback URL, then save/activate `auth.json`; alias: `--fallback-url` |
 | `cdx login --account <account>` | override the auto-derived account label |
@@ -72,9 +73,9 @@ semantics.
 |---|---|
 | `cdx migrate` | one-time auth-only import from legacy `~/.codex-cdx` |
 | `cdx list [--json] [--all]` | native account list with account, email, plan, state, and active/touched markers; `--all` includes quarantined/free/imported saved accounts |
-| `cdx active` | print current active Codex account |
-| `cdx use <account>` | activate an account by copying only its `auth.json` into `~/.codex-cli/auth.json` |
-| `cdx doctor [--json]` | textual health report / structured output |
+| `cdx active [--json]` | native active-account printout; JSON returns the same row shape as `cdx list --json` when metadata exists |
+| `cdx use <account> [--json]` | natively activate a usable account by copying only its `auth.json` into `~/.codex-cli/auth.json`; quarantined/free/imported rows are refused |
+| `cdx doctor [--json]` | textual health report / structured output, including quarantined-account count and friendly invalid-auth errors |
 | `cdx install` / `cdx uninstall` | shell-profile + launcher wiring |
 
 ## Repo layout

@@ -8,6 +8,12 @@ use cdx_wrapper::v2::{
     login::{LoginOptions, run_login},
 };
 
+#[derive(Debug, Clone, Default)]
+struct CliLoginOptions {
+    login: LoginOptions,
+    bulk: bool,
+}
+
 fn main() -> Result<()> {
     let raw_args = std::env::args().skip(1).collect::<Vec<_>>();
     if matches!(
@@ -20,11 +26,11 @@ fn main() -> Result<()> {
 
     let env = Env::load();
     let options = choose_login_mode(parse_args(raw_args)?)?;
-    let result = run_login(&env, options)?;
-    if result.created {
-        println!("Saved account as: {}", result.account);
+    if options.bulk {
+        run_bulk_login(&env, options.login)?;
     } else {
-        println!("Updated account from fresh login: {}", result.account);
+        let result = run_login(&env, options.login)?;
+        print_login_result(&result);
     }
     Ok(())
 }
@@ -35,12 +41,13 @@ fn print_help() {
 cdxlogin - capture a Codex login into cdx account storage
 
 Usage:
-  cdxlogin [--account <account>] [--browser|--device|--manual-callback] [--replace]
-  cdx login [--account <account>] [--browser|--device|--manual-callback] [--replace]
+  cdxlogin [--bulk] [--account <account>] [--browser|--device|--manual-callback] [--replace]
+  cdx login [--bulk] [--account <account>] [--browser|--device|--manual-callback] [--replace]
   cdxlogin [--account <account>] -- [native codex login args...]
 
 Options:
   --account <account>      Override the auto-derived cdx account label
+  --bulk                   Keep logging accounts in one interactive run
   --browser                Native Codex browser login
   --device, --device-auth  Native Codex device-code login
   --manual-callback        Print auth URL and paste final callback URL
@@ -49,6 +56,7 @@ Options:
 
 Examples:
   cdx login
+  cdx login --bulk
   cdx login --device
   cdx login --manual-callback
   cdxlogin --account work --replace --browser
@@ -62,9 +70,9 @@ Notes:
     );
 }
 
-fn choose_login_mode(mut options: LoginOptions) -> Result<LoginOptions> {
-    if options.manual_callback
-        || !options.codex_login_args.is_empty()
+fn choose_login_mode(mut options: CliLoginOptions) -> Result<CliLoginOptions> {
+    if options.login.manual_callback
+        || !options.login.codex_login_args.is_empty()
         || !std::io::stdin().is_terminal()
     {
         return Ok(options);
@@ -79,8 +87,35 @@ fn choose_login_mode(mut options: LoginOptions) -> Result<LoginOptions> {
 
     let mut input = String::new();
     std::io::stdin().read_line(&mut input)?;
-    apply_login_mode_selection(&mut options, input.trim())?;
+    apply_login_mode_selection(&mut options.login, input.trim())?;
     Ok(options)
+}
+
+fn run_bulk_login(env: &Env, options: LoginOptions) -> Result<()> {
+    if !std::io::stdin().is_terminal() {
+        bail!("--bulk requires an interactive terminal");
+    }
+    loop {
+        let result = run_login(env, options.clone())?;
+        print_login_result(&result);
+        eprint!("Login another account? [y/N]: ");
+        std::io::stderr().flush()?;
+        let mut input = String::new();
+        std::io::stdin().read_line(&mut input)?;
+        match input.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => continue,
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+fn print_login_result(result: &cdx_wrapper::v2::login::LoginResult) {
+    if result.created {
+        println!("Saved account as: {}", result.account);
+    } else {
+        println!("Updated account from fresh login: {}", result.account);
+    }
 }
 
 fn apply_login_mode_selection(options: &mut LoginOptions, selection: &str) -> Result<()> {
@@ -98,10 +133,11 @@ fn apply_login_mode_selection(options: &mut LoginOptions, selection: &str) -> Re
     }
 }
 
-fn parse_args(args: Vec<String>) -> Result<LoginOptions> {
+fn parse_args(args: Vec<String>) -> Result<CliLoginOptions> {
     let mut account_label = None;
     let mut replace = false;
     let mut manual_callback = false;
+    let mut bulk = false;
     let mut codex_login_args = Vec::new();
     let mut iter = args.into_iter().peekable();
     while let Some(arg) = iter.next() {
@@ -117,6 +153,7 @@ fn parse_args(args: Vec<String>) -> Result<LoginOptions> {
                 );
             }
             "--replace" => replace = true,
+            "--bulk" => bulk = true,
             "--manual-callback" | "--fallback-url" => manual_callback = true,
             value if value.starts_with("--account=") => {
                 account_label = Some(value["--account=".len()..].to_string());
@@ -143,11 +180,17 @@ fn parse_args(args: Vec<String>) -> Result<LoginOptions> {
             "--manual-callback cannot be combined with native codex login flags\n  example: cdx login --manual-callback"
         );
     }
-    Ok(LoginOptions {
-        account_label,
-        replace,
-        manual_callback,
-        codex_login_args,
+    if bulk && account_label.is_some() {
+        bail!("--bulk derives each account label automatically; do not combine it with --account");
+    }
+    Ok(CliLoginOptions {
+        login: LoginOptions {
+            account_label,
+            replace,
+            manual_callback,
+            codex_login_args,
+        },
+        bulk,
     })
 }
 
@@ -162,9 +205,10 @@ mod tests {
     #[test]
     fn parse_args_accepts_legacy_positional_account() {
         let options = parse_args(vec!["alice".to_string(), "--browser".to_string()]).unwrap();
-        assert_eq!(options.account_label.as_deref(), Some("alice"));
-        assert!(!options.manual_callback);
-        assert_eq!(options.codex_login_args, vec!["--browser"]);
+        assert_eq!(options.login.account_label.as_deref(), Some("alice"));
+        assert!(!options.login.manual_callback);
+        assert_eq!(options.login.codex_login_args, vec!["--browser"]);
+        assert!(!options.bulk);
     }
 
     #[test]
@@ -176,8 +220,8 @@ mod tests {
             "--experimental".to_string(),
         ])
         .unwrap();
-        assert_eq!(options.account_label.as_deref(), Some("alice"));
-        assert_eq!(options.codex_login_args, vec!["--experimental"]);
+        assert_eq!(options.login.account_label.as_deref(), Some("alice"));
+        assert_eq!(options.login.codex_login_args, vec!["--experimental"]);
     }
 
     #[test]
@@ -188,9 +232,9 @@ mod tests {
             "--fallback-url".to_string(),
         ])
         .unwrap();
-        assert_eq!(options.account_label.as_deref(), Some("alice"));
-        assert!(options.manual_callback);
-        assert!(options.codex_login_args.is_empty());
+        assert_eq!(options.login.account_label.as_deref(), Some("alice"));
+        assert!(options.login.manual_callback);
+        assert!(options.login.codex_login_args.is_empty());
     }
 
     #[test]
@@ -200,6 +244,24 @@ mod tests {
             "alice".to_string(),
             "--manual-callback".to_string(),
             "--device".to_string(),
+        ]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn parse_args_accepts_bulk_without_account_override() {
+        let options = parse_args(vec!["--bulk".to_string(), "--device".to_string()]).unwrap();
+        assert!(options.bulk);
+        assert!(options.login.account_label.is_none());
+        assert_eq!(options.login.codex_login_args, vec!["--device"]);
+    }
+
+    #[test]
+    fn parse_args_rejects_bulk_with_account_override() {
+        let result = parse_args(vec![
+            "--bulk".to_string(),
+            "--account".to_string(),
+            "alice".to_string(),
         ]);
         assert!(result.is_err());
     }

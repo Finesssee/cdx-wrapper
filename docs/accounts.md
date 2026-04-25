@@ -34,6 +34,12 @@ label from the logged-in Codex identity, usually the email local-part. Pass
 writes only a temporary `auth.json`, then runs the same identity validation,
 save, and activation path as native login.
 
+Use `cdx login --bulk` when adding several accounts. Bulk mode uses the same
+login method for each pass, auto-derives every account label from the logged-in
+Codex identity, saves/updates that account, then asks whether to login another
+account. It cannot be combined with `--account` because each pass may be a
+different identity.
+
 Before saving a fresh login, `cdx` runs Codex's structured app-server
 account/rate-limit probe against the temporary login home. The probe must return
 a concrete paid plan such as Plus/Pro, Team, or Business. Free-tier accounts and
@@ -59,6 +65,10 @@ Quarantined accounts remain on disk for recovery/audit, but normal `cdx` and
 `cdxr` selection ignores them. Probe failures or unknown-plan results block the
 current launch without quarantining, because quarantine requires Codex to
 confirm the account is actually free-tier.
+
+`cdx list --all` shows quarantined, free-tier, and imported saved rows. `cdx use
+<account>` only activates usable native paid accounts; it refuses quarantined,
+free-tier, and legacy-import rows instead of changing the active CLI auth.
 
 ## Lane deduplication
 

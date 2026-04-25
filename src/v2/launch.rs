@@ -213,7 +213,7 @@ pub fn run_selected_account_codex_command(
 
 fn verify_account_subscription(env: &Env, account: &str) -> Result<()> {
     let report = run_app_server_usage_for_home(&env.shared_codex_dir)
-        .context("failed to verify Codex account subscription before launch")?;
+        .map_err(|err| anyhow!(friendly_auth_probe_error(account, &err.to_string())))?;
     let plan_type = report_plan_type(&report).ok_or_else(|| {
         anyhow!("Codex account plan was not present in app-server account/rate-limit data")
     })?;
@@ -229,6 +229,25 @@ fn verify_account_subscription(env: &Env, account: &str) -> Result<()> {
     }
     update_account_plan(env, account, &plan_type, &lane_key)?;
     Ok(())
+}
+
+pub(crate) fn friendly_auth_probe_error(account: &str, error: &str) -> String {
+    if auth_error_is_invalidated(error) {
+        format!(
+            "saved CLI auth for account {account} is invalid or revoked; run `cdx login` to refresh it"
+        )
+    } else {
+        format!("failed to verify Codex account subscription before launch: {error}")
+    }
+}
+
+pub(crate) fn auth_error_is_invalidated(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    error.contains("token_invalidated")
+        || error.contains("token has been invalidated")
+        || error.contains("authentication token")
+        || error.contains("401 unauthorized")
+        || error.contains("unauthorized")
 }
 
 pub(crate) fn reconcile_active_account_auth(env: &Env) -> Result<()> {

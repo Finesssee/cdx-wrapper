@@ -9,7 +9,9 @@ use cdx_wrapper::v2::{
     Env,
     accounts::{Account, discover, discover_all},
     doctor,
-    launch::{ensure_shared_codex, native_codex_exists, run_selected_account_codex},
+    launch::{
+        activate_account, ensure_shared_codex, native_codex_exists, run_selected_account_codex,
+    },
 };
 
 fn main() -> Result<()> {
@@ -55,6 +57,16 @@ fn run_cdx_subcommand(args: &[String]) -> Result<Option<i32>> {
         let env = Env::load();
         return run_list(&env, &options).map(Some);
     }
+    if binary == "cdx-active" {
+        let options = parse_active_args(&forwarded)?;
+        let env = Env::load();
+        return run_active(&env, &options).map(Some);
+    }
+    if binary == "cdx-use" {
+        let options = parse_use_args(&forwarded)?;
+        let env = Env::load();
+        return run_use(&env, &options).map(Some);
+    }
     if binary == "cdx-doctor" {
         let json = parse_doctor_args(&forwarded)?;
         let env = Env::load();
@@ -71,7 +83,7 @@ cdx - Codex account wrapper
 
 Usage:
   cdx [--account <account>] [--] [codex args...]
-  cdx login [--account <account>] [--browser|--device|--manual-callback]
+  cdx login [--bulk] [--account <account>] [--browser|--device|--manual-callback]
   cdx usage [--json]
   cdx list
   cdx active
@@ -109,8 +121,11 @@ fn cdx_subcommand_helper(args: &[String]) -> Option<(&'static str, Vec<String>)>
         "usage" | "status" => Some(("cdxusage", args[1..].to_vec())),
         "doctor" => Some(("cdx-doctor", args[1..].to_vec())),
         "list" => Some(("cdx-list", args[1..].to_vec())),
-        "active" | "use" | "migrate" | "install" | "uninstall" | "resolve" | "touched" | "last"
-        | "rename" => Some(("codex-account", args.to_vec())),
+        "active" => Some(("cdx-active", args[1..].to_vec())),
+        "use" => Some(("cdx-use", args[1..].to_vec())),
+        "migrate" | "install" | "uninstall" | "resolve" | "touched" | "last" | "rename" => {
+            Some(("codex-account", args.to_vec()))
+        }
         _ => None,
     }
 }
@@ -173,6 +188,151 @@ fn run_list(env: &Env, options: &ListOptions) -> Result<i32> {
     Ok(0)
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ActiveOptions {
+    json: bool,
+}
+
+fn parse_active_args(args: &[String]) -> Result<ActiveOptions> {
+    let mut options = ActiveOptions::default();
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" | "help" => {
+                print_active_help();
+                std::process::exit(0);
+            }
+            "--json" => options.json = true,
+            value => {
+                bail!("unknown argument: {value}\n  example: cdx active\n  help: cdx active --help")
+            }
+        }
+    }
+    Ok(options)
+}
+
+fn print_active_help() {
+    println!(
+        "\
+cdx active - show the active cdx account
+
+Usage:
+  cdx active [--json]
+
+Options:
+  --json  Output the active account row as JSON"
+    );
+}
+
+fn run_active(env: &Env, options: &ActiveOptions) -> Result<i32> {
+    let active = read_marker(env, ".active_account").ok_or_else(|| {
+        anyhow::anyhow!(
+            "no active cdx account recorded\n  run: cdx list\n  then: cdx use <account>"
+        )
+    })?;
+    if options.json {
+        let accounts = discover_all(env)?;
+        let touched = read_marker(env, ".touched_account");
+        if let Some(account) = find_account(&accounts, &active) {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&list_row(
+                    account,
+                    Some(active.as_str()),
+                    touched.as_deref()
+                ))?
+            );
+        } else {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "account": active,
+                    "state": "missing"
+                }))?
+            );
+        }
+    } else {
+        println!("{active}");
+    }
+    Ok(0)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct UseOptions {
+    account: String,
+    json: bool,
+}
+
+fn parse_use_args(args: &[String]) -> Result<UseOptions> {
+    let mut account = None;
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" | "help" => {
+                print_use_help();
+                std::process::exit(0);
+            }
+            "--json" => json = true,
+            value if value.starts_with('-') => bail!(
+                "unknown argument: {value}\n  example: cdx use personal\n  help: cdx use --help"
+            ),
+            value => {
+                if account.is_some() {
+                    bail!("unexpected extra account: {value}\n  example: cdx use personal");
+                }
+                account = Some(value.to_string());
+            }
+        }
+    }
+    let account =
+        account.ok_or_else(|| anyhow::anyhow!("missing account\n  example: cdx use personal"))?;
+    Ok(UseOptions { account, json })
+}
+
+fn print_use_help() {
+    println!(
+        "\
+cdx use - activate a saved cdx account
+
+Usage:
+  cdx use <account> [--json]
+
+Options:
+  --json  Output the activated account row as JSON"
+    );
+}
+
+fn run_use(env: &Env, options: &UseOptions) -> Result<i32> {
+    ensure_shared_codex(env)?;
+    let accounts = discover(env)?;
+    let account = match find_account(&accounts, &options.account) {
+        Some(account) => account,
+        None => {
+            let all_accounts = discover_all(env)?;
+            if let Some(account) = find_account(&all_accounts, &options.account) {
+                bail!(
+                    "account {} is not usable ({})\n  run: cdx list --all",
+                    options.account,
+                    list_row(account, None, None).state
+                );
+            }
+            bail!(
+                "{}",
+                unknown_account_error("cdx use", &options.account, &accounts)
+            );
+        }
+    };
+    activate_account(env, account)?;
+    let active = read_marker(env, ".active_account");
+    let touched = read_marker(env, ".touched_account");
+    let row = list_row(account, active.as_deref(), touched.as_deref());
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&row)?);
+    } else {
+        println!("Active account set to: {}", account.key);
+    }
+    Ok(0)
+}
+
 #[derive(Debug, serde::Serialize)]
 struct ListRow {
     account: String,
@@ -199,15 +359,25 @@ fn list_row(account: &Account, active: Option<&str>, touched: Option<&str>) -> L
     if touched == Some(account.key.as_str()) {
         markers.push("touched".to_string());
     }
+    let state = if !quarantine_reason.is_empty() {
+        format!("quarantined:{quarantine_reason}")
+    } else if plan == "free" {
+        "free".to_string()
+    } else if !metadata.imported_from.trim().is_empty()
+        || matches!(
+            metadata.auth_source.trim().to_ascii_lowercase().as_str(),
+            "cliproxy_import" | "bootstrap_import"
+        )
+    {
+        "imported".to_string()
+    } else {
+        "usable".to_string()
+    };
     ListRow {
         account: account.key.clone(),
         email: metadata.email.trim().to_string(),
         plan,
-        state: if quarantine_reason.is_empty() {
-            "usable".to_string()
-        } else {
-            format!("quarantined:{quarantine_reason}")
-        },
+        state,
         markers,
         last_plan_seen_at: metadata.last_plan_seen_at.trim().to_string(),
     }
@@ -452,7 +622,11 @@ mod tests {
         );
         assert_eq!(
             cdx_subcommand_helper(&args(&["active"])),
-            Some(("codex-account", args(&["active"])))
+            Some(("cdx-active", args(&[])))
+        );
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["use", "alice"])),
+            Some(("cdx-use", args(&["alice"])))
         );
         assert_eq!(
             cdx_subcommand_helper(&args(&["migrate"])),
@@ -470,6 +644,28 @@ mod tests {
             }
         );
         assert!(parse_list_args(&args(&["--old-quota"])).is_err());
+    }
+
+    #[test]
+    fn cdx_active_args_parse_native_options() {
+        assert_eq!(
+            parse_active_args(&args(&["--json"])).unwrap(),
+            ActiveOptions { json: true }
+        );
+        assert!(parse_active_args(&args(&["--old-helper"])).is_err());
+    }
+
+    #[test]
+    fn cdx_use_args_parse_native_options() {
+        assert_eq!(
+            parse_use_args(&args(&["alice", "--json"])).unwrap(),
+            UseOptions {
+                account: "alice".to_string(),
+                json: true
+            }
+        );
+        assert!(parse_use_args(&args(&[])).is_err());
+        assert!(parse_use_args(&args(&["alice", "bob"])).is_err());
     }
 
     #[test]
