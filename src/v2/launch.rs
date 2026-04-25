@@ -199,10 +199,106 @@ pub fn run_selected_account_codex_command(
     command_name: &str,
 ) -> Result<i32> {
     let _lock = LaunchLock::acquire(env, &account.key, command_name)?;
+    guard_desktop_codex_app_not_running(command_name)?;
     reconcile_active_account_auth(env)?;
     activate_account(env, account)?;
     let activated_auth = fs::read(&env.shared_auth_file).ok();
     run_codex_shared_home(env, &account.key, args, activated_auth.as_deref())
+}
+
+pub(crate) fn guard_desktop_codex_app_not_running(command_name: &str) -> Result<()> {
+    if desktop_auth_swap_guard_disabled() {
+        return Ok(());
+    }
+    let processes = desktop_codex_app_processes();
+    if processes.is_empty() {
+        return Ok(());
+    }
+    let rendered = processes
+        .iter()
+        .take(3)
+        .map(|process| {
+            format!(
+                "{} {}",
+                process.pid,
+                desktop_codex_process_label(&process.command)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    bail!(
+        "refusing to run {command_name}: Codex.app is currently open and uses the same ~/.codex/auth.json that cdx would swap. Close Codex.app first so the desktop app account is not changed underneath you. Detected: {rendered}. Override only when you accept the risk: CDX_ALLOW_DESKTOP_AUTH_SWAP=1 {command_name}"
+    )
+}
+
+fn desktop_auth_swap_guard_disabled() -> bool {
+    #[cfg(test)]
+    if std::env::var_os("CDX_TEST_ENABLE_DESKTOP_GUARD").is_none() {
+        return true;
+    }
+    env_flag_enabled("CDX_ALLOW_DESKTOP_AUTH_SWAP")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DesktopCodexProcess {
+    pid: u32,
+    command: String,
+}
+
+fn desktop_codex_app_processes() -> Vec<DesktopCodexProcess> {
+    desktop_codex_app_processes_from_ps(&read_process_table())
+}
+
+fn desktop_codex_app_processes_from_ps(process_table: &str) -> Vec<DesktopCodexProcess> {
+    process_table
+        .lines()
+        .filter_map(parse_desktop_codex_process_line)
+        .collect()
+}
+
+fn parse_desktop_codex_process_line(line: &str) -> Option<DesktopCodexProcess> {
+    let line = line.trim_start();
+    let (pid, command) = line.split_once(' ')?;
+    let pid = pid.trim().parse::<u32>().ok()?;
+    let command = command.trim();
+    if !command.contains("/Applications/Codex.app/Contents/") {
+        return None;
+    }
+    Some(DesktopCodexProcess {
+        pid,
+        command: command.to_string(),
+    })
+}
+
+fn desktop_codex_process_label(command: &str) -> &'static str {
+    if command.contains("/Contents/Resources/codex app-server") {
+        "Codex.app app-server"
+    } else if command.contains("/Contents/MacOS/Codex") {
+        "Codex.app"
+    } else if command.contains("Codex Helper") {
+        "Codex Helper"
+    } else {
+        "Codex.app process"
+    }
+}
+
+fn read_process_table() -> String {
+    let output = Command::new("ps").args(["ax", "-o", "pid=,args="]).output();
+    output
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+fn env_flag_enabled(key: &str) -> bool {
+    std::env::var(key)
+        .ok()
+        .map(|value| {
+            let value = value.trim().to_ascii_lowercase();
+            matches!(value.as_str(), "1" | "true" | "yes" | "on")
+        })
+        .unwrap_or(false)
 }
 
 pub(crate) fn reconcile_active_account_auth(env: &Env) -> Result<()> {
@@ -922,6 +1018,28 @@ mod tests {
 
         assert!(message.contains("cannot run cdx login while Codex is active"));
         assert!(message.contains("shared auth cannot be changed underneath it"));
+    }
+
+    #[test]
+    fn desktop_codex_app_process_detection_matches_macos_app_bundle_only() {
+        let processes = desktop_codex_app_processes_from_ps(
+            r#"
+70457 /Applications/Codex.app/Contents/MacOS/Codex
+70460 /Applications/Codex.app/Contents/Frameworks/Codex Helper.app/Contents/MacOS/Codex Helper --type=gpu-process
+70721 /Applications/Codex.app/Contents/Resources/codex app-server --analytics-default-enabled
+92365 /Applications/Codex.app/Contents/Resources/node_repl
+59072 node /Users/sw/.local/bin/codex-computer-use-style-mcp
+21888 rg rg -i codex|openai
+"#,
+        );
+
+        assert_eq!(processes.len(), 4);
+        assert_eq!(processes[0].pid, 70457);
+        assert!(processes.iter().all(|process| {
+            process
+                .command
+                .contains("/Applications/Codex.app/Contents/")
+        }));
     }
 
     #[test]

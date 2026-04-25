@@ -11,6 +11,9 @@ The current Codex launch path is deliberately small:
   auth-switching operations
 - `cdx usage` may read fresh rate limits through Codex app-server while a TUI
   is active, but it must not launch a second full Codex TUI
+- `cdx`, `cdxr`, and `cdxlogin` refuse to swap shared auth while the desktop
+  Codex.app is running; close Codex.app first, or explicitly accept the risk
+  with `CDX_ALLOW_DESKTOP_AUTH_SWAP=1`
 - only `~/.codex/auth.json` is swapped during account activation
 - refreshed auth is written back only when the shared auth identity still
   matches the selected account

@@ -36,6 +36,10 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 - `cdx` / `cdxr`: clarify the active-session guard so a second full Codex TUI
   launch fails with instructions to use `cdx usage` for rate limits instead of
   risking shared `~/.codex` runtime drift.
+- `cdx` / `cdxr` / `cdxlogin`: refuse to swap shared `~/.codex/auth.json`
+  while the desktop Codex.app is running, because the app reads the same auth
+  file and can have its account changed underneath it. Deliberate unsafe runs
+  require `CDX_ALLOW_DESKTOP_AUTH_SWAP=1`.
 - `cdx doctor`: route to a v2-native shared-auth health check covering active
   account, shared auth match, lock state, usage cache identity, and live token
   validity.
@@ -49,8 +53,8 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
   `CODEX_HOME` launch path, and stop building Rust binaries for `codex-auth`,
   `codex-session`, `cdx-panel`, and `droid-account`.
 - Install layout: `codex-account install` now exposes only `cdx`, `cdxr`,
-  `cdxlogin`, `cdxusage`, and `codex-account`; shell init leaves native
-  `codex` untouched and clears old in-memory helper aliases/functions.
+  `cdxlogin`, and `cdxusage`; shell init leaves native `codex` untouched and
+  clears old in-memory helper aliases/functions.
 - Install layout (portability): fallback resolution in the Rust front door
   no longer requires the installed binary to sit inside the repo tree.
   `legacy_wrapper_path()` searches, in order: `CDX_WRAPPER_LEGACY_BIN`,
