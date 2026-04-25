@@ -6,6 +6,7 @@
 //! subcommands, broken clap definitions) without spinning up real state.
 
 use assert_cmd::Command;
+use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
 
 fn bin() -> Command {
@@ -22,7 +23,28 @@ fn help_lists_core_subcommands() {
         .stdout(contains("install"))
         .stdout(contains("uninstall"))
         .stdout(contains("active"))
-        .stdout(contains("doctor"));
+        .stdout(contains("doctor"))
+        .stdout(contains("migrate"));
+}
+
+#[test]
+fn help_hides_legacy_control_plane_subcommands() {
+    let hidden = [
+        "panel",
+        "quota",
+        "usage",
+        "mcp-status",
+        "cleanup",
+        "smart-resume",
+        "sessions",
+        "login",
+        "app-server-usage",
+        "import-cliproxy",
+    ];
+    let mut assertion = bin().arg("--help").assert().success();
+    for command in hidden {
+        assertion = assertion.stdout(contains(command).not());
+    }
 }
 
 #[test]

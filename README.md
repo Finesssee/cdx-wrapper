@@ -77,10 +77,10 @@ Topic-level docs live in [`docs/`](docs/):
 
 - [`docs/install.md`](docs/install.md) — install flows, shell profiles,
   env-var reference, VPS migration
-- [`docs/commands.md`](docs/commands.md) — full `cdx*` / `ddx*` /
-  `codex-account` command reference + repo layout
+- [`docs/commands.md`](docs/commands.md) — `cdx*` / `codex-account`
+  command reference + repo layout
 - [`docs/accounts.md`](docs/accounts.md) — identity resolution, lane
-  dedup, cli-proxy imports, auth probe, owner/hot lineage
+  dedup, legacy cli-proxy imports, auth metadata
 - [`docs/quota.md`](docs/quota.md) — active-account usage snapshot behavior
 - [`docs/sessions.md`](docs/sessions.md) — resume shapes, account selection,
   name backfill, post-run queue, rollout storage

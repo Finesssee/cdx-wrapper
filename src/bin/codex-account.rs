@@ -104,6 +104,8 @@ mod ws_bridge;
 
 #[cfg(test)]
 use account_home::{ensure_shared_config, ensure_shared_runtime_home};
+#[cfg(test)]
+use account_records::should_auto_import_cliproxy;
 use account_records::{
     account_records, account_records_all, maybe_auto_import_cliproxy, print_account_list,
 };
@@ -258,25 +260,31 @@ enum Commands {
     },
     Touched,
     Last,
+    #[command(hide = true)]
     Panel,
     Doctor {
         #[arg(long)]
         json: bool,
     },
+    #[command(hide = true)]
     Audit,
+    #[command(hide = true)]
     Quota {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
+    #[command(hide = true)]
     Usage {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
     Migrate,
+    #[command(hide = true)]
     McpStatus {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
+    #[command(hide = true)]
     Cleanup {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
@@ -286,10 +294,12 @@ enum Commands {
         #[arg(long)]
         quiet: bool,
     },
+    #[command(hide = true)]
     SyncSessionNames {
         #[arg(long)]
         refresh_bad: bool,
     },
+    #[command(hide = true)]
     Favorite {
         account: String,
         mode: Option<String>,
@@ -298,34 +308,42 @@ enum Commands {
         account: String,
         new_label: String,
     },
+    #[command(hide = true)]
     Note {
         account: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         text: Vec<OsString>,
     },
+    #[command(hide = true)]
     Status {
         account: String,
     },
+    #[command(hide = true)]
     Pick {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
+    #[command(hide = true)]
     RepickResume {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
+    #[command(hide = true)]
     SmartResume {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
+    #[command(hide = true)]
     Resume {
         account: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
+    #[command(hide = true)]
     Sessions {
         account: Option<String>,
     },
+    #[command(hide = true)]
     Login {
         #[arg(long)]
         browser: bool,
@@ -350,6 +368,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    #[command(hide = true)]
     AppServerUsage {
         #[arg(long)]
         all: bool,
@@ -363,22 +382,27 @@ enum Commands {
         active_only: bool,
         accounts: Vec<String>,
     },
+    #[command(hide = true)]
     Shell {
         account: String,
     },
+    #[command(hide = true)]
     Clone {
         account: String,
         new_label: String,
     },
+    #[command(hide = true)]
     Export {
         scope: String,
         archive: Option<String>,
     },
+    #[command(hide = true)]
     Import {
         #[arg(long)]
         force: bool,
         archive: String,
     },
+    #[command(hide = true)]
     ImportCliproxy {
         #[arg(long)]
         apply: bool,
@@ -387,11 +411,13 @@ enum Commands {
         #[arg(long = "account")]
         account_filters: Vec<String>,
     },
+    #[command(hide = true)]
     Remove {
         #[arg(long)]
         force: bool,
         account: String,
     },
+    #[command(hide = true)]
     Logout {
         #[arg(long)]
         force: bool,
@@ -4416,6 +4442,7 @@ mod tests {
         let isolated_cliproxy = env.base_home.join("isolated-cliproxy");
         fs::create_dir_all(isolated_cliproxy.join("auths")).expect("create isolated auth dir");
         unsafe {
+            std::env::set_var("CODEX_AUTO_IMPORT_CLIPROXY", "1");
             std::env::set_var("CLIPROXY_API_HOME", &cliproxy_api);
             std::env::set_var("CLIPROXY_HOME", &isolated_cliproxy);
             std::env::set_var("CLIPROXY_AUTH_HOME", &isolated_cliproxy);
@@ -4498,6 +4525,7 @@ mod tests {
             std::env::remove_var("CLIPROXY_AUTH_HOME");
             std::env::remove_var("CLIPROXY_REPO_HOME");
             std::env::remove_var("CLIPROXY_STATE_HOME");
+            std::env::remove_var("CODEX_AUTO_IMPORT_CLIPROXY");
         }
     }
 
@@ -4533,6 +4561,7 @@ mod tests {
         );
 
         unsafe {
+            std::env::set_var("CODEX_AUTO_IMPORT_CLIPROXY", "1");
             std::env::set_var("CLIPROXY_HOME", env.base_home.join("cli-proxy-plus"));
         }
         maybe_auto_import_cliproxy(
@@ -4545,6 +4574,7 @@ mod tests {
         .expect("auto import succeeds");
         unsafe {
             std::env::remove_var("CLIPROXY_HOME");
+            std::env::remove_var("CODEX_AUTO_IMPORT_CLIPROXY");
         }
 
         assert!(env.auth_file("auto-foreign-account").exists());
@@ -4611,6 +4641,28 @@ mod tests {
     }
 
     #[test]
+    fn cliproxy_auto_import_is_opt_in() {
+        let _guard = env_lock();
+        unsafe {
+            std::env::remove_var("CODEX_AUTO_IMPORT_CLIPROXY");
+        }
+        assert!(!should_auto_import_cliproxy(Some(&Commands::List {
+            json: false,
+            all: false,
+        })));
+        unsafe {
+            std::env::set_var("CODEX_AUTO_IMPORT_CLIPROXY", "1");
+        }
+        assert!(should_auto_import_cliproxy(Some(&Commands::List {
+            json: false,
+            all: false,
+        })));
+        unsafe {
+            std::env::remove_var("CODEX_AUTO_IMPORT_CLIPROXY");
+        }
+    }
+
+    #[test]
     fn auto_import_cliproxy_materializes_same_identity_team_lane_from_export() {
         let _guard = env_lock();
         let env = test_env("cliproxy-auto-import-lane-export");
@@ -4654,6 +4706,7 @@ mod tests {
         );
 
         unsafe {
+            std::env::set_var("CODEX_AUTO_IMPORT_CLIPROXY", "1");
             std::env::set_var("CLIPROXY_HOME", &cliproxy_root);
         }
         maybe_auto_import_cliproxy(
@@ -4666,6 +4719,7 @@ mod tests {
         .expect("auto import succeeds");
         unsafe {
             std::env::remove_var("CLIPROXY_HOME");
+            std::env::remove_var("CODEX_AUTO_IMPORT_CLIPROXY");
         }
 
         let accounts = list_accounts(&env).expect("list accounts");
@@ -4753,6 +4807,7 @@ mod tests {
         );
 
         unsafe {
+            std::env::set_var("CODEX_AUTO_IMPORT_CLIPROXY", "1");
             std::env::set_var("CLIPROXY_HOME", &cliproxy_root);
         }
         maybe_auto_import_cliproxy(
@@ -4765,6 +4820,7 @@ mod tests {
         .expect("auto import succeeds");
         unsafe {
             std::env::remove_var("CLIPROXY_HOME");
+            std::env::remove_var("CODEX_AUTO_IMPORT_CLIPROXY");
         }
 
         let accounts = list_accounts(&env).expect("list accounts");
@@ -4858,6 +4914,7 @@ mod tests {
         );
 
         unsafe {
+            std::env::set_var("CODEX_AUTO_IMPORT_CLIPROXY", "1");
             std::env::set_var("CLIPROXY_HOME", &cliproxy_root);
         }
         maybe_auto_import_cliproxy(
@@ -4870,6 +4927,7 @@ mod tests {
         .expect("auto import succeeds");
         unsafe {
             std::env::remove_var("CLIPROXY_HOME");
+            std::env::remove_var("CODEX_AUTO_IMPORT_CLIPROXY");
         }
 
         let accounts = list_accounts(&env).expect("list accounts");

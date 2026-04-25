@@ -35,7 +35,7 @@ pub(super) fn cliproxy_auto_import_enabled() -> bool {
                 "1" | "true" | "yes" | "on"
             )
         })
-        .unwrap_or(true)
+        .unwrap_or(false)
 }
 
 pub(super) fn should_auto_import_cliproxy(command: Option<&Commands>) -> bool {

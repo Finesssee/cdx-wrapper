@@ -65,9 +65,6 @@ The core Codex launchers use shared `~/.codex` state and only swap
 | `CDX_CODEX_BIN` | path to the real `codex` binary |
 | `CDX_PRESERVE_PROVIDER_ENV=1` | keep host `OPENAI_*` overrides when launching |
 | `CDX_USAGE_TIMEOUT_SECONDS` | timeout for `cdxusage` status probes |
-| `DROID_USAGE_TOOL` | `ddxusage` |
-| `DROID_USAGE_CACHE_FILE` | Droid audit / picker quota snapshots |
-| `DROID_USAGE_LIVE_TOOL` | `ddxlive` (falls back to `AI_USAGE_LIVE_TOOL`) |
 
 `cdx`, `cdxr`, `cdxlogin`, and `cdxusage` are installed as real binaries. The
 old quota/panel alias surface is not installed by default.

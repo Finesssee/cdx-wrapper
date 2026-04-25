@@ -25,8 +25,8 @@ preserved together in metadata instead of flattening one over the other.
 
 ## Lane deduplication
 
-Visible wrapper account surfaces (picker, `cdxaccount list`, panel rows,
-smart-resume) are deduped by `(identity, workspace, lane)`:
+Visible wrapper account list surfaces are deduped by `(identity, workspace,
+lane)`:
 
 - Stale filesystem roots for the same identity + lane collapse down to one
   representative row.
@@ -45,53 +45,25 @@ smart-resume) are deduped by `(identity, workspace, lane)`:
 - `conflict` — overlaps an existing identity in a suspicious way; not merged
 - `stale` — old export that does not reflect current truth
 
-Only `new` rows are imported. Normal `cdx` / `cdxr` startup also reconciles
-same-identity alternate lane tokens from `cli-proxy-plus` exports and
-`auths/codex-snapshots`. When a managed account already exists and a foreign
-token proves a different paid lane for the same identity, `cdx-wrapper`
-materializes a sibling saved root so the lane becomes directly pickable and
-smart-resume can target it.
+Only `new` rows are imported. The command is a hidden compatibility path for
+older cliproxy exports, not part of the normal wrapper launch path.
 
-The same safe `new`-only import runs automatically before normal
-account-facing `cdx` commands, so fresh Codex exports dropped into
-`~/cli-proxy-plus/auths` become available without a manual import step. Set
-`CODEX_AUTO_IMPORT_CLIPROXY=0` to disable this.
+Cliproxy import is now explicit. Run `codex-account import-cliproxy --apply`
+for legacy exports, or set `CODEX_AUTO_IMPORT_CLIPROXY=1` if you intentionally
+want the old automatic import behavior while using legacy account commands.
+Normal `cdx`, `cdxr`, `cdxlogin`, `cdxusage`, and `codex-account migrate`
+do not import cliproxy state.
 
-## Auth health probing
-
-`cdxauth probe` (a.k.a. `codex-auth summary`) runs a real lightweight
-`codex exec` probe and classifies each account:
-
-- `healthy`
-- `refresh_token_reused`
-- `usage_limited`
-- `expired_or_unauthorized`
-- `stale_unknown`
-
-This is a truer signal than `login status` alone. Flags: `--active`,
-`--all`, `--hot`, `--json`.
-
-## Lineage: owner + hot set
+## Lineage metadata
 
 Account metadata tracks:
 
 - `owner_machine` — which machine this account was originally logged in on
-- whether auth was created by a fresh local login or a bootstrap import
 - last local use timestamp
 - token lineage fingerprints
 
-Tools on top of that:
-
-- `cdxowner [account]` — current machine vs. owner view
-- `cdxhot [--json]` — inferred hot set (last 7 days of local use)
-- `cdxbootstrap <archive>` — explicit copied-auth path. Imported accounts
-  are marked `bootstrap_import` rather than "fresh here". Use `cdxlogin` on
-  a machine to make an account truly fresh there.
-- `cdxmirror [account]` — mirrors one chosen account's auth into
-  `~/.codex/auth.json` so raw `/usr/bin/codex` can follow the same identity.
-  Convenience path only; mirror warns when copying shared-lineage or
-  non-fresh auth. Per-account wrapper auth remains the primary source of
-  truth.
+This metadata is informational. The active wrapper flow switches identity by
+copying only the selected account's `auth.json` into shared `~/.codex/auth.json`.
 
 ## Visible entitlements
 
