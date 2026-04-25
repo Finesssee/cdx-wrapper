@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod app_server_usage;
+pub mod desktop;
 pub mod doctor;
 pub mod launch;
 pub mod login;

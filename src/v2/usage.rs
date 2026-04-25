@@ -472,6 +472,13 @@ pub fn run_app_server_usage_for_home(codex_home: &Path) -> Result<AppServerUsage
     let codex = resolve_real_codex_bin()
         .or_else(|| which::which("codex").ok())
         .context("failed to locate codex")?;
+    run_app_server_usage_for_home_with_codex(codex_home, &codex)
+}
+
+pub fn run_app_server_usage_for_home_with_codex(
+    codex_home: &Path,
+    codex: &Path,
+) -> Result<AppServerUsageReport> {
     let mut command = Command::new(codex);
     scrub_provider_env(&mut command);
     command

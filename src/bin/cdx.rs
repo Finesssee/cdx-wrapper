@@ -59,7 +59,7 @@ fn run_cdx_subcommand(args: &[String]) -> Result<Option<i32>> {
             .map(String::as_str)
             .unwrap_or("legacy command");
         bail!(
-            "`cdx {command}` is not part of the supported cdx surface anymore; use `cdx list`, `cdx active`, `cdx use <account>`, `cdx explain <account>`, `cdx login`, `cdx usage`, `cdx doctor`, or `cdxr`"
+            "`cdx {command}` is not part of the supported cdx surface anymore; use `cdx list`, `cdx active`, `cdx use <account>`, `cdx explain <account>`, `cdx login`, `cdx usage`, `cdx app`, `cdx doctor`, or `cdxr`"
         );
     }
     if binary == "cdx-list" {
@@ -87,6 +87,9 @@ fn run_cdx_subcommand(args: &[String]) -> Result<Option<i32>> {
         let env = Env::load();
         return doctor::run_doctor(&env, json).map(Some);
     }
+    if binary == "cdx-app" {
+        return cdx_wrapper::v2::desktop::run_app(&forwarded).map(Some);
+    }
     let status = run_helper(binary, &forwarded)?;
     Ok(Some(exit_code(status.code())))
 }
@@ -104,6 +107,8 @@ Usage:
   cdx active
   cdx use <account>
   cdx explain <account> [--json]
+  cdx app status [--json]
+  cdx app usage [--json]
   cdx migrate
   cdx doctor [--json]
   cdx install [options]
@@ -117,6 +122,7 @@ Examples:
   cdx usage --json
   cdx usage --all
   cdx explain personal
+  cdx app usage
   cdxr --account personal <session-id-or-thread-name>
 
 Notes:
@@ -137,6 +143,7 @@ fn cdx_subcommand_helper(args: &[String]) -> Option<(&'static str, Vec<String>)>
         "account" | "accounts" => Some(("cdx-removed-account-alias", args.to_vec())),
         "login" => Some(("cdxlogin", args[1..].to_vec())),
         "usage" | "status" => Some(("cdxusage", args[1..].to_vec())),
+        "app" => Some(("cdx-app", args[1..].to_vec())),
         "doctor" => Some(("cdx-doctor", args[1..].to_vec())),
         "list" => Some(("cdx-list", args[1..].to_vec())),
         "active" => Some(("cdx-active", args[1..].to_vec())),
@@ -950,6 +957,10 @@ mod tests {
         assert_eq!(
             cdx_subcommand_helper(&args(&["usage", "--all", "--json"])),
             Some(("cdxusage", args(&["--all", "--json"])))
+        );
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["app", "status", "--json"])),
+            Some(("cdx-app", args(&["status", "--json"])))
         );
     }
 

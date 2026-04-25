@@ -33,6 +33,8 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx usage --json` | write the structured snapshot shape as JSON |
 | `cdx usage --all` | sweep all usable accounts and print a local-time 5h/7d table |
 | `cdx usage --all --json` | write the all-account usage report as JSON |
+| `cdx app status` | show whether Codex.app, its bundled app-server, Desktop auth, and the control socket are present |
+| `cdx app usage` | copy Desktop `~/.codex/auth.json` into a temporary home and read Desktop-account app-server usage without writing back |
 
 Usage prefers Codex app-server RPC (`account/read` and
 `account/rateLimits/read`) and falls back to `/status` text only if structured
@@ -45,6 +47,13 @@ Do not launch a second full `cdx` / `cdxr` TUI to check usage. The wrapper
 blocks that path because a second interactive Codex process can perturb shared
 `~/.codex-cli` runtime state. Use `cdx usage` outside Codex or `/status` inside the
 running Codex session.
+
+`cdx app usage` is separate from wrapper-account usage. It reports the account
+currently saved in Codex.app's `~/.codex/auth.json` by probing a temporary copy,
+so it does not swap the Desktop account and does not require restarting
+Codex.app. Live Desktop proxy attach is available only if Codex.app starts an
+`app-server-control.sock`; the current Desktop build runs the app-server through
+private stdio, so `cdx app` uses the temp snapshot path.
 
 ## Agent-friendly CLI behavior
 
