@@ -5,7 +5,7 @@ if CommandLine.arguments.contains("--once") {
     let semaphore = DispatchSemaphore(value: 0)
     Task.detached {
         do {
-            let state = try await CdxClient().loadState()
+            let state = try await CdxClient().loadBaseState()
             let cli = state.activeCliAccount ?? "unknown"
             let desktop = state.desktopUsage?.accountIdentity?.email ?? "unknown"
             print("cli=\(cli) desktop=\(desktop) accounts=\(state.accounts.count)")

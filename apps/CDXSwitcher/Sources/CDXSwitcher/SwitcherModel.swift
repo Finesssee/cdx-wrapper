@@ -30,7 +30,7 @@ final class SwitcherModel: ObservableObject {
             )
             message = "Updated \(Date().formatted(date: .omitted, time: .shortened))"
         } catch {
-            errorMessage = error.localizedDescription
+            show(error)
         }
         isLoading = false
     }
@@ -43,7 +43,7 @@ final class SwitcherModel: ObservableObject {
             state = try await client.loadState()
             message = "Updated \(Date().formatted(date: .omitted, time: .shortened))"
         } catch {
-            errorMessage = error.localizedDescription
+            show(error)
         }
         isRefreshingUsage = false
         isLoading = false
@@ -62,7 +62,7 @@ final class SwitcherModel: ObservableObject {
             )
             message = "Usage updated \(Date().formatted(date: .omitted, time: .shortened))"
         } catch {
-            errorMessage = error.localizedDescription
+            show(error)
         }
         isRefreshingUsage = false
     }
@@ -101,8 +101,17 @@ final class SwitcherModel: ObservableObject {
             message = success
             state = try await client.loadBaseState()
         } catch {
-            errorMessage = error.localizedDescription
+            show(error)
         }
         isLoading = false
+    }
+
+    private func show(_ error: Error) {
+        let description = error.localizedDescription
+        if description.contains("another cdx-managed Codex session is running") {
+            errorMessage = "Usage refresh is busy because another cdx session holds the lock. Switching still works; close or wait for that session, then refresh usage."
+        } else {
+            errorMessage = description
+        }
     }
 }

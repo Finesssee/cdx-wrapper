@@ -36,7 +36,7 @@ struct SwitcherView: View {
                     }
                 }
                 .buttonStyle(.bordered)
-                .help("Refresh accounts and usage")
+                .help("Refresh accounts and active account state")
             }
 
             HStack(spacing: 12) {
@@ -99,10 +99,14 @@ struct SwitcherView: View {
             if let error = model.errorMessage {
                 Text(error)
                     .font(.caption)
-                    .foregroundStyle(.red)
-                    .lineLimit(3)
+                    .foregroundStyle(error.contains("Usage refresh is busy") ? .orange : .red)
+                    .lineLimit(4)
             } else if let message = model.message {
                 Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if model.state.usageRows.isEmpty {
+                Text("Usage is optional. Click Refresh Usage when no cdx session is holding the lock.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
