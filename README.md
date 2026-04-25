@@ -21,7 +21,9 @@ cdx login                     # choose browser/device/manual login method
 cdx login --bulk              # keep adding accounts in one interactive run
 cdx login --manual-callback   # paste callback URL fallback
 cdx usage                     # active account structured usage snapshot
+cdx usage --all               # all usable accounts, 5h/7d, local reset times
 cdx list                      # list saved accounts
+cdx explain personal          # inspect one account and its live usage
 cdx migrate                   # import old auth-only account stores
 cdx                           # account picker → launch Codex under the selected account
 cdxr weekly-review            # resolve a session target, then run codex resume
@@ -85,7 +87,9 @@ The shared CLI-home auth migration has landed for the core Codex surfaces:
 - `cdx` — serialized shared-`~/.codex-cli` Codex launch
 - `cdx login` — temporary-home login capture that stores only `auth.json`
 - `cdx usage` — active-account structured app-server usage snapshot
+- `cdx usage --all` — all usable accounts with local-time 5h/7d limits
 - `cdx list` / `cdx active` / `cdx use <account>` — account management
+- `cdx explain <account>` — one-account metadata and live usage diagnostics
 - `cdx migrate` — auth-only import from legacy `~/.codex-cdx`
 - `cdx install` / `cdx uninstall` — shell and launcher wiring
 - `cdxr` — same launch contract, with native `codex resume`

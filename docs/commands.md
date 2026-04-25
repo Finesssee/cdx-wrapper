@@ -17,6 +17,8 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx login --manual-callback` | fallback browser flow: print auth URL, let you paste the final callback URL, then save/activate `auth.json`; alias: `--fallback-url` |
 | `cdx login --account <account>` | override the auto-derived account label |
 | `cdx usage [--json]` | lock-protected active-account structured usage snapshot with per-account cache |
+| `cdx usage --all [--json]` | check every usable account, print 5h/7d limits in local time, and restore the original active account |
+| `cdx explain <account> [--json]` | show one account's identity/workspace metadata and live 5h/7d usage when launchable |
 | `cdx <subcommand> --help` | focused help and copy-pasteable examples for that subcommand |
 | `cdxr` | select a usable account, activate it, verify the current paid plan, then run native `codex resume` |
 | `cdxr --account <account> <session-id-or-thread-name>` | resume with that account |
@@ -29,6 +31,8 @@ survive across shell re-sources and stay unlinked from any shell functions.
 |---|---|
 | `cdx usage` | active-account Codex app-server rate-limit snapshot with Codex-style percent-left output |
 | `cdx usage --json` | write the structured snapshot shape as JSON |
+| `cdx usage --all` | sweep all usable accounts and print a local-time 5h/7d table |
+| `cdx usage --all --json` | write the all-account usage report as JSON |
 
 Usage prefers Codex app-server RPC (`account/read` and
 `account/rateLimits/read`) and falls back to `/status` text only if structured
@@ -55,6 +59,8 @@ running Codex session.
   interactive picker or marker account.
 - `cdx usage` accepts only documented flags, so typos fail fast instead of
   silently changing output.
+- `cdx explain <account>` is the fastest way to inspect a suspicious account
+  without manually reading metadata files.
 
 ## Legacy import
 
@@ -75,6 +81,7 @@ semantics.
 | `cdx list [--json] [--all]` | native account list with account, email, plan, state, and active/touched markers; `--all` includes quarantined/free/imported saved accounts |
 | `cdx active [--json]` | native active-account printout; JSON returns the same row shape as `cdx list --json` when metadata exists |
 | `cdx use <account> [--json]` | natively activate a usable account by copying only its `auth.json` into `~/.codex-cli/auth.json`; quarantined/free/imported rows are refused |
+| `cdx explain <account> [--json]` | inspect account metadata, duplicate-email context, and live usage for one account |
 | `cdx doctor [--json]` | textual health report / structured output, including quarantined-account count and friendly invalid-auth errors |
 | `cdx install` / `cdx uninstall` | shell-profile + launcher wiring |
 

@@ -14,7 +14,10 @@ use serde_json::{Value, json};
 
 use super::{
     Env,
-    accounts::{discover_all, normalize_lane_key, quarantine_account, update_account_plan},
+    accounts::{
+        Account, discover, discover_all, normalize_lane_key, quarantine_account,
+        update_account_plan,
+    },
     launch::{
         LaunchLock, activate_account, active_lock_metadata, ensure_shared_codex,
         reconcile_active_account_auth,
@@ -71,6 +74,29 @@ pub struct UsageRateLimit {
     pub rate_limit_reached_type: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageAllReport {
+    pub active_restored_to: Option<String>,
+    pub total_accounts_all: usize,
+    pub usable_accounts: usize,
+    pub quarantined_or_nonusable: usize,
+    pub rows: Vec<UsageAllRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageAllRow {
+    pub account: String,
+    pub email: String,
+    pub plan: String,
+    pub state: String,
+    pub source: Option<String>,
+    pub five_hour_left: Option<String>,
+    pub five_hour_reset_local: Option<String>,
+    pub seven_day_left: Option<String>,
+    pub seven_day_reset_local: Option<String>,
+    pub error: Option<String>,
+}
+
 pub fn run_active_usage(env: &Env, json: bool) -> Result<i32> {
     ensure_shared_codex(env)?;
     let account = active_account(env).ok_or_else(|| anyhow!("no active account recorded yet"))?;
@@ -84,6 +110,20 @@ pub fn run_active_usage(env: &Env, json: bool) -> Result<i32> {
         }
         Err(_) => run_usage_while_locked(env, &account, json),
     }
+}
+
+pub fn run_all_usage(env: &Env, json: bool) -> Result<i32> {
+    let report = probe_all_usage_live(env)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_all_usage_report(&report);
+    }
+    Ok(if report.rows.iter().any(|row| row.error.is_some()) {
+        1
+    } else {
+        0
+    })
 }
 
 pub fn probe_active_usage_live(env: &Env) -> Result<UsageSnapshot> {
@@ -103,6 +143,63 @@ pub fn probe_active_usage_live(env: &Env) -> Result<UsageSnapshot> {
             Ok(snapshot)
         }
         Err(err) => Err(err),
+    }
+}
+
+pub fn probe_account_usage_live(env: &Env, account: &str) -> Result<UsageSnapshot> {
+    ensure_shared_codex(env)?;
+    let restore = active_account(env);
+    let result = match LaunchLock::acquire(env, account, "cdxusage") {
+        Ok(_lock) => {
+            let snapshot = capture_usage(env, account)?;
+            write_cache(env, account, &snapshot)?;
+            reconcile_account_plan_from_snapshot(env, account, &snapshot)?;
+            Ok(snapshot)
+        }
+        Err(err) => Err(err),
+    };
+    let restore_result = restore_active_account(env, restore.as_deref());
+    match (result, restore_result) {
+        (Ok(snapshot), Ok(())) => Ok(snapshot),
+        (Err(err), Ok(())) => Err(err),
+        (Ok(_), Err(err)) | (Err(_), Err(err)) => Err(err),
+    }
+}
+
+pub fn probe_all_usage_live(env: &Env) -> Result<UsageAllReport> {
+    ensure_shared_codex(env)?;
+    let restore = active_account(env);
+    let result = (|| {
+        let _lock = LaunchLock::acquire(env, "usage-all", "cdxusage")?;
+        let all_accounts = discover_all(env)?;
+        let accounts = discover(env)?;
+        let mut rows = Vec::new();
+        for account in &accounts {
+            match capture_usage(env, &account.key) {
+                Ok(snapshot) => {
+                    write_cache(env, &account.key, &snapshot)?;
+                    reconcile_account_plan_from_snapshot(env, &account.key, &snapshot)?;
+                    rows.push(usage_all_row(account, Some(&snapshot), None));
+                }
+                Err(err) => rows.push(usage_all_row(account, None, Some(err.to_string()))),
+            }
+        }
+        Ok(UsageAllReport {
+            active_restored_to: restore.clone(),
+            total_accounts_all: all_accounts.len(),
+            usable_accounts: accounts.len(),
+            quarantined_or_nonusable: all_accounts.len().saturating_sub(accounts.len()),
+            rows,
+        })
+    })();
+    let restore_result = restore_active_account(env, restore.as_deref());
+    match (result, restore_result) {
+        (Ok(mut report), Ok(())) => {
+            report.active_restored_to = active_account(env);
+            Ok(report)
+        }
+        (Err(err), Ok(())) => Err(err),
+        (Ok(_), Err(err)) | (Err(_), Err(err)) => Err(err),
     }
 }
 
@@ -138,6 +235,19 @@ fn run_usage_while_locked(env: &Env, account: &str, json: bool) -> Result<i32> {
         return Ok(0);
     }
     bail!("usage unavailable while cdx session is active");
+}
+
+fn restore_active_account(env: &Env, account: Option<&str>) -> Result<()> {
+    let Some(account_key) = account else {
+        return Ok(());
+    };
+    if let Some(account) = discover_all(env)?
+        .into_iter()
+        .find(|candidate| candidate.key == account_key)
+    {
+        activate_account(env, &account)?;
+    }
+    Ok(())
 }
 
 fn lock_belongs_to_account(env: &Env, account: &str) -> bool {
@@ -230,6 +340,121 @@ fn capture_current_shared_usage(env: &Env, account_key: &str) -> Result<UsageSna
         error: None,
         fallback_error: None,
     })
+}
+
+fn usage_all_row(
+    account: &Account,
+    snapshot: Option<&UsageSnapshot>,
+    error: Option<String>,
+) -> UsageAllRow {
+    let codex = snapshot.and_then(codex_rate_limit);
+    let primary = codex.and_then(|limit| limit.primary.as_ref());
+    let secondary = codex.and_then(|limit| limit.secondary.as_ref());
+    let identity = snapshot.and_then(|snapshot| snapshot.account_identity.as_ref());
+    UsageAllRow {
+        account: account.key.clone(),
+        email: identity
+            .and_then(|identity| identity.email.clone())
+            .unwrap_or_else(|| account.metadata.email.trim().to_string()),
+        plan: identity
+            .and_then(|identity| identity.plan_type.clone())
+            .unwrap_or_else(|| account.metadata.lane_key.trim().to_string()),
+        state: account_state(account),
+        source: snapshot.map(|snapshot| snapshot.source.clone()),
+        five_hour_left: primary
+            .and_then(|window| window.remaining_percent.map(render_percent_label)),
+        five_hour_reset_local: primary.and_then(local_reset_time),
+        seven_day_left: secondary
+            .and_then(|window| window.remaining_percent.map(render_percent_label)),
+        seven_day_reset_local: secondary.and_then(local_reset_time),
+        error: error.or_else(|| snapshot.and_then(|snapshot| snapshot.error.clone())),
+    }
+}
+
+pub fn codex_rate_limit(snapshot: &UsageSnapshot) -> Option<&UsageRateLimit> {
+    snapshot
+        .rate_limits
+        .iter()
+        .find(|limit| {
+            limit
+                .limit_id
+                .as_deref()
+                .is_some_and(|value| value.eq_ignore_ascii_case("codex"))
+        })
+        .or_else(|| snapshot.rate_limits.first())
+}
+
+pub fn local_reset_time(window: &UsageRateWindow) -> Option<String> {
+    if let Some(epoch) = window.resets_at_unix {
+        return Local
+            .timestamp_opt(epoch, 0)
+            .single()
+            .map(|time| time.format("%b %d %H:%M").to_string());
+    }
+    let value = window.resets_at.as_ref()?;
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|time| time.with_timezone(&Local).format("%b %d %H:%M").to_string())
+}
+
+fn account_state(account: &Account) -> String {
+    let quarantine_reason = account.metadata.quarantine_reason.trim();
+    let plan = normalize_lane_key(&account.metadata.lane_key);
+    if !quarantine_reason.is_empty() {
+        format!("quarantined:{quarantine_reason}")
+    } else if plan == "free" {
+        "free".to_string()
+    } else if !account.metadata.imported_from.trim().is_empty()
+        || matches!(
+            account
+                .metadata
+                .auth_source
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "cliproxy_import" | "bootstrap_import"
+        )
+    {
+        "imported".to_string()
+    } else {
+        "usable".to_string()
+    }
+}
+
+fn print_all_usage_report(report: &UsageAllReport) {
+    println!(
+        "accounts: {} usable / {} total ({} quarantined or nonusable)",
+        report.usable_accounts, report.total_accounts_all, report.quarantined_or_nonusable
+    );
+    if let Some(active) = &report.active_restored_to {
+        println!("active restored to: {active}");
+    }
+    println!(
+        "{:<42}  {:<8}  {:>5}  {:<12}  {:>5}  {:<12}  source",
+        "account", "plan", "5h", "reset", "7d", "reset"
+    );
+    for row in &report.rows {
+        println!(
+            "{:<42}  {:<8}  {:>5}  {:<12}  {:>5}  {:<12}  {}",
+            row.account,
+            empty_dash(&row.plan),
+            row.five_hour_left.as_deref().unwrap_or("?"),
+            row.five_hour_reset_local.as_deref().unwrap_or("?"),
+            row.seven_day_left.as_deref().unwrap_or("?"),
+            row.seven_day_reset_local.as_deref().unwrap_or("?"),
+            row.error
+                .as_deref()
+                .unwrap_or(row.source.as_deref().unwrap_or("?"))
+        );
+    }
+}
+
+fn empty_dash(value: &str) -> &str {
+    if value.trim().is_empty() { "-" } else { value }
+}
+
+fn render_percent_label(value: f64) -> String {
+    format!("{}%", render_percent(value))
 }
 
 #[derive(Debug, Clone, Default)]

@@ -1,22 +1,36 @@
 use anyhow::Result;
-use cdx_wrapper::v2::{Env, usage::run_active_usage};
+use cdx_wrapper::v2::{
+    Env,
+    usage::{run_active_usage, run_all_usage},
+};
 
 fn main() -> Result<()> {
-    let json = parse_args(std::env::args().skip(1).collect())?;
+    let options = parse_args(std::env::args().skip(1).collect())?;
     let env = Env::load();
-    let code = run_active_usage(&env, json)?;
+    let code = if options.all {
+        run_all_usage(&env, options.json)?
+    } else {
+        run_active_usage(&env, options.json)?
+    };
     std::process::exit(code);
 }
 
-fn parse_args(args: Vec<String>) -> Result<bool> {
-    let mut json = false;
+#[derive(Debug, Default, PartialEq, Eq)]
+struct UsageOptions {
+    json: bool,
+    all: bool,
+}
+
+fn parse_args(args: Vec<String>) -> Result<UsageOptions> {
+    let mut options = UsageOptions::default();
     for arg in args {
         match arg.as_str() {
             "-h" | "--help" | "help" => {
                 print_help();
                 std::process::exit(0);
             }
-            "--json" => json = true,
+            "--json" => options.json = true,
+            "--all" => options.all = true,
             value => {
                 anyhow::bail!(
                     "unknown argument: {value}\n  example: cdx usage --json\n  help: cdx usage --help"
@@ -24,7 +38,7 @@ fn parse_args(args: Vec<String>) -> Result<bool> {
             }
         }
     }
-    Ok(json)
+    Ok(options)
 }
 
 fn print_help() {
@@ -33,15 +47,18 @@ fn print_help() {
 cdxusage - read active-account Codex usage
 
 Usage:
-  cdxusage [--json]
-  cdx usage [--json]
+  cdxusage [--json] [--all]
+  cdx usage [--json] [--all]
 
 Options:
-  --json   Print the cached structured usage snapshot as JSON
+  --json   Print structured usage as JSON
+  --all    Check every usable account and restore the active account after
 
 Examples:
   cdx usage
   cdx usage --json
+  cdx usage --all
+  cdx usage --all --json
   cdx use personal && cdx usage --json
 
 Notes:
@@ -62,7 +79,24 @@ mod tests {
 
     #[test]
     fn parse_args_accepts_json() {
-        assert!(parse_args(args(&["--json"])).unwrap());
+        assert_eq!(
+            parse_args(args(&["--json"])).unwrap(),
+            UsageOptions {
+                json: true,
+                all: false
+            }
+        );
+    }
+
+    #[test]
+    fn parse_args_accepts_all_json() {
+        assert_eq!(
+            parse_args(args(&["--all", "--json"])).unwrap(),
+            UsageOptions {
+                json: true,
+                all: true
+            }
+        );
     }
 
     #[test]

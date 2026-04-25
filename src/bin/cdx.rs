@@ -12,6 +12,7 @@ use cdx_wrapper::v2::{
     launch::{
         activate_account, ensure_shared_codex, native_codex_exists, run_selected_account_codex,
     },
+    usage::{codex_rate_limit, local_reset_time, probe_account_usage_live},
 };
 
 fn main() -> Result<()> {
@@ -67,6 +68,11 @@ fn run_cdx_subcommand(args: &[String]) -> Result<Option<i32>> {
         let env = Env::load();
         return run_use(&env, &options).map(Some);
     }
+    if binary == "cdx-explain" {
+        let options = parse_explain_args(&forwarded)?;
+        let env = Env::load();
+        return run_explain(&env, &options).map(Some);
+    }
     if binary == "cdx-doctor" {
         let json = parse_doctor_args(&forwarded)?;
         let env = Env::load();
@@ -84,10 +90,11 @@ cdx - Codex account wrapper
 Usage:
   cdx [--account <account>] [--] [codex args...]
   cdx login [--bulk] [--account <account>] [--browser|--device|--manual-callback]
-  cdx usage [--json]
+  cdx usage [--all] [--json]
   cdx list
   cdx active
   cdx use <account>
+  cdx explain <account> [--json]
   cdx migrate
   cdx doctor [--json]
   cdx install [options]
@@ -99,6 +106,8 @@ Examples:
   cdx --account personal
   cdx --account work -- --help
   cdx usage --json
+  cdx usage --all
+  cdx explain personal
   cdxr --account personal <session-id-or-thread-name>
 
 Notes:
@@ -123,6 +132,7 @@ fn cdx_subcommand_helper(args: &[String]) -> Option<(&'static str, Vec<String>)>
         "list" => Some(("cdx-list", args[1..].to_vec())),
         "active" => Some(("cdx-active", args[1..].to_vec())),
         "use" => Some(("cdx-use", args[1..].to_vec())),
+        "explain" => Some(("cdx-explain", args[1..].to_vec())),
         "migrate" | "install" | "uninstall" | "resolve" | "touched" | "last" | "rename" => {
             Some(("codex-account", args.to_vec()))
         }
@@ -176,10 +186,11 @@ fn run_list(env: &Env, options: &ListOptions) -> Result<i32> {
     };
     let active = read_marker(env, ".active_account");
     let touched = read_marker(env, ".touched_account");
-    let rows = accounts
+    let mut rows = accounts
         .iter()
         .map(|account| list_row(account, active.as_deref(), touched.as_deref()))
         .collect::<Vec<_>>();
+    annotate_duplicate_contexts(&mut rows);
     if options.json {
         println!("{}", serde_json::to_string_pretty(&rows)?);
     } else {
@@ -339,6 +350,7 @@ struct ListRow {
     email: String,
     plan: String,
     state: String,
+    context: String,
     markers: Vec<String>,
     last_plan_seen_at: String,
 }
@@ -378,8 +390,29 @@ fn list_row(account: &Account, active: Option<&str>, touched: Option<&str>) -> L
         email: metadata.email.trim().to_string(),
         plan,
         state,
+        context: String::new(),
         markers,
         last_plan_seen_at: metadata.last_plan_seen_at.trim().to_string(),
+    }
+}
+
+fn annotate_duplicate_contexts(rows: &mut [ListRow]) {
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for row in rows.iter() {
+        let email = row.email.trim().to_ascii_lowercase();
+        if !email.is_empty() {
+            *counts.entry(email).or_default() += 1;
+        }
+    }
+    for row in rows {
+        let email = row.email.trim().to_ascii_lowercase();
+        if counts.get(&email).copied().unwrap_or(0) > 1 {
+            row.context = row
+                .account
+                .split_once("--")
+                .map(|(_, suffix)| suffix.to_string())
+                .unwrap_or_else(|| "base".to_string());
+        }
     }
 }
 
@@ -392,16 +425,17 @@ fn print_list_rows(rows: &[ListRow]) {
         return;
     }
     println!(
-        "{:<24}  {:<32}  {:<10}  {:<28}  markers",
-        "account", "email", "plan", "state"
+        "{:<42}  {:<32}  {:<10}  {:<28}  {:<24}  markers",
+        "account", "email", "plan", "state", "context"
     );
     for row in rows {
         println!(
-            "{:<24}  {:<32}  {:<10}  {:<28}  {}",
+            "{:<42}  {:<32}  {:<10}  {:<28}  {:<24}  {}",
             row.account,
             empty_dash(&row.email),
             empty_dash(&row.plan),
             row.state,
+            empty_dash(&row.context),
             if row.markers.is_empty() {
                 "-".to_string()
             } else {
@@ -455,6 +489,201 @@ Checks:
   usage cache identity
   live token validity through Codex app-server RPC"
     );
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ExplainOptions {
+    account: String,
+    json: bool,
+}
+
+fn parse_explain_args(args: &[String]) -> Result<ExplainOptions> {
+    let mut account = None;
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" | "help" => {
+                print_explain_help();
+                std::process::exit(0);
+            }
+            "--json" => json = true,
+            value if value.starts_with('-') => bail!(
+                "unknown argument: {value}\n  example: cdx explain personal\n  help: cdx explain --help"
+            ),
+            value => {
+                if account.is_some() {
+                    bail!("unexpected extra account: {value}\n  example: cdx explain personal");
+                }
+                account = Some(value.to_string());
+            }
+        }
+    }
+    let account = account
+        .ok_or_else(|| anyhow::anyhow!("missing account\n  example: cdx explain personal"))?;
+    Ok(ExplainOptions { account, json })
+}
+
+fn print_explain_help() {
+    println!(
+        "\
+cdx explain - explain one saved cdx account
+
+Usage:
+  cdx explain <account> [--json]
+
+Shows:
+  saved email, plan, state, identity suffix, workspace hint, live usage when launchable"
+    );
+}
+
+#[derive(Debug, serde::Serialize)]
+struct ExplainRow {
+    account: String,
+    email: String,
+    plan: String,
+    state: String,
+    identity: String,
+    workspace: String,
+    auth_source: String,
+    last_plan_seen_at: String,
+    five_hour_left: Option<String>,
+    five_hour_reset_local: Option<String>,
+    seven_day_left: Option<String>,
+    seven_day_reset_local: Option<String>,
+    usage_source: Option<String>,
+    usage_error: Option<String>,
+}
+
+fn run_explain(env: &Env, options: &ExplainOptions) -> Result<i32> {
+    ensure_shared_codex(env)?;
+    let accounts = discover_all(env)?;
+    let active = read_marker(env, ".active_account");
+    let touched = read_marker(env, ".touched_account");
+    let account = find_account(&accounts, &options.account).ok_or_else(|| {
+        anyhow::anyhow!(
+            "{}",
+            unknown_account_error("cdx explain", &options.account, &accounts)
+        )
+    })?;
+    let row = list_row(account, active.as_deref(), touched.as_deref());
+    let mut explain = explain_row(account, &row);
+    if row.state == "usable" {
+        match probe_account_usage_live(env, &account.key) {
+            Ok(snapshot) => {
+                explain.usage_source = Some(snapshot.source.clone());
+                if let Some(limit) = codex_rate_limit(&snapshot) {
+                    if let Some(primary) = &limit.primary {
+                        explain.five_hour_left = primary.remaining_percent.map(format_percent);
+                        explain.five_hour_reset_local = local_reset_time(primary);
+                    }
+                    if let Some(secondary) = &limit.secondary {
+                        explain.seven_day_left = secondary.remaining_percent.map(format_percent);
+                        explain.seven_day_reset_local = local_reset_time(secondary);
+                    }
+                }
+                explain.usage_error = snapshot.error;
+            }
+            Err(err) => explain.usage_error = Some(err.to_string()),
+        }
+    } else {
+        explain.usage_error = Some("not launchable; usage probe skipped".to_string());
+    }
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&explain)?);
+    } else {
+        print_explain_row(&explain);
+    }
+    Ok(if explain.usage_error.is_some() && row.state == "usable" {
+        1
+    } else {
+        0
+    })
+}
+
+fn explain_row(account: &Account, row: &ListRow) -> ExplainRow {
+    ExplainRow {
+        account: account.key.clone(),
+        email: row.email.clone(),
+        plan: row.plan.clone(),
+        state: row.state.clone(),
+        identity: short_identity(&account.metadata.identity_key),
+        workspace: workspace_label(account),
+        auth_source: account.metadata.auth_source.trim().to_string(),
+        last_plan_seen_at: row.last_plan_seen_at.clone(),
+        five_hour_left: None,
+        five_hour_reset_local: None,
+        seven_day_left: None,
+        seven_day_reset_local: None,
+        usage_source: None,
+        usage_error: None,
+    }
+}
+
+fn short_identity(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        return "-".to_string();
+    }
+    let suffix = value
+        .chars()
+        .rev()
+        .take(8)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>();
+    if let Some((prefix, _)) = value.split_once(':') {
+        format!("{prefix}:...{suffix}")
+    } else {
+        format!("...{suffix}")
+    }
+}
+
+fn workspace_label(account: &Account) -> String {
+    let title = account.metadata.workspace_title.trim();
+    let key = account.metadata.workspace_key.trim();
+    match (title.is_empty(), key.is_empty()) {
+        (false, false) => format!("{title} ({})", short_identity(key)),
+        (false, true) => title.to_string(),
+        (true, false) => short_identity(key),
+        (true, true) => "-".to_string(),
+    }
+}
+
+fn format_percent(value: f64) -> String {
+    if value.fract().abs() < f64::EPSILON {
+        format!("{}%", value as i64)
+    } else {
+        format!("{value:.1}%")
+    }
+}
+
+fn print_explain_row(row: &ExplainRow) {
+    println!("account: {}", row.account);
+    println!("email: {}", empty_dash(&row.email));
+    println!("plan: {}", empty_dash(&row.plan));
+    println!("state: {}", row.state);
+    println!("identity: {}", row.identity);
+    println!("workspace: {}", row.workspace);
+    println!("auth source: {}", empty_dash(&row.auth_source));
+    println!("last plan seen: {}", empty_dash(&row.last_plan_seen_at));
+    println!(
+        "5h: {} reset {}",
+        row.five_hour_left.as_deref().unwrap_or("?"),
+        row.five_hour_reset_local.as_deref().unwrap_or("?")
+    );
+    println!(
+        "7d: {} reset {}",
+        row.seven_day_left.as_deref().unwrap_or("?"),
+        row.seven_day_reset_local.as_deref().unwrap_or("?")
+    );
+    println!(
+        "usage source: {}",
+        row.usage_source.as_deref().unwrap_or("-")
+    );
+    if let Some(error) = &row.usage_error {
+        println!("usage note: {error}");
+    }
 }
 
 fn run_helper(binary: &str, args: &[String]) -> Result<std::process::ExitStatus> {
@@ -629,6 +858,10 @@ mod tests {
             Some(("cdx-use", args(&["alice"])))
         );
         assert_eq!(
+            cdx_subcommand_helper(&args(&["explain", "alice"])),
+            Some(("cdx-explain", args(&["alice"])))
+        );
+        assert_eq!(
             cdx_subcommand_helper(&args(&["migrate"])),
             Some(("codex-account", args(&["migrate"])))
         );
@@ -669,6 +902,19 @@ mod tests {
     }
 
     #[test]
+    fn cdx_explain_args_parse_native_options() {
+        assert_eq!(
+            parse_explain_args(&args(&["alice", "--json"])).unwrap(),
+            ExplainOptions {
+                account: "alice".to_string(),
+                json: true
+            }
+        );
+        assert!(parse_explain_args(&args(&[])).is_err());
+        assert!(parse_explain_args(&args(&["alice", "bob"])).is_err());
+    }
+
+    #[test]
     fn cdx_doctor_routes_to_native_v2_doctor() {
         assert_eq!(
             cdx_subcommand_helper(&args(&["doctor", "--json"])),
@@ -685,6 +931,10 @@ mod tests {
         assert_eq!(
             cdx_subcommand_helper(&args(&["usage", "--json"])),
             Some(("cdxusage", args(&["--json"])))
+        );
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["usage", "--all", "--json"])),
+            Some(("cdxusage", args(&["--all", "--json"])))
         );
     }
 
