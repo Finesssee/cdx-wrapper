@@ -12,7 +12,7 @@ contract is intentionally simple:
 ## `cdxusage`
 
 `cdxusage` is lock-protected because account activation writes the same shared
-`~/.codex/auth.json` used by interactive launches.
+CLI auth file used by interactive wrapper launches: `~/.codex-cli/auth.json`.
 
 ```bash
 cdxusage
@@ -23,7 +23,7 @@ Behavior:
 
 - uses the current `.active_account`
 - acquires the same global lock as `cdx`, `cdxr`, and `cdxlogin`
-- activates the account auth into `~/.codex/auth.json`
+- activates the account auth into `~/.codex-cli/auth.json`
 - runs real Codex app-server RPC with `cli_auth_credentials_store="file"`
 - calls `account/read` and `account/rateLimits/read`
 - prints Codex-style human output with remaining percentages and local reset

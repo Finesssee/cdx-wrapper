@@ -27,7 +27,7 @@ pub struct Env {
 impl Env {
     pub fn load() -> Self {
         let base_home = default_base_home();
-        let shared_codex_dir = base_home.join(".codex");
+        let shared_codex_dir = resolve_cli_codex_home(&base_home);
         let accounts_root = resolve_accounts_root(&base_home);
         Self {
             base_home: base_home.clone(),
@@ -37,6 +37,16 @@ impl Env {
             shared_codex_dir: shared_codex_dir.clone(),
         }
     }
+}
+
+fn resolve_cli_codex_home(base_home: &Path) -> PathBuf {
+    if let Ok(value) = std::env::var("CDX_CODEX_HOME") {
+        let home = PathBuf::from(value);
+        if !home.as_os_str().is_empty() {
+            return home;
+        }
+    }
+    base_home.join(".codex-cli")
 }
 
 fn resolve_accounts_root(base_home: &Path) -> PathBuf {

@@ -38,8 +38,8 @@ if [ -z "$ACCOUNT_KEY" ] || [ "$ACCOUNT_KEY" = "<unset>" ]; then
   exit 1
 fi
 
-if ! echo "$SNAP" | grep -q "CODEX_HOME=<unset>"; then
-  printf 'FAIL %s — CODEX_HOME should be unset for shared-home launch\n' "$TEST_NAME"
+if ! echo "$SNAP" | grep -q "CODEX_HOME=$CODEX_BASE_HOME/.codex-cli"; then
+  printf 'FAIL %s — CODEX_HOME should be wrapper CLI home\n' "$TEST_NAME"
   printf '%s\n' "$SNAP"
   exit 1
 fi

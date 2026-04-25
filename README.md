@@ -31,15 +31,29 @@ cdxr weekly-review            # resolve a session target, then run codex resume
 - keep only `auth.json` per account
 - share the rest of the Codex state globally under `~/.codex`
 - force Codex file auth for wrapper-managed launches
-- serialize wrapper-managed launches while `~/.codex/auth.json` is active
+- serialize wrapper-managed launches while `~/.codex-cli/auth.json` is active
 - track `active` and `touched` accounts separately
 - make the shell commands easy to remember with the `cdx*` family
 
 ## Launch contract
 
-`cdx` and `cdxr` swap only `~/.codex/auth.json`. Normal launches do not set
-`CODEX_HOME`, so `config.toml`, `AGENTS.md`, sessions, skills, logs, cache, and
-history stay shared under the real `~/.codex`.
+`cdx` and `cdxr` run native Codex with `CODEX_HOME=~/.codex-cli`. That keeps
+wrapper CLI auth, sessions, logs, cache, and history separate from the desktop
+Codex app, which continues to own the real `~/.codex`.
+
+During setup, the wrapper links non-secret context files from `~/.codex` into
+`~/.codex-cli` when they exist:
+
+- `config.toml`
+- `AGENTS.md`
+- `skills`
+
+The wrapper swaps only `~/.codex-cli/auth.json`; it does not activate accounts
+by overwriting desktop `~/.codex/auth.json`.
+
+Because desktop and wrapper CLI auth are now separate, a desktop reauth does
+not refresh CLI account snapshots. Use `cdx login` when `cdx doctor` reports a
+revoked or expired CLI token.
 
 Every wrapper-managed Codex invocation adds:
 
@@ -52,14 +66,14 @@ The wrapper holds a global lock for the full child Codex process. A second
 
 `cdxlogin` uses a temporary `CODEX_HOME` for login capture, then copies only
 the resulting `auth.json` into `~/.codex-accounts/<account>/.codex/auth.json`
-and activates it in shared `~/.codex/auth.json`. Failed or interrupted logins
+and activates it in `~/.codex-cli/auth.json`. Failed or interrupted logins
 leave the active shared auth untouched.
 
 ## Status
 
-The shared-home auth migration has landed for the core Codex surfaces:
+The shared CLI-home auth migration has landed for the core Codex surfaces:
 
-- `cdx` — serialized shared-`~/.codex` Codex launch
+- `cdx` — serialized shared-`~/.codex-cli` Codex launch
 - `cdx login` — temporary-home login capture that stores only `auth.json`
 - `cdx usage` — active-account structured app-server usage snapshot
 - `cdx list` / `cdx active` / `cdx use <account>` — account management

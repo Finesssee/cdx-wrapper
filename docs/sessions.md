@@ -61,9 +61,9 @@ session-sync jobs pile up and race on shared state files.
 
 ## Rollout path normalization
 
-Wrapped `cdx` / `cdxr` launches keep the real `~/.codex` as the runtime home,
-so session rollouts already land under the shared
-`~/.codex/sessions/...` root.
+Wrapped `cdx` / `cdxr` launches use the wrapper CLI home as the runtime home,
+so session rollouts land under the shared CLI root:
+`~/.codex-cli/sessions/...`.
 
 ## Stale helper cleanup
 
@@ -74,7 +74,7 @@ running session kept `PATH` entries pointing at deleted helper targets from
 an old Codex install under `/usr/lib/node_modules/@openai/codex/...`.
 
 `codex-account cleanup` also kills stale Codex runtime trees whose `PATH`
-still references broken shared `~/.codex/tmp/arg0/codex-arg0*` helper dirs
+still references broken shared `~/.codex-cli/tmp/arg0/codex-arg0*` helper dirs
 or the deleted legacy `/usr/lib/node_modules/@openai/codex` install path,
 then prunes broken helper dirs that are no longer referenced by any live
 process.

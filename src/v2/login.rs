@@ -48,7 +48,6 @@ pub fn run_login(env: &Env, options: LoginOptions) -> Result<LoginResult> {
 
     let lock_account = options.account_label.as_deref().unwrap_or("login");
     let _lock = LaunchLock::acquire(env, lock_account, "cdxlogin")?;
-    super::launch::guard_desktop_codex_app_not_running("cdxlogin")?;
     reconcile_active_account_auth(env)?;
 
     let temp_home = create_temp_login_home(env)?;

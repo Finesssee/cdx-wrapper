@@ -4,28 +4,32 @@
 
 The current Codex launch path is deliberately small:
 
-- `cdx` and `cdxr` never set normal-launch `CODEX_HOME`
+- `cdx` and `cdxr` set normal-launch `CODEX_HOME` to the wrapper CLI home
+  `~/.codex-cli`
 - every wrapper-managed Codex child gets
   `-c 'cli_auth_credentials_store="file"'`
 - a global lock serializes full `cdx` / `cdxr` TUI launches, `cdxlogin`, and
   auth-switching operations
 - `cdx usage` may read fresh rate limits through Codex app-server while a TUI
   is active, but it must not launch a second full Codex TUI
-- `cdx`, `cdxr`, and `cdxlogin` refuse to swap shared auth while the desktop
-  Codex.app is running; close Codex.app first, or explicitly accept the risk
-  with `CDX_ALLOW_DESKTOP_AUTH_SWAP=1`
-- only `~/.codex/auth.json` is swapped during account activation
+- only `~/.codex-cli/auth.json` is swapped during account activation
 - refreshed auth is written back only when the shared auth identity still
   matches the selected account
 
-Everything else under `~/.codex` stays shared: config, `AGENTS.md`, sessions,
-skills, history, logs, cache, and temporary files.
+Desktop Codex.app keeps using `~/.codex`, including its own `auth.json`.
+Wrapper CLI sessions, logs, cache, history, and active auth live under
+`~/.codex-cli`. Non-secret context files (`config.toml`, `AGENTS.md`, `skills`)
+are linked from `~/.codex` into `~/.codex-cli` when present, so the CLI still
+inherits your normal instructions and settings without sharing desktop auth.
+Desktop reauth does not refresh CLI account snapshots; run `cdx login` when the
+CLI token expires or is revoked.
 
 ## Pruned Legacy Runtime
 
 The shared-auth runtime no longer builds or uses the old selector stack:
 
-- no managed per-account `CODEX_HOME`
+- no managed per-account `CODEX_HOME`; the wrapper uses one shared CLI
+  `CODEX_HOME`
 - no v2 round-robin selector cache
 - no v2 cliproxy quota snapshot reader
 - no v2 activity/process ledgers

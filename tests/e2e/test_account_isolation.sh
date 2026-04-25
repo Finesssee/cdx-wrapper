@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# E2E: Verify account isolation — normal cdx launch uses shared ~/.codex and leaves CODEX_HOME unset.
+# E2E: Verify account isolation — normal cdx launch uses wrapper CLI CODEX_HOME.
 set -euo pipefail
 
 TEST_NAME="account-isolation"
@@ -31,15 +31,14 @@ CODEX_HOME_VAL="${CODEX_HOME_LINE#CODEX_HOME=}"
 
 ACCOUNT_KEY="$(echo "$SNAP" | grep 'CDX_ACCOUNT_KEY=' | head -1 | cut -d= -f2)"
 
-if [ "$CODEX_HOME_VAL" != "<unset>" ]; then
-  printf 'FAIL %s — CODEX_HOME should be unset for shared-home launch, got %s\n' \
+if [ "$CODEX_HOME_VAL" != "$CODEX_BASE_HOME/.codex-cli" ]; then
+  printf 'FAIL %s — CODEX_HOME should be wrapper CLI home, got %s\n' \
     "$TEST_NAME" "$CODEX_HOME_VAL"
   exit 1
 fi
 
-if [ -d "$CODEX_BASE_HOME/.codex-cdx" ]; then
-  printf 'FAIL %s — .codex-cdx should not be created by normal launch\n' "$TEST_NAME"
-  find "$CODEX_BASE_HOME/.codex-cdx" -maxdepth 3 -print
+if [ ! -d "$CODEX_BASE_HOME/.codex-cli" ]; then
+  printf 'FAIL %s — .codex-cli should be created by normal launch\n' "$TEST_NAME"
   exit 1
 fi
 

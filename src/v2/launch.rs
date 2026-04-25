@@ -140,7 +140,7 @@ fn lock_busy_message(path: &Path, command_name: &str) -> String {
 
     if matches!(command_name, "cdx" | "cdxr") && matches!(command, "cdx" | "cdxr") {
         return format!(
-            "another Codex TUI is already running for account {account} via {command}; refusing to launch a second full cdx session because shared ~/.codex state can drift. Use `cdx usage` for rate limits, or exit the running Codex session first. ({})",
+            "another Codex TUI is already running for account {account} via {command}; refusing to launch a second full cdx session because shared ~/.codex-cli state can drift. Use `cdx usage` for rate limits, or exit the running Codex session first. ({})",
             path.display()
         );
     }
@@ -199,106 +199,10 @@ pub fn run_selected_account_codex_command(
     command_name: &str,
 ) -> Result<i32> {
     let _lock = LaunchLock::acquire(env, &account.key, command_name)?;
-    guard_desktop_codex_app_not_running(command_name)?;
     reconcile_active_account_auth(env)?;
     activate_account(env, account)?;
     let activated_auth = fs::read(&env.shared_auth_file).ok();
     run_codex_shared_home(env, &account.key, args, activated_auth.as_deref())
-}
-
-pub(crate) fn guard_desktop_codex_app_not_running(command_name: &str) -> Result<()> {
-    if desktop_auth_swap_guard_disabled() {
-        return Ok(());
-    }
-    let processes = desktop_codex_app_processes();
-    if processes.is_empty() {
-        return Ok(());
-    }
-    let rendered = processes
-        .iter()
-        .take(3)
-        .map(|process| {
-            format!(
-                "{} {}",
-                process.pid,
-                desktop_codex_process_label(&process.command)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    bail!(
-        "refusing to run {command_name}: Codex.app is currently open and uses the same ~/.codex/auth.json that cdx would swap. Close Codex.app first so the desktop app account is not changed underneath you. Detected: {rendered}. Override only when you accept the risk: CDX_ALLOW_DESKTOP_AUTH_SWAP=1 {command_name}"
-    )
-}
-
-fn desktop_auth_swap_guard_disabled() -> bool {
-    #[cfg(test)]
-    if std::env::var_os("CDX_TEST_ENABLE_DESKTOP_GUARD").is_none() {
-        return true;
-    }
-    env_flag_enabled("CDX_ALLOW_DESKTOP_AUTH_SWAP")
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct DesktopCodexProcess {
-    pid: u32,
-    command: String,
-}
-
-fn desktop_codex_app_processes() -> Vec<DesktopCodexProcess> {
-    desktop_codex_app_processes_from_ps(&read_process_table())
-}
-
-fn desktop_codex_app_processes_from_ps(process_table: &str) -> Vec<DesktopCodexProcess> {
-    process_table
-        .lines()
-        .filter_map(parse_desktop_codex_process_line)
-        .collect()
-}
-
-fn parse_desktop_codex_process_line(line: &str) -> Option<DesktopCodexProcess> {
-    let line = line.trim_start();
-    let (pid, command) = line.split_once(' ')?;
-    let pid = pid.trim().parse::<u32>().ok()?;
-    let command = command.trim();
-    if !command.contains("/Applications/Codex.app/Contents/") {
-        return None;
-    }
-    Some(DesktopCodexProcess {
-        pid,
-        command: command.to_string(),
-    })
-}
-
-fn desktop_codex_process_label(command: &str) -> &'static str {
-    if command.contains("/Contents/Resources/codex app-server") {
-        "Codex.app app-server"
-    } else if command.contains("/Contents/MacOS/Codex") {
-        "Codex.app"
-    } else if command.contains("Codex Helper") {
-        "Codex Helper"
-    } else {
-        "Codex.app process"
-    }
-}
-
-fn read_process_table() -> String {
-    let output = Command::new("ps").args(["ax", "-o", "pid=,args="]).output();
-    output
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .unwrap_or_default()
-}
-
-fn env_flag_enabled(key: &str) -> bool {
-    std::env::var(key)
-        .ok()
-        .map(|value| {
-            let value = value.trim().to_ascii_lowercase();
-            matches!(value.as_str(), "1" | "true" | "yes" | "on")
-        })
-        .unwrap_or(false)
 }
 
 pub(crate) fn reconcile_active_account_auth(env: &Env) -> Result<()> {
@@ -620,9 +524,7 @@ fn codex_command_with_home(
         .env_remove("CODEX_HOME")
         .env_remove("CDX_ACCOUNT_KEY")
         .env_remove("CDX_LAUNCHED_AT");
-    if let Some(codex_home) = codex_home {
-        command.env("CODEX_HOME", codex_home);
-    }
+    command.env("CODEX_HOME", codex_home.unwrap_or(&env.shared_codex_dir));
     if let Some(real_codex) = real_codex {
         command.env("REAL_CODEX_BIN", real_codex);
     }
@@ -837,11 +739,41 @@ pub fn native_codex_exists() -> bool {
 }
 
 pub fn ensure_shared_codex(env: &Env) -> Result<()> {
-    if !env.shared_codex_dir.exists() {
-        bail!(
-            "shared codex dir missing: {}",
-            env.shared_codex_dir.display()
-        );
+    fs::create_dir_all(&env.shared_codex_dir)
+        .with_context(|| format!("failed to create {}", env.shared_codex_dir.display()))?;
+    link_desktop_context_file(env, "config.toml")?;
+    link_desktop_context_file(env, "AGENTS.md")?;
+    link_desktop_context_file(env, "skills")?;
+    Ok(())
+}
+
+fn link_desktop_context_file(env: &Env, name: &str) -> Result<()> {
+    let source = env.base_home.join(".codex").join(name);
+    let dest = env.shared_codex_dir.join(name);
+    if !source.exists() || dest.exists() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&source, &dest).with_context(|| {
+            format!(
+                "failed to link CLI Codex context {} -> {}",
+                dest.display(),
+                source.display()
+            )
+        })?;
+    }
+    #[cfg(not(unix))]
+    {
+        if source.is_file() {
+            fs::copy(&source, &dest).with_context(|| {
+                format!(
+                    "failed to copy CLI Codex context {} -> {}",
+                    source.display(),
+                    dest.display()
+                )
+            })?;
+        }
     }
     Ok(())
 }
@@ -869,9 +801,9 @@ mod tests {
         Env {
             base_home: base.clone(),
             accounts_root: base.join(".codex-accounts"),
-            shared_codex_dir: base.join(".codex"),
-            shared_auth_file: base.join(".codex/auth.json"),
-            session_index_file: base.join(".codex/session_index.jsonl"),
+            shared_codex_dir: base.join(".codex-cli"),
+            shared_auth_file: base.join(".codex-cli/auth.json"),
+            session_index_file: base.join(".codex-cli/session_index.jsonl"),
         }
     }
 
@@ -1021,29 +953,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_codex_app_process_detection_matches_macos_app_bundle_only() {
-        let processes = desktop_codex_app_processes_from_ps(
-            r#"
-70457 /Applications/Codex.app/Contents/MacOS/Codex
-70460 /Applications/Codex.app/Contents/Frameworks/Codex Helper.app/Contents/MacOS/Codex Helper --type=gpu-process
-70721 /Applications/Codex.app/Contents/Resources/codex app-server --analytics-default-enabled
-92365 /Applications/Codex.app/Contents/Resources/node_repl
-59072 node /Users/sw/.local/bin/codex-computer-use-style-mcp
-21888 rg rg -i codex|openai
-"#,
-        );
-
-        assert_eq!(processes.len(), 4);
-        assert_eq!(processes[0].pid, 70457);
-        assert!(processes.iter().all(|process| {
-            process
-                .command
-                .contains("/Applications/Codex.app/Contents/")
-        }));
-    }
-
-    #[test]
-    fn codex_command_uses_shared_home_without_setting_codex_home() {
+    fn codex_command_uses_cli_home_without_touching_desktop_home() {
         let _guard = env_guard();
         let env = test_env("shared-home-command");
         let fake_bin = env.base_home.join("bin").join("codex-real");
@@ -1080,8 +990,8 @@ mod tests {
         );
         assert_eq!(
             vars.get("CODEX_HOME"),
-            Some(&None),
-            "normal launch must explicitly remove CODEX_HOME"
+            Some(&Some(env.shared_codex_dir.display().to_string())),
+            "normal launch must force wrapper CLI CODEX_HOME"
         );
         assert_eq!(
             vars.get("CDX_ACCOUNT_KEY").and_then(Option::as_ref),
@@ -1153,6 +1063,28 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn ensure_shared_codex_creates_cli_home_and_links_non_auth_context() {
+        let env = test_env("ensure-cli-home");
+        let desktop_codex = env.base_home.join(".codex");
+        std::fs::create_dir_all(desktop_codex.join("skills")).expect("mkdir desktop skills");
+        std::fs::write(desktop_codex.join("config.toml"), "model = \"gpt-5.5\"\n")
+            .expect("write config");
+        std::fs::write(desktop_codex.join("AGENTS.md"), "# rules\n").expect("write agents");
+
+        ensure_shared_codex(&env).expect("ensure cli home");
+
+        assert!(env.shared_codex_dir.exists());
+        assert!(env.shared_codex_dir.join("config.toml").exists());
+        assert!(env.shared_codex_dir.join("AGENTS.md").exists());
+        assert!(env.shared_codex_dir.join("skills").exists());
+        assert!(
+            !env.shared_codex_dir.join("auth.json").exists(),
+            "context linking must not copy desktop auth"
+        );
+    }
+
+    #[test]
     fn reconcile_stale_models_cache_file_moves_mismatched_cache() {
         let env = test_env("stale-cache-move");
         let cache_path = env.base_home.join(".codex").join("models_cache.json");
@@ -1204,7 +1136,7 @@ mod tests {
         write_executable(
             &fake_codex,
             &format!(
-                "#!/bin/sh\nset -eu\nif [ \"${{CODEX_HOME+x}}\" = x ]; then\n  echo CODEX_HOME-was-set >&2\n  exit 42\nfi\ncase \" $* \" in\n  *' cli_auth_credentials_store=\"file\" '*) ;;\n  *) echo missing-file-auth >&2; exit 43 ;;\nesac\nprintf '{{\"argv\":%s,\"home\":\"%s\",\"account\":\"%s\"}}\\n' \"$(printf '%s\\n' \"$*\" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().strip()))')\" \"$HOME\" \"$CDX_ACCOUNT_KEY\" > {}\nprintf '%s\\n' '{{\"agent_identity\":{{\"account_id\":\"acct-demo\"}},\"tokens\":{{\"refresh_token\":\"new\"}}}}' > \"$HOME/.codex/auth.json\"\n",
+                "#!/bin/sh\nset -eu\nif [ \"${{CODEX_HOME:-}}\" = \"\" ]; then\n  echo missing-CODEX_HOME >&2\n  exit 42\nfi\ncase \" $* \" in\n  *' cli_auth_credentials_store=\"file\" '*) ;;\n  *) echo missing-file-auth >&2; exit 43 ;;\nesac\nprintf '{{\"argv\":%s,\"home\":\"%s\",\"codex_home\":\"%s\",\"account\":\"%s\"}}\\n' \"$(printf '%s\\n' \"$*\" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().strip()))')\" \"$HOME\" \"$CODEX_HOME\" \"$CDX_ACCOUNT_KEY\" > {}\nprintf '%s\\n' '{{\"agent_identity\":{{\"account_id\":\"acct-demo\"}},\"tokens\":{{\"refresh_token\":\"new\"}}}}' > \"$CODEX_HOME/auth.json\"\n",
                 capture.display()
             ),
         );
@@ -1237,12 +1169,16 @@ mod tests {
             "shared auth refresh must be written back to selected account"
         );
         assert!(
-            !env.base_home.join(".codex-cdx").exists(),
-            "normal selected-account launch must not create .codex-cdx"
+            !env.base_home.join(".codex/auth.json").exists(),
+            "normal selected-account launch must not touch desktop ~/.codex/auth.json"
         );
         let captured = std::fs::read_to_string(capture).expect("read fake codex capture");
         assert!(captured.contains("cli_auth_credentials_store=\\\"file\\\""));
         assert!(!captured.contains("keyring"));
+        assert!(captured.contains(&format!(
+            "\"codex_home\":\"{}\"",
+            env.shared_codex_dir.display()
+        )));
         assert!(captured.contains("\"account\":\"demo--team\""));
     }
 
@@ -1259,7 +1195,7 @@ mod tests {
         let fake_codex = env.base_home.join("fake-bin").join("codex");
         write_executable(
             &fake_codex,
-            "#!/bin/sh\nset -eu\nprintf '%s\n' '{\"agent_identity\":{\"account_id\":\"acct-other\"},\"tokens\":{\"refresh_token\":\"wrong\"}}' > \"$HOME/.codex/auth.json\"\n",
+            "#!/bin/sh\nset -eu\nprintf '%s\n' '{\"agent_identity\":{\"account_id\":\"acct-other\"},\"tokens\":{\"refresh_token\":\"wrong\"}}' > \"$CODEX_HOME/auth.json\"\n",
         );
 
         let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");

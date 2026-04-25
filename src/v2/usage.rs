@@ -14,7 +14,10 @@ use serde_json::{Value, json};
 use super::{
     Env,
     accounts::discover_all,
-    launch::{LaunchLock, activate_account, active_lock_metadata, reconcile_active_account_auth},
+    launch::{
+        LaunchLock, activate_account, active_lock_metadata, ensure_shared_codex,
+        reconcile_active_account_auth,
+    },
 };
 use crate::provider_env::scrub_provider_env;
 use crate::resolve_real_codex_bin;
@@ -68,6 +71,7 @@ pub struct UsageRateLimit {
 }
 
 pub fn run_active_usage(env: &Env, json: bool) -> Result<i32> {
+    ensure_shared_codex(env)?;
     let account = active_account(env).ok_or_else(|| anyhow!("no active account recorded yet"))?;
     match LaunchLock::acquire(env, &account, "cdxusage") {
         Ok(_lock) => {
@@ -81,6 +85,7 @@ pub fn run_active_usage(env: &Env, json: bool) -> Result<i32> {
 }
 
 pub fn probe_active_usage_live(env: &Env) -> Result<UsageSnapshot> {
+    ensure_shared_codex(env)?;
     let account = active_account(env).ok_or_else(|| anyhow!("no active account recorded yet"))?;
     match LaunchLock::acquire(env, &account, "cdxusage") {
         Ok(_lock) => {
@@ -89,7 +94,7 @@ pub fn probe_active_usage_live(env: &Env) -> Result<UsageSnapshot> {
             Ok(snapshot)
         }
         Err(_) if lock_belongs_to_account(env, &account) => {
-            let snapshot = capture_current_shared_usage(&account)?;
+            let snapshot = capture_current_shared_usage(env, &account)?;
             write_cache(env, &account, &snapshot)?;
             Ok(snapshot)
         }
@@ -99,7 +104,7 @@ pub fn probe_active_usage_live(env: &Env) -> Result<UsageSnapshot> {
 
 fn run_usage_while_locked(env: &Env, account: &str, json: bool) -> Result<i32> {
     if lock_belongs_to_account(env, account)
-        && let Ok(snapshot) = capture_current_shared_usage(account)
+        && let Ok(snapshot) = capture_current_shared_usage(env, account)
     {
         write_cache(env, account, &snapshot)?;
         print_snapshot(&snapshot, json)?;
@@ -146,7 +151,7 @@ fn capture_usage(env: &Env, account_key: &str) -> Result<UsageSnapshot> {
 
     let captured_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
-    match run_app_server_usage() {
+    match run_app_server_usage(env) {
         Ok(report) => {
             let raw_summary = render_app_server_summary(&report);
             Ok(UsageSnapshot {
@@ -202,9 +207,9 @@ fn capture_usage(env: &Env, account_key: &str) -> Result<UsageSnapshot> {
     }
 }
 
-fn capture_current_shared_usage(account_key: &str) -> Result<UsageSnapshot> {
+fn capture_current_shared_usage(env: &Env, account_key: &str) -> Result<UsageSnapshot> {
     let captured_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let report = run_app_server_usage()?;
+    let report = run_app_server_usage(env)?;
     let raw_summary = render_app_server_summary(&report);
     Ok(UsageSnapshot {
         schema_version: 2,
@@ -229,14 +234,14 @@ struct AppServerUsageReport {
     credits: Option<Value>,
 }
 
-fn run_app_server_usage() -> Result<AppServerUsageReport> {
+fn run_app_server_usage(env: &Env) -> Result<AppServerUsageReport> {
     let codex = resolve_real_codex_bin()
         .or_else(|| which::which("codex").ok())
         .context("failed to locate codex")?;
     let mut command = Command::new(codex);
     scrub_provider_env(&mut command);
     command
-        .env_remove("CODEX_HOME")
+        .env("CODEX_HOME", &env.shared_codex_dir)
         .env_remove("CODEX_SQLITE_HOME")
         .arg("-c")
         .arg(r#"cli_auth_credentials_store="file""#)
@@ -618,7 +623,7 @@ fn run_status_command(env: &Env) -> Result<String> {
     scrub_provider_env(&mut command);
     command
         .env("HOME", &env.base_home)
-        .env_remove("CODEX_HOME")
+        .env("CODEX_HOME", &env.shared_codex_dir)
         .env_remove("CODEX_SQLITE_HOME")
         .arg("-c")
         .arg(r#"cli_auth_credentials_store="file""#)
@@ -781,9 +786,9 @@ mod tests {
         Env {
             base_home: base.clone(),
             accounts_root: base.join(".codex-accounts"),
-            shared_codex_dir: base.join(".codex"),
-            shared_auth_file: base.join(".codex/auth.json"),
-            session_index_file: base.join(".codex/session_index.jsonl"),
+            shared_codex_dir: base.join(".codex-cli"),
+            shared_auth_file: base.join(".codex-cli/auth.json"),
+            session_index_file: base.join(".codex-cli/session_index.jsonl"),
         }
     }
 
@@ -954,7 +959,7 @@ mod tests {
             &fake_codex,
             r#"#!/bin/sh
 set -eu
-if [ "${CODEX_HOME+x}" = x ]; then exit 2; fi
+if [ "${CODEX_HOME:-}" = "" ]; then exit 2; fi
 if [ "${*#*app-server}" != "$*" ]; then
   while IFS= read -r line; do
     case "$line" in

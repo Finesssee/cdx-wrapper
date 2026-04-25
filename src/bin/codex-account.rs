@@ -465,7 +465,9 @@ impl Env {
         let root = env::var("CODEX_ACCOUNT_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|_| base_home.join(".codex-accounts"));
-        let global_codex_dir = base_home.join(".codex");
+        let global_codex_dir = env::var("CDX_CODEX_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| base_home.join(".codex-cli"));
         Ok(Self {
             base_home,
             root: root.clone(),
@@ -838,18 +840,18 @@ mod tests {
         Env {
             base_home: base.clone(),
             root: root.clone(),
-            global_codex_dir: base.join(".codex"),
-            global_config_file: base.join(".codex").join("config.toml"),
-            global_agents_file: base.join(".codex").join("AGENTS.md"),
-            global_history_file: base.join(".codex").join("history.jsonl"),
-            global_session_index_file: base.join(".codex").join("session_index.jsonl"),
-            global_state_sqlite_file: base.join(".codex").join("state_5.sqlite"),
-            global_sessions_dir: base.join(".codex").join("sessions"),
-            global_log_dir: base.join(".codex").join("log"),
-            global_shell_snapshots_dir: base.join(".codex").join("shell_snapshots"),
-            global_sqlite_dir: base.join(".codex").join("sqlite"),
-            global_cache_dir: base.join(".codex").join("cache"),
-            global_tmp_dir: base.join(".codex").join("tmp"),
+            global_codex_dir: base.join(".codex-cli"),
+            global_config_file: base.join(".codex-cli").join("config.toml"),
+            global_agents_file: base.join(".codex-cli").join("AGENTS.md"),
+            global_history_file: base.join(".codex-cli").join("history.jsonl"),
+            global_session_index_file: base.join(".codex-cli").join("session_index.jsonl"),
+            global_state_sqlite_file: base.join(".codex-cli").join("state_5.sqlite"),
+            global_sessions_dir: base.join(".codex-cli").join("sessions"),
+            global_log_dir: base.join(".codex-cli").join("log"),
+            global_shell_snapshots_dir: base.join(".codex-cli").join("shell_snapshots"),
+            global_sqlite_dir: base.join(".codex-cli").join("sqlite"),
+            global_cache_dir: base.join(".codex-cli").join("cache"),
+            global_tmp_dir: base.join(".codex-cli").join("tmp"),
             active_account_file: root.join(".active_account"),
             legacy_last_account_file: root.join(".last_account"),
             touched_account_file: root.join(".touched_account"),

@@ -106,9 +106,9 @@ mod tests {
         Env {
             base_home: base.clone(),
             accounts_root: base.join(".codex-accounts"),
-            shared_codex_dir: base.join(".codex"),
-            shared_auth_file: base.join(".codex/auth.json"),
-            session_index_file: base.join(".codex/session_index.jsonl"),
+            shared_codex_dir: base.join(".codex-cli"),
+            shared_auth_file: base.join(".codex-cli/auth.json"),
+            session_index_file: base.join(".codex-cli/session_index.jsonl"),
         }
     }
 

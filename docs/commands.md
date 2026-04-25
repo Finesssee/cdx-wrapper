@@ -8,7 +8,7 @@ survive across shell re-sources and stay unlinked from any shell functions.
 
 | command | behavior |
 |---|---|
-| `cdx` | select account, activate only its `auth.json`, then launch Codex with shared `~/.codex` |
+| `cdx` | select account, activate only its `auth.json`, then launch Codex with wrapper CLI home `~/.codex-cli` |
 | `cdx --account <account>` | launch Codex under that account directly |
 | `cdx -- <codex args...>` | pass arguments through to native Codex |
 | `cdx login` | choose native browser, native device-code, or manual callback login; derive the account label from Codex identity |
@@ -33,12 +33,12 @@ Usage prefers Codex app-server RPC (`account/read` and
 `account/rateLimits/read`) and falls back to `/status` text only if structured
 RPC fails. It never selects accounts and never blocks `cdx` / `cdxr` when usage
 probing fails. When a live `cdx` session already holds the lock for the same
-account, `cdx usage` reads fresh app-server limits from the active shared auth
+account, `cdx usage` reads fresh app-server limits from the active wrapper CLI auth
 instead of returning stale cache.
 
 Do not launch a second full `cdx` / `cdxr` TUI to check usage. The wrapper
 blocks that path because a second interactive Codex process can perturb shared
-`~/.codex` runtime state. Use `cdx usage` outside Codex or `/status` inside the
+`~/.codex-cli` runtime state. Use `cdx usage` outside Codex or `/status` inside the
 running Codex session.
 
 ## Agent-friendly CLI behavior
@@ -59,7 +59,7 @@ running Codex session.
 
 `cdx migrate` is the supported migration path. It imports only `auth.json`
 files from older wrapper storage, reconciles the current shared
-`~/.codex/auth.json`, and leaves legacy sessions/config/cache/log/sqlite state
+`~/.codex-cli/auth.json`, and leaves legacy sessions/config/cache/log/sqlite state
 untouched. Old archive and cliproxy scripts are retained only as source archive
 material, not as normal workflow commands.
 
@@ -73,7 +73,7 @@ semantics.
 | `cdx migrate` | one-time auth-only import from legacy `~/.codex-cdx` |
 | `cdx list` | list stored Codex accounts |
 | `cdx active` | print current active Codex account |
-| `cdx use <account>` | activate an account by copying only its `auth.json` into `~/.codex/auth.json` |
+| `cdx use <account>` | activate an account by copying only its `auth.json` into `~/.codex-cli/auth.json` |
 | `cdx doctor [--json]` | textual health report / structured output |
 | `cdx install` / `cdx uninstall` | shell-profile + launcher wiring |
 
@@ -84,8 +84,8 @@ bin/                      legacy scripts retained in source only
 scripts/install.sh        Unix bootstrap wrapper around the internal installer
 scripts/install.ps1       native PowerShell bootstrap
 scripts/launch-agent-helper.sh   macOS LaunchAgent helper
-src/bin/cdx.rs            serialized shared-home launcher and account front door
-src/bin/cdxr.rs           serialized shared-home Codex resume launcher
+src/bin/cdx.rs            serialized shared-CLI-home launcher and account front door
+src/bin/cdxr.rs           serialized shared-CLI-home Codex resume launcher
 src/bin/cdxlogin.rs       temporary-home login capture
 src/bin/cdxusage.rs       active-account structured usage probe
 src/bin/codex-account.rs  internal compatibility/admin implementation

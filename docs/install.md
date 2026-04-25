@@ -56,12 +56,14 @@ stuck behind stale in-memory shell functions.
 
 ## Runtime env vars
 
-The core Codex launchers use shared `~/.codex` state and only swap
-`auth.json`. These env vars control the remaining runtime edges:
+The core Codex launchers use wrapper CLI state under `~/.codex-cli` and only
+swap that home's `auth.json`. These env vars control the remaining runtime
+edges:
 
 | variable | used by |
 |---|---|
 | `CODEX_ACCOUNT_ROOT` | override `~/.codex-accounts` |
+| `CDX_CODEX_HOME` | override wrapper CLI Codex home, default `~/.codex-cli` |
 | `CDX_CODEX_BIN` | path to the real `codex` binary |
 | `CDX_PRESERVE_PROVIDER_ENV=1` | keep host `OPENAI_*` overrides when launching |
 | `CDX_USAGE_TIMEOUT_SECONDS` | timeout for `cdxusage` app-server and fallback status probes |
@@ -71,12 +73,13 @@ old quota/panel alias surface is not installed by default.
 
 ## Machine paths
 
-- shared Codex state: `~/.codex`
+- desktop Codex app state: `~/.codex`
+- wrapper CLI Codex state: `~/.codex-cli`
 - per-account auth roots: `~/.codex-accounts`
 
 v2 launchers also respect `CODEX_ACCOUNT_ROOT`. Normal `cdx` / `cdxr` launches
-do not set `CODEX_HOME`; native Codex therefore keeps using the real shared
-`~/.codex` for config, sessions, skills, logs, cache, and history.
+set `CODEX_HOME=~/.codex-cli` so account switching cannot overwrite the
+desktop app's `~/.codex/auth.json`.
 
 ## Shared env layer for wrapped shells
 

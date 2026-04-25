@@ -75,7 +75,8 @@ Account metadata tracks:
 - token lineage fingerprints
 
 This metadata is informational. The active wrapper flow switches identity by
-copying only the selected account's `auth.json` into shared `~/.codex/auth.json`.
+copying only the selected account's `auth.json` into shared
+`~/.codex-cli/auth.json`.
 
 ## Visible entitlements
 

@@ -85,7 +85,7 @@ Examples:
   cdxr --account personal <session-id-or-thread-name>
 
 Notes:
-  cdx serializes wrapper-managed Codex launches around shared ~/.codex/auth.json.
+  cdx stores wrapper CLI runtime state under ~/.codex-cli so Codex.app keeps its own ~/.codex auth.
   Use `cdx <subcommand> --help` for subcommand-specific examples.
   Use `cdx -- --help` to pass --help through to native Codex."
     );
@@ -135,7 +135,7 @@ Usage:
 
 Checks:
   active account marker
-  shared ~/.codex/auth.json presence
+  shared ~/.codex-cli/auth.json presence
   shared auth matches the active account snapshot
   cdx lock status
   usage cache identity

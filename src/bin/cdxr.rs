@@ -56,6 +56,7 @@ Examples:
 
 Notes:
   cdxr activates the selected account, then runs native `codex resume`.
+  cdxr uses the wrapper CLI home at ~/.codex-cli, separate from Codex.app ~/.codex.
   Use `cdx list` to see accounts."
     );
 }

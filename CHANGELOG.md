@@ -8,22 +8,23 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
-- `cdx` / `cdxr`: switch the active launch path to the shared-home,
+- `cdx` / `cdxr`: switch the active launch path to the shared CLI-home,
   auth-file-only model. The launchers now select an account from
   `--account`, `CDX_ACCOUNT`, active/touched markers, single-account
   fallback, or picker; hold a global lock for the full child Codex
-  process; activate only `~/.codex/auth.json`; force
-  `cli_auth_credentials_store="file"` on every Codex invocation; leave
-  normal `CODEX_HOME` unset; reconcile refreshed auth before switching;
-  and recover identity mismatches instead of overwriting account snapshots.
+  process; activate only `~/.codex-cli/auth.json`; force
+  `cli_auth_credentials_store="file"` on every Codex invocation; set normal
+  launch `CODEX_HOME` to `~/.codex-cli` so desktop Codex.app keeps its own
+  `~/.codex/auth.json`; reconcile refreshed auth before switching; and recover
+  identity mismatches instead of overwriting account snapshots.
 - `cdxlogin`: add a Rust login binary that holds the same global lock, runs
   native `codex login` in a private temporary `CODEX_HOME`, forces file auth,
   saves only the captured `auth.json` into the selected account, writes
-  token-free metadata, activates shared `~/.codex/auth.json`, and leaves the
+  token-free metadata, activates shared `~/.codex-cli/auth.json`, and leaves the
   active shared auth untouched when login fails.
 - `codex-account migrate`: add auth-only migration from legacy
   `~/.codex-cdx` layouts into `~/.codex-accounts`, reconcile the current shared
-  `~/.codex/auth.json`, and leave a deprecation marker without deleting legacy
+  `~/.codex-cli/auth.json`, and leave a deprecation marker without deleting legacy
   runtime data.
 - `cdxusage`: route to a dedicated active-account usage probe that
   serializes on the global launch lock, forces file auth, runs a best-effort
@@ -35,11 +36,7 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
   with percent-left values, Business plan wording, and local reset times.
 - `cdx` / `cdxr`: clarify the active-session guard so a second full Codex TUI
   launch fails with instructions to use `cdx usage` for rate limits instead of
-  risking shared `~/.codex` runtime drift.
-- `cdx` / `cdxr` / `cdxlogin`: refuse to swap shared `~/.codex/auth.json`
-  while the desktop Codex.app is running, because the app reads the same auth
-  file and can have its account changed underneath it. Deliberate unsafe runs
-  require `CDX_ALLOW_DESKTOP_AUTH_SWAP=1`.
+  risking shared `~/.codex-cli` runtime drift.
 - `cdx doctor`: route to a v2-native shared-auth health check covering active
   account, shared auth match, lock state, usage cache identity, and live token
   validity.
