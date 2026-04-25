@@ -37,10 +37,10 @@ cdxlogin - capture a Codex login into cdx account storage
 Usage:
   cdxlogin [--account <account>] [--browser|--device|--manual-callback] [--replace]
   cdx login [--account <account>] [--browser|--device|--manual-callback] [--replace]
-  cdxlogin --account <account> -- [native codex login args...]
+  cdxlogin [--account <account>] -- [native codex login args...]
 
 Options:
-  --account <account>      Saved cdx account label
+  --account <account>      Override the auto-derived cdx account label
   --browser                Native Codex browser login
   --device, --device-auth  Native Codex device-code login
   --manual-callback        Print auth URL and paste final callback URL
@@ -48,14 +48,15 @@ Options:
   --replace                Replace an existing account with a different identity
 
 Examples:
-  cdx login --account personal --browser
-  cdx login --account work --device
-  cdx login --account personal --manual-callback
+  cdx login
+  cdx login --device
+  cdx login --manual-callback
   cdxlogin --account work --replace --browser
 
 Notes:
-  With no login-mode flag in a terminal, cdxlogin shows a small menu.
-  In noninteractive scripts, pass --browser, --device, or --manual-callback."
+  By default, cdxlogin derives the saved account label from the logged-in
+  Codex identity, usually the email local-part.
+  With no login-mode flag in a terminal, cdxlogin shows a small menu."
     );
 }
 
@@ -129,7 +130,7 @@ fn parse_args(args: Vec<String>) -> Result<LoginOptions> {
                     account_label = Some(value.to_string());
                 } else {
                     bail!(
-                        "unexpected positional argument: {value}\n  example: cdx login --account personal --browser"
+                        "unexpected positional argument: {value}\n  example: cdx login --browser"
                     );
                 }
             }
@@ -137,7 +138,7 @@ fn parse_args(args: Vec<String>) -> Result<LoginOptions> {
     }
     if manual_callback && !codex_login_args.is_empty() {
         bail!(
-            "--manual-callback cannot be combined with native codex login flags\n  example: cdx login --account personal --manual-callback"
+            "--manual-callback cannot be combined with native codex login flags\n  example: cdx login --manual-callback"
         );
     }
     Ok(LoginOptions {
@@ -149,7 +150,7 @@ fn parse_args(args: Vec<String>) -> Result<LoginOptions> {
 }
 
 fn missing_account_value_error() -> String {
-    "--account requires a value\n  example: cdx login --account personal --browser".to_string()
+    "--account requires a value\n  example: cdx login --account work --browser".to_string()
 }
 
 #[cfg(test)]

@@ -56,7 +56,6 @@ cdx - Codex account wrapper
 Usage:
   cdx [--account <account>] [--] [codex args...]
   cdx login [--account <account>] [--browser|--device|--manual-callback]
-  cdx login --account <account> --manual-callback
   cdx usage [--json]
   cdx list
   cdx active
@@ -67,8 +66,8 @@ Usage:
   cdx uninstall [options]
 
 Examples:
-  cdx login --account personal --browser
-  cdx login --account work --manual-callback
+  cdx login
+  cdx login --manual-callback
   cdx --account personal
   cdx --account work -- --help
   cdx usage --json

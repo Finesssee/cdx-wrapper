@@ -27,10 +27,12 @@ Interactive `cdx login` lets you choose native browser login, native device-code
 login, or the manual callback fallback. Noninteractive login defaults to native
 Codex in a temporary `CODEX_HOME` and forces file-backed auth. When the browser
 redirect gets stuck, use
-`cdx login --account <name> --manual-callback` to print the OAuth URL and paste
-the final callback URL back into the terminal. The fallback still writes only a
-temporary `auth.json`, then runs the same identity validation, save, and
-activation path as native login.
+`cdx login --manual-callback` to print the OAuth URL and paste the final
+callback URL back into the terminal. By default, login derives the saved account
+label from the logged-in Codex identity, usually the email local-part. Pass
+`--account <name>` only when you want to override that label. The fallback still
+writes only a temporary `auth.json`, then runs the same identity validation,
+save, and activation path as native login.
 
 ## Lane deduplication
 

@@ -11,9 +11,10 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx` | select account, activate only its `auth.json`, then launch Codex with shared `~/.codex` |
 | `cdx --account <account>` | launch Codex under that account directly |
 | `cdx -- <codex args...>` | pass arguments through to native Codex |
-| `cdx login [--account <account>]` | choose native browser, native device-code, or manual callback login; save only `auth.json`, then activate it |
-| `cdx login --account <account> --browser\|--device` | skip the menu and pass the explicit native login mode through to Codex |
-| `cdx login --account <account> --manual-callback` | fallback browser flow: print auth URL, let you paste the final callback URL, then save/activate `auth.json`; alias: `--fallback-url` |
+| `cdx login` | choose native browser, native device-code, or manual callback login; derive the account label from Codex identity |
+| `cdx login --browser\|--device` | skip the menu and use the explicit native login mode |
+| `cdx login --manual-callback` | fallback browser flow: print auth URL, let you paste the final callback URL, then save/activate `auth.json`; alias: `--fallback-url` |
+| `cdx login --account <account>` | override the auto-derived account label |
 | `cdx usage [--json]` | lock-protected active-account structured usage snapshot with per-account cache |
 | `cdx <subcommand> --help` | focused help and copy-pasteable examples for that subcommand |
 | `cdxr` | select account, activate it, then run native `codex resume` |

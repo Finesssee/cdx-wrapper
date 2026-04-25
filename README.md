@@ -18,8 +18,8 @@ cargo build --release \
 ./scripts/install.sh          # or ./scripts/install.ps1 on Windows
 source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
 
-cdx login --account personal  # choose browser/device/manual login method
-cdx login --account personal --manual-callback  # paste callback URL fallback
+cdx login                     # choose browser/device/manual login method
+cdx login --manual-callback   # paste callback URL fallback
 cdx usage                     # active account structured usage snapshot
 cdx list                      # list saved accounts
 cdx migrate                   # import old auth-only account stores
