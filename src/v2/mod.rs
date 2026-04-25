@@ -3,6 +3,7 @@ pub mod activity;
 pub mod app_server_usage;
 pub mod cliproxy;
 pub mod launch;
+pub mod login;
 pub mod process_usage;
 pub mod selector;
 pub mod sessions;

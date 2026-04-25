@@ -13,12 +13,13 @@ either `bash` / `zsh` (macOS/Linux) or native PowerShell (Windows).
 git clone https://github.com/Finesssee/cdx-wrapper ~/cdx-wrapper
 cd ~/cdx-wrapper
 cargo build --release \
+  --bin cdx --bin cdxr --bin cdxlogin \
   --bin codex-account --bin codex-auth --bin codex-session \
   --bin cdx-panel --bin droid-account
 ./scripts/install.sh          # or ./scripts/install.ps1 on Windows
 source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
 
-cdxlogin                      # log a new Codex account into the wrapper
+cdxlogin --account personal   # log a new Codex account into the wrapper
 cdx                           # account picker → launch Codex under the selected account
 cdxr weekly-review            # resolve a session target, then run codex resume
 cdxpanel                      # full keyboard-driven account panel
@@ -47,6 +48,11 @@ Every wrapper-managed Codex invocation adds:
 
 The wrapper holds a global lock for the full child Codex process. A second
 `cdx` / `cdxr` launch is blocked instead of racing the shared auth file.
+
+`cdxlogin` uses a temporary `CODEX_HOME` for login capture, then copies only
+the resulting `auth.json` into `~/.codex-accounts/<account>/.codex/auth.json`
+and activates it in shared `~/.codex/auth.json`. Failed or interrupted logins
+leave the active shared auth untouched.
 
 ## Status
 

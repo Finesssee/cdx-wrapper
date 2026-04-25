@@ -16,7 +16,7 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdxr <session-id-or-thread-name>` | resolve the target, then run native resume |
 | `cdxresume <session-id>` | legacy alias for resume flow |
 | `cdxsessions` | shared session list with thread names |
-| `cdxlogin` | log a new Codex account into the wrapper |
+| `cdxlogin [--account <account>] [--browser\|--device]` | capture login in a temporary Codex home, save only `auth.json`, then activate it |
 | `cdxactive` | print current active Codex account |
 | `cdxtouched` | print most recently touched account |
 | `cdxuse <account>` | explicit machine-wide active-account switch |

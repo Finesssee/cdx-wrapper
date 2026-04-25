@@ -9,6 +9,7 @@ Linux, Windows.
 git clone https://github.com/Finesssee/cdx-wrapper ~/cdx-wrapper
 cd ~/cdx-wrapper
 cargo build --release \
+  --bin cdx --bin cdxr --bin cdxlogin \
   --bin codex-account --bin codex-auth --bin codex-session \
   --bin cdx-panel --bin droid-account
 ./scripts/install.sh          # or ./scripts/install.ps1 on Windows
@@ -23,6 +24,7 @@ source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
 
 ```bash
 cargo build --release \
+  --bin cdx --bin cdxr --bin cdxlogin \
   --bin codex-account --bin codex-auth --bin codex-session \
   --bin cdx-panel --bin droid-account
 ~/cdx-wrapper/target/release/codex-account install

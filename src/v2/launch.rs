@@ -38,12 +38,12 @@ const EXCLUDED_MANAGED_SKILL_ENTRIES: &[&str] = &[
     "tlq5l-hormozi",
 ];
 
-struct LaunchLock {
+pub(crate) struct LaunchLock {
     path: PathBuf,
 }
 
 impl LaunchLock {
-    fn acquire(env: &Env, account: &str, command_name: &str) -> Result<Self> {
+    pub(crate) fn acquire(env: &Env, account: &str, command_name: &str) -> Result<Self> {
         let path = env.accounts_root.join(".lock");
         ensure_parent(&path)?;
         let mut file = fs::OpenOptions::new()
@@ -110,7 +110,7 @@ pub fn run_selected_account_codex_command(
     run_codex_shared_home(env, &account.key, args, activated_auth.as_deref())
 }
 
-fn reconcile_active_account_auth(env: &Env) -> Result<()> {
+pub(crate) fn reconcile_active_account_auth(env: &Env) -> Result<()> {
     let active_account = match fs::read_to_string(env.accounts_root.join(".active_account")) {
         Ok(value) => value.trim().to_string(),
         Err(_) => return Ok(()),

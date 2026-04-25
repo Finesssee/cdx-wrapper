@@ -159,6 +159,8 @@ pub(super) fn build_release_binaries(repo_root: &Path) -> Result<()> {
         .arg("--bin")
         .arg("cdxr")
         .arg("--bin")
+        .arg("cdxlogin")
+        .arg("--bin")
         .arg("codex-account")
         .arg("--bin")
         .arg("codex-auth")

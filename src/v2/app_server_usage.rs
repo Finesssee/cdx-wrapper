@@ -109,6 +109,9 @@ mod tests {
 
     #[test]
     fn loads_usage_rows_from_json_override() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock drift")
@@ -129,14 +132,20 @@ mod tests {
             }"#,
         )
         .expect("write usage override");
+        let prior_usage_json = std::env::var_os("CDX_APP_SERVER_USAGE_JSON");
         unsafe {
             std::env::set_var("CDX_APP_SERVER_USAGE_JSON", &path);
         }
 
         let usage = load();
 
-        unsafe {
-            std::env::remove_var("CDX_APP_SERVER_USAGE_JSON");
+        match prior_usage_json {
+            Some(value) => unsafe {
+                std::env::set_var("CDX_APP_SERVER_USAGE_JSON", value);
+            },
+            None => unsafe {
+                std::env::remove_var("CDX_APP_SERVER_USAGE_JSON");
+            },
         }
         let _ = fs::remove_file(&path);
 
@@ -153,6 +162,9 @@ mod tests {
 
     #[test]
     fn loads_usage_rows_directly_from_managed_instance_ledgers() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock drift")

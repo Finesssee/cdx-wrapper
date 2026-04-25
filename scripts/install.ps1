@@ -12,6 +12,9 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 & cargo build `
     --manifest-path $manifestPath `
     --release `
+    --bin cdx `
+    --bin cdxr `
+    --bin cdxlogin `
     --bin codex-account `
     --bin codex-auth `
     --bin codex-session `

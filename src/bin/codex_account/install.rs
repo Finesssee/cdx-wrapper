@@ -28,6 +28,7 @@ pub(super) struct InstallTarget {
 pub(super) enum FrontdoorBinary {
     CodexAccount,
     CodexAuth,
+    CdxLogin,
 }
 
 pub(super) struct SimpleFrontdoorShim {
@@ -114,8 +115,8 @@ pub(super) const SIMPLE_FRONTDOOR_SHIMS: &[SimpleFrontdoorShim] = &[
     },
     SimpleFrontdoorShim {
         name: "cdxlogin",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["login"],
+        binary: FrontdoorBinary::CdxLogin,
+        pre_args: &[],
     },
     SimpleFrontdoorShim {
         name: "cdxshell",
@@ -197,6 +198,7 @@ pub(super) fn frontdoor_binary_env_var(binary: FrontdoorBinary) -> &'static str 
     match binary {
         FrontdoorBinary::CodexAccount => "CODEX_ACCOUNT_BIN",
         FrontdoorBinary::CodexAuth => "CODEX_AUTH_BIN",
+        FrontdoorBinary::CdxLogin => "CDXLOGIN_BIN",
     }
 }
 
@@ -216,6 +218,10 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
         .join("target")
         .join("release")
         .join(binary_name("cdxr"));
+    let cdxlogin_bin = repo_root
+        .join("target")
+        .join("release")
+        .join(binary_name("cdxlogin"));
     let codex_account_bin = repo_root
         .join("target")
         .join("release")
@@ -239,6 +245,7 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
 
     link_or_copy(&cdx_bin, &bin_dir.join(binary_name("cdx")))?;
     link_or_copy(&cdxr_bin, &bin_dir.join(binary_name("cdxr")))?;
+    link_or_copy(&cdxlogin_bin, &bin_dir.join(binary_name("cdxlogin")))?;
     link_or_copy(
         &codex_account_bin,
         &bin_dir.join(binary_name("codex-account")),
@@ -258,12 +265,14 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
 
     let installed_cdx = bin_dir.join(binary_name("cdx"));
     let installed_cdxr = bin_dir.join(binary_name("cdxr"));
+    let installed_cdxlogin = bin_dir.join(binary_name("cdxlogin"));
     let installed_codex_account = bin_dir.join(binary_name("codex-account"));
     let installed_codex_auth = bin_dir.join(binary_name("codex-auth"));
     install_frontdoor_shims(
         &bin_dir,
         &installed_cdx,
         &installed_cdxr,
+        &installed_cdxlogin,
         &installed_codex_account,
         &installed_codex_auth,
     )?;
@@ -297,6 +306,11 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
         "Linked wrapper: {} -> {}",
         bin_dir.join(binary_name("cdxr")).display(),
         cdxr_bin.display()
+    );
+    println!(
+        "Linked wrapper: {} -> {}",
+        bin_dir.join(binary_name("cdxlogin")).display(),
+        cdxlogin_bin.display()
     );
     println!(
         "Linked wrapper: {} -> {}",
@@ -348,6 +362,7 @@ pub(super) fn uninstall(env: &Env, args: &InstallArgs) -> Result<()> {
         "codex-account",
         "codex-auth",
         "codex-session",
+        "cdxlogin",
         "cdx-panel",
         "droid-account",
     ] {
@@ -446,6 +461,7 @@ pub(super) fn install_frontdoor_shims(
     bin_dir: &Path,
     cdx_bin: &Path,
     cdxr_bin: &Path,
+    cdxlogin_bin: &Path,
     codex_account_bin: &Path,
     codex_auth_bin: &Path,
 ) -> Result<()> {
@@ -454,7 +470,14 @@ pub(super) fn install_frontdoor_shims(
         for name in all_frontdoor_shim_names() {
             write_text_file(
                 &bin_dir.join(format!("{name}.cmd")),
-                &render_cmd_launcher(name, cdx_bin, cdxr_bin, codex_account_bin, codex_auth_bin),
+                &render_cmd_launcher(
+                    name,
+                    cdx_bin,
+                    cdxr_bin,
+                    cdxlogin_bin,
+                    codex_account_bin,
+                    codex_auth_bin,
+                ),
             )?;
             write_text_file(
                 &bin_dir.join(format!("{name}.ps1")),
@@ -462,6 +485,7 @@ pub(super) fn install_frontdoor_shims(
                     name,
                     cdx_bin,
                     cdxr_bin,
+                    cdxlogin_bin,
                     codex_account_bin,
                     codex_auth_bin,
                 ),
@@ -474,7 +498,14 @@ pub(super) fn install_frontdoor_shims(
         for name in all_frontdoor_shim_names() {
             write_text_file(
                 &bin_dir.join(name),
-                &render_posix_launcher(name, cdx_bin, cdxr_bin, codex_account_bin, codex_auth_bin),
+                &render_posix_launcher(
+                    name,
+                    cdx_bin,
+                    cdxr_bin,
+                    cdxlogin_bin,
+                    codex_account_bin,
+                    codex_auth_bin,
+                ),
             )?;
         }
     }
@@ -486,6 +517,7 @@ pub(super) fn render_posix_launcher(
     name: &str,
     cdx_bin: &Path,
     cdxr_bin: &Path,
+    cdxlogin_bin: &Path,
     codex_account_bin: &Path,
     codex_auth_bin: &Path,
 ) -> String {
@@ -507,7 +539,7 @@ pub(super) fn render_posix_launcher(
                 .unwrap_or_else(|| panic!("unsupported launcher {name}"));
             render_simple_posix_launcher(
                 spec,
-                frontdoor_binary_path(spec.binary, codex_account_bin, codex_auth_bin),
+                frontdoor_binary_path(spec.binary, codex_account_bin, codex_auth_bin, cdxlogin_bin),
             )
         }
     }
@@ -518,6 +550,7 @@ pub(super) fn render_cmd_launcher(
     name: &str,
     cdx_bin: &Path,
     cdxr_bin: &Path,
+    cdxlogin_bin: &Path,
     codex_account_bin: &Path,
     codex_auth_bin: &Path,
 ) -> String {
@@ -539,7 +572,7 @@ pub(super) fn render_cmd_launcher(
                 .unwrap_or_else(|| panic!("unsupported launcher {name}"));
             render_simple_cmd_launcher(
                 spec,
-                frontdoor_binary_path(spec.binary, codex_account_bin, codex_auth_bin),
+                frontdoor_binary_path(spec.binary, codex_account_bin, codex_auth_bin, cdxlogin_bin),
             )
         }
     }
@@ -550,6 +583,7 @@ pub(super) fn render_powershell_launcher(
     name: &str,
     cdx_bin: &Path,
     cdxr_bin: &Path,
+    cdxlogin_bin: &Path,
     codex_account_bin: &Path,
     codex_auth_bin: &Path,
 ) -> String {
@@ -571,7 +605,7 @@ pub(super) fn render_powershell_launcher(
                 .unwrap_or_else(|| panic!("unsupported launcher {name}"));
             render_simple_powershell_launcher(
                 spec,
-                frontdoor_binary_path(spec.binary, codex_account_bin, codex_auth_bin),
+                frontdoor_binary_path(spec.binary, codex_account_bin, codex_auth_bin, cdxlogin_bin),
             )
         }
     }
@@ -589,10 +623,12 @@ pub(super) fn frontdoor_binary_path<'a>(
     binary: FrontdoorBinary,
     codex_account_bin: &'a Path,
     codex_auth_bin: &'a Path,
+    cdxlogin_bin: &'a Path,
 ) -> &'a Path {
     match binary {
         FrontdoorBinary::CodexAccount => codex_account_bin,
         FrontdoorBinary::CodexAuth => codex_auth_bin,
+        FrontdoorBinary::CdxLogin => cdxlogin_bin,
     }
 }
 
@@ -625,10 +661,10 @@ pub(super) fn render_simple_powershell_launcher(
 ) -> String {
     let env_var = frontdoor_binary_env_var(spec.binary);
     let default_bin = powershell_quote(binary_path);
-    let binary_var = if matches!(spec.binary, FrontdoorBinary::CodexAccount) {
-        "$codexAccountBin"
-    } else {
-        "$codexAuthBin"
+    let binary_var = match spec.binary {
+        FrontdoorBinary::CodexAccount => "$codexAccountBin",
+        FrontdoorBinary::CodexAuth => "$codexAuthBin",
+        FrontdoorBinary::CdxLogin => "$cdxloginBin",
     };
     let prefix = render_powershell_static_args(spec.pre_args);
     format!(

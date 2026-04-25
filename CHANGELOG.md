@@ -16,6 +16,11 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
   `cli_auth_credentials_store="file"` on every Codex invocation; leave
   normal `CODEX_HOME` unset; reconcile refreshed auth before switching;
   and recover identity mismatches instead of overwriting account snapshots.
+- `cdxlogin`: add a Rust login binary that holds the same global lock, runs
+  native `codex login` in a private temporary `CODEX_HOME`, forces file auth,
+  saves only the captured `auth.json` into the selected account, writes
+  token-free metadata, activates shared `~/.codex/auth.json`, and leaves the
+  active shared auth untouched when login fails.
 - Install layout (portability): `codex-account install` now also copies
   the legacy Bash/Python scripts from `bin/` into a stable
   `<bin_dir>/../share/cdx-wrapper/legacy/` directory (overridable with

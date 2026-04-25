@@ -52,6 +52,8 @@ shell ──► cdx/cdxr ──► shared ~/.codex auth swap ──► real code
 - `~/.codex-accounts/<account>/.codex/auth.json` — per-account Codex auth snapshot.
 - `~/.codex-accounts/.lock` — global launch lock held for the full child Codex process.
 - `~/.codex-accounts/.recovered/` — auth files recovered after identity mismatches.
+- `~/.codex/tmp/cdx-login-*` — temporary login capture homes, removed after
+  successful or failed `cdxlogin` runs.
 - `~/.droid-accounts/<account>/` — per-account Droid root.
 - `~/.cache/codex-account-tracking/app-server/` — wrapper-owned app-server
   probe and instance ledger cache (configurable via `CODEX_APP_SERVER_CACHE_DIR`).

@@ -1,0 +1,218 @@
+use super::*;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn auth(email: &str, account_id: &str, user_id: &str) -> Value {
+    json!({
+        "auth_mode": "chatgpt",
+        "tokens": {"id_token": "header.payload.sig"},
+        "agent_identity": {
+            "email": email,
+            "account_id": account_id,
+            "chatgpt_user_id": user_id
+        }
+    })
+}
+
+fn test_env(name: &str) -> Env {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock drift")
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("cdx-v2-login-{name}-{nonce}"));
+    Env {
+        base_home: base.clone(),
+        accounts_root: base.join(".codex-accounts"),
+        shared_codex_dir: base.join(".codex"),
+        shared_auth_file: base.join(".codex/auth.json"),
+        session_index_file: base.join(".codex/session_index.jsonl"),
+        session_pins_file: base.join(".codex/cache/pins.json"),
+        activity_state_file: base.join(".codex/cache/activity.json"),
+        process_state_file: base.join(".codex/cache/process.json"),
+        state_sqlite_file: base.join(".codex/state_5.sqlite"),
+        cliproxy_state_dir: base.join("cli-proxy-plus"),
+        cliproxy_usage_snapshot: base
+            .join("cli-proxy-plus")
+            .join("logs")
+            .join("codex-usage.latest.json"),
+        round_robin_state_file: base.join(".codex/cache/round-robin.json"),
+    }
+}
+
+#[cfg(unix)]
+fn write_executable(path: &Path, body: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, body).unwrap();
+    let mut perms = fs::metadata(path).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(path, perms).unwrap();
+}
+
+fn restore_env(key: &str, value: Option<std::ffi::OsString>) {
+    match value {
+        Some(value) => unsafe {
+            std::env::set_var(key, value);
+        },
+        None => unsafe {
+            std::env::remove_var(key);
+        },
+    }
+}
+
+#[test]
+fn label_normalization_rejects_unsafe_labels() {
+    assert_eq!(
+        resolve_label(
+            None,
+            &auth_identity(&auth("Alice Work@example.com", "", ""))
+        )
+        .unwrap(),
+        "alice-work"
+    );
+    assert!(resolve_label(Some("../alice"), &auth_identity(&auth("", "", ""))).is_err());
+    assert_eq!(normalize_label("../alice"), "alice");
+    assert!(validate_strict_label(".alice").is_err());
+    assert!(validate_strict_label("alice/bob").is_err());
+    assert!(validate_strict_label("alice\\bob").is_err());
+    assert!(validate_strict_label("alice bob").is_err());
+}
+
+#[test]
+fn auth_identity_uses_agent_identity_fields() {
+    let identity = auth_identity(&auth("Alice@Example.COM", "acct_123", "user_456"));
+    assert_eq!(identity.email.as_deref(), Some("alice@example.com"));
+    assert_eq!(identity.account_id.as_deref(), Some("acct_123"));
+    assert_eq!(identity.chatgpt_user_id.as_deref(), Some("user_456"));
+}
+
+#[test]
+fn same_login_identity_ignores_refreshed_token_fingerprint() {
+    let mut left = auth_identity(&auth("alice@example.com", "acct_123", "user_456"));
+    let mut right = left.clone();
+    left.fingerprint = "fnv64:left".to_string();
+    right.fingerprint = "fnv64:right".to_string();
+    assert!(same_login_identity(&left, &right));
+    right.account_id = Some("acct_other".to_string());
+    assert!(!same_login_identity(&left, &right));
+}
+
+#[test]
+#[cfg(unix)]
+fn create_temp_login_home_is_private_on_unix() {
+    let env = test_env("private-home");
+    let dir = create_temp_login_home(&env).unwrap();
+    assert_eq!(
+        fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn run_login_success_captures_temp_auth_and_activates_shared_auth() {
+    let _guard = crate::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let env = test_env("success");
+    fs::create_dir_all(&env.shared_codex_dir).unwrap();
+    fs::write(
+        &env.shared_auth_file,
+        "{\"agent_identity\":{\"account_id\":\"previous\"},\"tokens\":{\"refresh_token\":\"old\"}}\n",
+    )
+    .unwrap();
+    let fake_codex = env.base_home.join("fake-bin").join("codex");
+    let capture = env.base_home.join("capture.txt");
+    write_executable(
+        &fake_codex,
+        &format!(
+            "#!/bin/sh\nset -eu\nif [ \"${{CODEX_HOME:-}}\" = \"\" ]; then echo missing-codex-home >&2; exit 2; fi\nprintf '%s\\n' \"$*\" | grep 'cli_auth_credentials_store=\"file\"' >/dev/null || {{ echo missing-file-auth >&2; exit 3; }}\nprintf '%s\\n' \"$*\" | grep 'login' >/dev/null || {{ echo missing-login >&2; exit 3; }}\nprintf '%s\\n' \"$*\" | grep -- '--browser' >/dev/null || {{ echo missing-browser >&2; exit 3; }}\nif [ \"${{OPENAI_API_KEY+x}}\" = x ]; then echo leaked-openai-key >&2; exit 4; fi\nprintf '%s\\n' \"$CODEX_HOME\" > {}\nprintf '%s\\n' '{{\"auth_mode\":\"chatgpt\",\"agent_identity\":{{\"email\":\"Alice@example.com\",\"account_id\":\"acct-alice\",\"chatgpt_user_id\":\"user-alice\"}},\"tokens\":{{\"refresh_token\":\"new\"}}}}' > \"$CODEX_HOME/auth.json\"\n",
+            capture.display()
+        ),
+    );
+    let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
+    let original_openai_api_key = std::env::var_os("OPENAI_API_KEY");
+    let original_codex_home = std::env::var_os("CODEX_HOME");
+    unsafe {
+        std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+        std::env::set_var("OPENAI_API_KEY", "must-not-leak");
+        std::env::set_var("CODEX_HOME", env.base_home.join("ambient"));
+    }
+    let result = run_login(
+        &env,
+        LoginOptions {
+            account_label: Some("alice".to_string()),
+            replace: false,
+            codex_login_args: vec!["--browser".to_string()],
+        },
+    );
+    restore_env("REAL_CODEX_BIN", original_real_codex_bin);
+    restore_env("OPENAI_API_KEY", original_openai_api_key);
+    restore_env("CODEX_HOME", original_codex_home);
+
+    let result = result.unwrap();
+    assert_eq!(result.account, "alice");
+    assert!(result.created);
+    let account_auth = env.accounts_root.join("alice/.codex/auth.json");
+    assert_eq!(
+        fs::read_to_string(&account_auth).unwrap(),
+        fs::read_to_string(&env.shared_auth_file).unwrap()
+    );
+    assert!(
+        fs::read_to_string(&account_auth)
+            .unwrap()
+            .contains("acct-alice")
+    );
+    let metadata = fs::read_to_string(env.accounts_root.join("alice/.codex-account.json")).unwrap();
+    assert!(metadata.contains("\"auth_source\": \"fresh_login\""));
+    assert!(!metadata.contains("refresh_token"));
+    let temp_home = fs::read_to_string(capture).unwrap();
+    assert!(
+        !Path::new(temp_home.trim()).exists(),
+        "temporary CODEX_HOME should be removed after successful login"
+    );
+    assert!(!env.accounts_root.join(".lock").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn run_login_failure_leaves_shared_auth_untouched() {
+    let _guard = crate::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let env = test_env("failure");
+    fs::create_dir_all(&env.shared_codex_dir).unwrap();
+    fs::write(
+        &env.shared_auth_file,
+        "{\"agent_identity\":{\"account_id\":\"previous\"},\"tokens\":{\"refresh_token\":\"old\"}}\n",
+    )
+    .unwrap();
+    let fake_codex = env.base_home.join("fake-bin").join("codex");
+    write_executable(
+        &fake_codex,
+        "#!/bin/sh\nset -eu\nprintf '%s\n' '{\"auth_mode\":\"chatgpt\",\"tokens\":{\"refresh_token\":\"new\"}}' > \"$CODEX_HOME/auth.json\"\nexit 17\n",
+    );
+    let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
+    unsafe {
+        std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+    }
+    let result = run_login(&env, LoginOptions::default());
+    restore_env("REAL_CODEX_BIN", original_real_codex_bin);
+
+    assert!(result.is_err());
+    assert_eq!(
+        fs::read_to_string(&env.shared_auth_file).unwrap(),
+        "{\"agent_identity\":{\"account_id\":\"previous\"},\"tokens\":{\"refresh_token\":\"old\"}}\n"
+    );
+    assert!(
+        !env.accounts_root.join("account-auth.json").exists(),
+        "failed login should not create a derived account"
+    );
+    assert!(
+        !env.accounts_root.join("alice").exists(),
+        "failed login should not create the success-test account"
+    );
+    assert!(!env.accounts_root.join(".lock").exists());
+}

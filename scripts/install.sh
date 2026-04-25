@@ -22,6 +22,7 @@ cargo build \
   --release \
   --bin cdx \
   --bin cdxr \
+  --bin cdxlogin \
   --bin codex-account \
   --bin codex-auth \
   --bin codex-session \

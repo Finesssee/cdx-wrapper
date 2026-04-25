@@ -1,0 +1,478 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine as _;
+use chrono::Utc;
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+use super::{
+    Env,
+    accounts::{Account, AccountMetadata, validate_account_key},
+    ensure_parent,
+    launch::{LaunchLock, activate_account, reconcile_active_account_auth},
+};
+use crate::provider_env::scrub_provider_env;
+use crate::{ensure_owner_only_file, resolve_real_codex_bin};
+
+#[derive(Debug, Clone, Default)]
+pub struct LoginOptions {
+    pub account_label: Option<String>,
+    pub replace: bool,
+    pub codex_login_args: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoginResult {
+    pub account: String,
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AuthIdentity {
+    email: Option<String>,
+    account_id: Option<String>,
+    chatgpt_user_id: Option<String>,
+    auth_mode: Option<String>,
+    fingerprint: String,
+}
+
+pub fn run_login(env: &Env, options: LoginOptions) -> Result<LoginResult> {
+    fs::create_dir_all(&env.shared_codex_dir)?;
+    fs::create_dir_all(&env.accounts_root)?;
+    fs::create_dir_all(env.accounts_root.join(".recovered"))?;
+
+    let lock_account = options.account_label.as_deref().unwrap_or("login");
+    let _lock = LaunchLock::acquire(env, lock_account, "cdxlogin")?;
+    reconcile_active_account_auth(env)?;
+
+    let temp_home = create_temp_login_home(env)?;
+    let result = run_login_capture(env, &temp_home, &options);
+    let cleanup = fs::remove_dir_all(&temp_home);
+    match (result, cleanup) {
+        (Ok(result), Ok(())) => Ok(result),
+        (Ok(result), Err(err)) => {
+            eprintln!(
+                "cdxlogin: warning: failed to remove temp login home {}: {err}",
+                temp_home.display()
+            );
+            Ok(result)
+        }
+        (Err(err), _) => Err(err),
+    }
+}
+
+fn run_login_capture(env: &Env, temp_home: &Path, options: &LoginOptions) -> Result<LoginResult> {
+    let real_codex =
+        resolve_real_codex_bin().ok_or_else(|| anyhow!("native codex binary not found in PATH"))?;
+    let status = login_command(&real_codex, temp_home, &options.codex_login_args)
+        .status()
+        .with_context(|| format!("failed to run {}", real_codex.display()))?;
+    if !status.success() {
+        bail!("codex login exited with status {status}");
+    }
+
+    let temp_auth = temp_home.join("auth.json");
+    if !temp_auth.exists() {
+        bail!(
+            "Codex did not write auth.json. File auth override may not have been honored, or this Codex version changed auth behavior."
+        );
+    }
+    let auth_bytes = fs::read(&temp_auth)?;
+    let auth_json: Value = serde_json::from_slice(&auth_bytes)
+        .with_context(|| format!("failed to parse {}", temp_auth.display()))?;
+    validate_auth_json(&auth_json)?;
+    let identity = auth_identity(&auth_json);
+    let label = resolve_label(options.account_label.as_deref(), &identity)?;
+    let account_root = env.accounts_root.join(&label);
+    ensure_account_path_inside_root(&env.accounts_root, &account_root)?;
+    let account_auth = account_root.join(".codex").join("auth.json");
+    let metadata_file = account_root.join(".codex-account.json");
+    let created = !account_auth.exists();
+
+    if account_auth.exists() {
+        let existing_bytes = fs::read(&account_auth)?;
+        let existing_json: Value = serde_json::from_slice(&existing_bytes)
+            .with_context(|| format!("failed to parse {}", account_auth.display()))?;
+        let existing_identity = auth_identity(&existing_json);
+        if !same_login_identity(&existing_identity, &identity) && !options.replace {
+            bail!(
+                "account {label} already exists with a different identity; pass --replace to overwrite it"
+            );
+        }
+        backup_existing_auth(&account_auth)?;
+    }
+
+    ensure_parent(&account_auth)?;
+    crate::atomic_write::atomic_write_bytes(&account_auth, &auth_bytes)?;
+    ensure_owner_only_file(&account_auth)?;
+    write_metadata(&metadata_file, &label, &identity)?;
+
+    let account = Account {
+        key: label.clone(),
+        root: account_root,
+        auth_file: account_auth,
+        metadata: AccountMetadata::default(),
+    };
+    activate_account(env, &account)?;
+    Ok(LoginResult {
+        account: label,
+        created,
+    })
+}
+
+fn create_temp_login_home(env: &Env) -> Result<PathBuf> {
+    let dir = env
+        .shared_codex_dir
+        .join("tmp")
+        .join(format!("cdx-login-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
+fn login_command(real_codex: &Path, temp_home: &Path, login_args: &[String]) -> Command {
+    let mut command = Command::new(real_codex);
+    command.env_remove("OPENAI_API_KEY");
+    command.env_remove("OPENAI_ORG_ID");
+    command.env_remove("OPENAI_PROJECT_ID");
+    command.env_remove("CODEX_SQLITE_HOME");
+    command.env("CODEX_HOME", temp_home);
+    scrub_provider_env(&mut command);
+    command
+        .arg("-c")
+        .arg(r#"cli_auth_credentials_store="file""#)
+        .arg("login")
+        .args(login_args);
+    command
+}
+
+fn validate_auth_json(auth: &Value) -> Result<()> {
+    let mode = auth
+        .get("auth_mode")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let has_api_key = auth
+        .get("OPENAI_API_KEY")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty());
+    let has_tokens = auth.get("tokens").is_some_and(|tokens| !tokens.is_null());
+    match mode {
+        "apikey" if has_api_key => Ok(()),
+        "chatgpt" if has_tokens => Ok(()),
+        "" if has_api_key || has_tokens => Ok(()),
+        _ => bail!("login auth.json is missing usable ChatGPT tokens or API key auth"),
+    }
+}
+
+fn auth_identity(auth: &Value) -> AuthIdentity {
+    let agent_identity = auth.get("agent_identity").and_then(Value::as_object);
+    let mut email = agent_identity
+        .and_then(|identity| identity.get("email"))
+        .and_then(Value::as_str)
+        .map(normalize_email);
+    let mut account_id = agent_identity
+        .and_then(|identity| identity.get("account_id"))
+        .and_then(Value::as_str)
+        .map(normalize_identity_part);
+    let mut chatgpt_user_id = agent_identity
+        .and_then(|identity| identity.get("chatgpt_user_id"))
+        .and_then(Value::as_str)
+        .map(normalize_identity_part);
+
+    if email.as_deref().unwrap_or_default().is_empty()
+        || account_id.as_deref().unwrap_or_default().is_empty()
+        || chatgpt_user_id.as_deref().unwrap_or_default().is_empty()
+    {
+        if let Some(claims) = id_token_claims(auth) {
+            if email.as_deref().unwrap_or_default().is_empty() {
+                email = claims
+                    .get("email")
+                    .and_then(Value::as_str)
+                    .map(normalize_email);
+            }
+            if let Some(auth_claims) = claims
+                .get("https://api.openai.com/auth")
+                .and_then(Value::as_object)
+            {
+                if account_id.as_deref().unwrap_or_default().is_empty() {
+                    account_id = auth_claims
+                        .get("chatgpt_account_id")
+                        .or_else(|| auth_claims.get("account_id"))
+                        .and_then(Value::as_str)
+                        .map(normalize_identity_part);
+                }
+                if chatgpt_user_id.as_deref().unwrap_or_default().is_empty() {
+                    chatgpt_user_id = auth_claims
+                        .get("chatgpt_user_id")
+                        .or_else(|| auth_claims.get("chatgpt_account_user_id"))
+                        .or_else(|| auth_claims.get("user_id"))
+                        .and_then(Value::as_str)
+                        .map(normalize_identity_part);
+                }
+            }
+        }
+    }
+
+    AuthIdentity {
+        email: empty_to_none(email),
+        account_id: empty_to_none(account_id),
+        chatgpt_user_id: empty_to_none(chatgpt_user_id),
+        auth_mode: auth
+            .get("auth_mode")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned),
+        fingerprint: auth_fingerprint(auth),
+    }
+}
+
+fn id_token_claims(auth: &Value) -> Option<Value> {
+    let token = auth
+        .get("tokens")
+        .and_then(|tokens| tokens.get("id_token"))
+        .and_then(Value::as_str)?;
+    let payload = token.split('.').nth(1)?;
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.as_bytes())
+        .or_else(|_| {
+            let mut padded = payload.to_string();
+            while padded.len() % 4 != 0 {
+                padded.push('=');
+            }
+            base64::engine::general_purpose::URL_SAFE.decode(padded.as_bytes())
+        })
+        .ok()?;
+    serde_json::from_slice(&decoded).ok()
+}
+
+fn auth_fingerprint(auth: &Value) -> String {
+    let raw = serde_json::to_vec(auth).unwrap_or_default();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in raw {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("fnv64:{hash:016x}")
+}
+
+fn same_login_identity(left: &AuthIdentity, right: &AuthIdentity) -> bool {
+    for (left_value, right_value) in [
+        (&left.account_id, &right.account_id),
+        (&left.chatgpt_user_id, &right.chatgpt_user_id),
+        (&left.email, &right.email),
+    ] {
+        if left_value.is_some() || right_value.is_some() {
+            return left_value == right_value;
+        }
+    }
+    left.fingerprint == right.fingerprint
+}
+
+fn resolve_label(requested: Option<&str>, identity: &AuthIdentity) -> Result<String> {
+    if let Some(requested) = requested {
+        let label = requested.trim().to_string();
+        validate_strict_label(&label)?;
+        return Ok(label);
+    }
+    let raw = identity
+        .email
+        .as_deref()
+        .and_then(|email| email.split('@').next())
+        .map(ToOwned::to_owned)
+        .or_else(|| identity.account_id.as_deref().map(suffix_label))
+        .or_else(|| identity.chatgpt_user_id.as_deref().map(suffix_label))
+        .unwrap_or_else(|| format!("account-{}", identity.fingerprint_suffix()));
+    let label = normalize_label(&raw);
+    validate_strict_label(&label)?;
+    Ok(label)
+}
+
+fn suffix_label(value: &str) -> String {
+    let suffix = value
+        .chars()
+        .rev()
+        .take(8)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>();
+    format!("account-{suffix}")
+}
+
+fn normalize_label(value: &str) -> String {
+    let mut out = String::new();
+    let mut last_was_separator = false;
+    for ch in value.trim().to_ascii_lowercase().chars() {
+        let mapped = if ch.is_ascii_alphanumeric() { ch } else { '-' };
+        if mapped == '-' {
+            if !last_was_separator {
+                out.push(mapped);
+            }
+            last_was_separator = true;
+        } else {
+            out.push(mapped);
+            last_was_separator = false;
+        }
+    }
+    out.trim_matches(&['-', '.', '_'][..])
+        .chars()
+        .take(64)
+        .collect()
+}
+
+fn validate_strict_label(label: &str) -> Result<()> {
+    if label.is_empty()
+        || label == "."
+        || label == ".."
+        || label.starts_with('.')
+        || label.contains('/')
+        || label.contains('\\')
+        || label.chars().any(char::is_control)
+        || label.len() > 64
+        || !label
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric())
+        || !label
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    {
+        bail!("invalid account label: {label}");
+    }
+    validate_account_key(label)?;
+    Ok(())
+}
+
+fn ensure_account_path_inside_root(root: &Path, account_root: &Path) -> Result<()> {
+    let root = root
+        .canonicalize()
+        .or_else(|_| {
+            fs::create_dir_all(root)?;
+            root.canonicalize()
+        })
+        .with_context(|| format!("failed to canonicalize {}", root.display()))?;
+    if let Some(parent) = account_root.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let candidate_parent = account_root
+        .parent()
+        .ok_or_else(|| anyhow!("account path has no parent: {}", account_root.display()))?
+        .canonicalize()?;
+    if candidate_parent != root {
+        bail!(
+            "account path escapes account root: {}",
+            account_root.display()
+        );
+    }
+    Ok(())
+}
+
+fn backup_existing_auth(path: &Path) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+    let backup = path.with_file_name(format!("auth.json.bak-{stamp}"));
+    fs::copy(path, backup)?;
+    Ok(())
+}
+
+fn write_metadata(path: &Path, label: &str, identity: &AuthIdentity) -> Result<()> {
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let mut object = Map::new();
+    object.insert("schema_version".to_string(), json!(1));
+    object.insert("label".to_string(), json!(label));
+    object.insert("created_at".to_string(), json!(now));
+    object.insert("updated_at".to_string(), json!(now));
+    object.insert(
+        "email".to_string(),
+        json!(identity.email.clone().unwrap_or_default()),
+    );
+    object.insert(
+        "account_id".to_string(),
+        json!(identity.account_id.clone().unwrap_or_default()),
+    );
+    object.insert(
+        "chatgpt_user_id".to_string(),
+        json!(identity.chatgpt_user_id.clone().unwrap_or_default()),
+    );
+    object.insert(
+        "auth_mode".to_string(),
+        json!(identity.auth_mode.clone().unwrap_or_default()),
+    );
+    object.insert("auth_fingerprint".to_string(), json!(identity.fingerprint));
+    object.insert("auth_source".to_string(), json!("fresh_login"));
+    object.insert("last_login_at".to_string(), json!(now));
+    object.insert("last_login_machine".to_string(), json!(current_machine()));
+    ensure_parent(path)?;
+    crate::atomic_write::atomic_write_bytes(
+        path,
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&Value::Object(object))?
+        )
+        .as_bytes(),
+    )?;
+    Ok(())
+}
+
+fn current_machine() -> String {
+    std::env::var("CDX_MACHINE_ID")
+        .ok()
+        .or_else(|| {
+            hostname::get()
+                .ok()
+                .and_then(|name| name.into_string().ok())
+        })
+        .unwrap_or_else(|| "unknown-machine".to_string())
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string()
+}
+
+fn normalize_email(value: &str) -> String {
+    value.trim().to_ascii_lowercase()
+}
+
+fn normalize_identity_part(value: &str) -> String {
+    value.trim().to_string()
+}
+
+fn empty_to_none(value: Option<String>) -> Option<String> {
+    value.and_then(|value| if value.is_empty() { None } else { Some(value) })
+}
+
+impl AuthIdentity {
+    fn fingerprint_suffix(&self) -> String {
+        self.fingerprint
+            .chars()
+            .rev()
+            .take(8)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect()
+    }
+}
+
+#[cfg(test)]
+#[path = "login_tests.rs"]
+mod login_tests;

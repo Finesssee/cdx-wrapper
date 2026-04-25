@@ -3566,6 +3566,7 @@ mod tests {
             "cdx",
             Path::new("/tmp/cdx"),
             Path::new("/tmp/cdxr"),
+            Path::new("/tmp/cdxlogin"),
             Path::new("/tmp/codex-account"),
             Path::new("/tmp/codex-auth"),
         );
@@ -3576,6 +3577,7 @@ mod tests {
             "cdxr",
             Path::new("/tmp/cdx"),
             Path::new("/tmp/cdxr"),
+            Path::new("/tmp/cdxlogin"),
             Path::new("/tmp/codex-account"),
             Path::new("/tmp/codex-auth"),
         );
@@ -3586,10 +3588,21 @@ mod tests {
             "cdxquota",
             Path::new("/tmp/cdx"),
             Path::new("/tmp/cdxr"),
+            Path::new("/tmp/cdxlogin"),
             Path::new("/tmp/codex-account"),
             Path::new("/tmp/codex-auth"),
         );
         assert!(quota_launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" \"quota\" \"$@\""));
+        let login_launcher = render_posix_launcher(
+            "cdxlogin",
+            Path::new("/tmp/cdx"),
+            Path::new("/tmp/cdxr"),
+            Path::new("/tmp/cdxlogin"),
+            Path::new("/tmp/codex-account"),
+            Path::new("/tmp/codex-auth"),
+        );
+        assert!(login_launcher.contains("CDXLOGIN_BIN=${CDXLOGIN_BIN:-\"/tmp/cdxlogin\"}"));
+        assert!(login_launcher.contains("exec \"$CDXLOGIN_BIN\" \"$@\""));
     }
 
     #[test]
@@ -3598,6 +3611,7 @@ mod tests {
             "cdx",
             Path::new(r"C:\bin\cdx.exe"),
             Path::new(r"C:\bin\cdxr.exe"),
+            Path::new(r"C:\bin\cdxlogin.exe"),
             Path::new(r"C:\bin\codex-account.exe"),
             Path::new(r"C:\bin\codex-auth.exe"),
         );
@@ -3608,6 +3622,7 @@ mod tests {
             "cdxr",
             Path::new(r"C:\bin\cdx.exe"),
             Path::new(r"C:\bin\cdxr.exe"),
+            Path::new(r"C:\bin\cdxlogin.exe"),
             Path::new(r"C:\bin\codex-account.exe"),
             Path::new(r"C:\bin\codex-auth.exe"),
         );
@@ -3618,6 +3633,7 @@ mod tests {
             "cdxmirror",
             Path::new(r"C:\bin\cdx.exe"),
             Path::new(r"C:\bin\cdxr.exe"),
+            Path::new(r"C:\bin\cdxlogin.exe"),
             Path::new(r"C:\bin\codex-account.exe"),
             Path::new(r"C:\bin\codex-auth.exe"),
         );
