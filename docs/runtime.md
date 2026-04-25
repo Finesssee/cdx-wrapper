@@ -27,12 +27,18 @@ inherits your normal instructions and settings without sharing desktop auth.
 Desktop reauth does not refresh CLI account snapshots; run `cdx login` when the
 CLI token expires or is revoked.
 
-`cdx app status` and `cdx app usage` are read-only Desktop integration commands.
-They inspect Codex.app state without activating a wrapper account. `cdx app
-usage` copies `~/.codex/auth.json` into a temporary `~/.codex-cli/tmp/` home,
-runs the bundled Codex.app app-server against that copy, prints account and
-5h/7d rate-limit data, then removes the temp home. It must not write, swap, or
-refresh Desktop `~/.codex/auth.json`.
+`cdx app status` and `cdx app usage` inspect Codex.app state without activating
+a wrapper account. `cdx app usage` copies `~/.codex/auth.json` into a temporary
+`~/.codex-cli/tmp/` home, runs the bundled Codex.app app-server against that
+copy, prints account and 5h/7d rate-limit data, then removes the temp home. It
+must not write, swap, or refresh Desktop `~/.codex/auth.json`.
+
+`cdx app use <account>` is the only Desktop-writing command. It treats Desktop
+like native Codex CLI: one active account at a time in `~/.codex/auth.json`.
+The command verifies the selected saved account's plan with the bundled
+Codex.app app-server, backs up the existing Desktop auth as
+`auth.json.cdx-bak-<timestamp>`, atomically copies the selected saved auth into
+`~/.codex/auth.json`, and leaves `~/.codex-cli/auth.json` untouched.
 
 ## Pruned Legacy Runtime
 

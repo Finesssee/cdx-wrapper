@@ -35,6 +35,7 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx usage --all --json` | write the all-account usage report as JSON |
 | `cdx app status` | show whether Codex.app, its bundled app-server, Desktop auth, and the control socket are present |
 | `cdx app usage` | copy Desktop `~/.codex/auth.json` into a temporary home and read Desktop-account app-server usage without writing back |
+| `cdx app use <account>` | copy one saved usable `cdx` account into Desktop `~/.codex/auth.json` after plan verification |
 
 Usage prefers Codex app-server RPC (`account/read` and
 `account/rateLimits/read`) and falls back to `/status` text only if structured
@@ -54,6 +55,12 @@ so it does not swap the Desktop account and does not require restarting
 Codex.app. Live Desktop proxy attach is available only if Codex.app starts an
 `app-server-control.sock`; the current Desktop build runs the app-server through
 private stdio, so `cdx app` uses the temp snapshot path.
+
+`cdx app use <account>` is the explicit bridge from saved CLI accounts to
+Desktop. It verifies the saved account with the bundled Codex.app app-server,
+backs up the previous Desktop `auth.json`, then atomically writes the selected
+account into `~/.codex/auth.json`. It does not change the active CLI account in
+`~/.codex-cli/auth.json`.
 
 ## Agent-friendly CLI behavior
 

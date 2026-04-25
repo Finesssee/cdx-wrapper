@@ -9,6 +9,10 @@ use uuid::Uuid;
 
 use super::{
     Env,
+    accounts::{
+        Account, discover, discover_all, normalize_lane_key, quarantine_account,
+        update_account_plan,
+    },
     usage::{
         UsageAccountIdentity, UsageRateLimit, local_reset_time, report_plan_type,
         run_app_server_usage_for_home_with_codex,
@@ -49,23 +53,35 @@ pub struct DesktopUsageSnapshot {
     pub seven_day_reset_local: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct DesktopUseResult {
+    pub account: String,
+    pub desktop_auth_file: String,
+    pub backup_file: Option<String>,
+    pub desktop_app_running: bool,
+    pub note: String,
+    pub usage: DesktopUsageSnapshot,
+}
+
 pub fn run_app(args: &[String]) -> Result<i32> {
     let options = parse_app_args(args)?;
     let env = Env::load();
-    match options.command {
+    match &options.command {
         AppCommand::Status => run_status(&env, options.json),
         AppCommand::Usage | AppCommand::Active => run_usage(&env, options.json),
+        AppCommand::Use { account } => run_use(&env, account, options.json),
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum AppCommand {
     Status,
     Usage,
     Active,
+    Use { account: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct AppOptions {
     command: AppCommand,
     json: bool,
@@ -82,12 +98,24 @@ fn parse_app_args(args: &[String]) -> Result<AppOptions> {
 
     let mut command = AppCommand::Status;
     let mut json = false;
-    for arg in args {
+    let mut iter = args.iter().peekable();
+    while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--json" => json = true,
             "status" => command = AppCommand::Status,
             "usage" => command = AppCommand::Usage,
             "active" => command = AppCommand::Active,
+            "use" => {
+                let account = iter
+                    .next()
+                    .ok_or_else(|| anyhow!("missing account\n  example: cdx app use personal"))?;
+                if account.starts_with('-') {
+                    bail!("missing account\n  example: cdx app use personal");
+                }
+                command = AppCommand::Use {
+                    account: account.to_string(),
+                };
+            }
             value => bail!(
                 "unknown argument: {value}\n  example: cdx app status\n  help: cdx app --help"
             ),
@@ -105,10 +133,11 @@ Usage:
   cdx app status [--json]
   cdx app usage [--json]
   cdx app active [--json]
+  cdx app use <account> [--json]
 
 Notes:
   cdx app reads Desktop auth from ~/.codex/auth.json by copying it to a temp home.
-  It never swaps or overwrites Codex.app auth, so the Desktop app does not need a restart."
+  cdx app use writes exactly one saved cdx account into Desktop ~/.codex/auth.json."
     );
 }
 
@@ -128,6 +157,16 @@ fn run_usage(env: &Env, json: bool) -> Result<i32> {
         println!("{}", serde_json::to_string_pretty(&snapshot)?);
     } else {
         print_desktop_usage(&snapshot);
+    }
+    Ok(0)
+}
+
+fn run_use(env: &Env, account_key: &str, json: bool) -> Result<i32> {
+    let result = desktop_use(env, account_key)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+    } else {
+        print_desktop_use(&result);
     }
     Ok(0)
 }
@@ -160,6 +199,49 @@ fn desktop_status(env: &Env) -> Result<DesktopStatus> {
         bundled_codex: bundled_codex.map(|path| path.display().to_string()),
         live_proxy_available,
         note,
+    })
+}
+
+fn desktop_use(env: &Env, account_key: &str) -> Result<DesktopUseResult> {
+    let accounts = discover(env)?;
+    let account = find_account(&accounts, account_key).ok_or_else(|| {
+        let all_accounts = discover_all(env).unwrap_or_default();
+        if let Some(account) = find_account(&all_accounts, account_key) {
+            anyhow!(
+                "account {account_key} is not usable for Desktop activation ({})",
+                desktop_account_state(account)
+            )
+        } else {
+            anyhow!("unknown account: {account_key}\n  run: cdx list")
+        }
+    })?;
+    verify_saved_account_plan_for_desktop(env, account)?;
+
+    let desktop_home = desktop_home(env);
+    let desktop_auth = desktop_home.join("auth.json");
+    fs::create_dir_all(&desktop_home)?;
+    let backup = backup_desktop_auth(&desktop_auth)?;
+    let bytes = fs::read(&account.auth_file)
+        .with_context(|| format!("failed to read {}", account.auth_file.display()))?;
+    crate::atomic_write::atomic_write_bytes(&desktop_auth, &bytes)?;
+    ensure_owner_only_file(&desktop_auth)?;
+
+    let status = desktop_status(env)?;
+    let usage = desktop_usage(env)?;
+    let note = if status.desktop_app_running && !status.live_proxy_available {
+        "Desktop auth was replaced. This Desktop build has no control socket, so the running app may reload it on the next auth read; restart Codex.app if the visible UI still shows the previous account.".to_string()
+    } else if status.desktop_app_running {
+        "Desktop auth was replaced while Codex.app is running.".to_string()
+    } else {
+        "Desktop auth was replaced; Codex.app will use it on next launch.".to_string()
+    };
+    Ok(DesktopUseResult {
+        account: account.key.clone(),
+        desktop_auth_file: desktop_auth.display().to_string(),
+        backup_file: backup.map(|path| path.display().to_string()),
+        desktop_app_running: status.desktop_app_running,
+        note,
+        usage,
     })
 }
 
@@ -219,6 +301,51 @@ fn desktop_usage(env: &Env) -> Result<DesktopUsageSnapshot> {
     }
 }
 
+fn verify_saved_account_plan_for_desktop(env: &Env, account: &Account) -> Result<()> {
+    let codex = bundled_codex()
+        .filter(|path| path.exists())
+        .ok_or_else(|| anyhow!("Codex.app bundled codex binary not found"))?;
+    let temp_home = create_temp_desktop_probe_home(env)?;
+    let result = (|| {
+        let temp_auth = temp_home.join("auth.json");
+        fs::copy(&account.auth_file, &temp_auth)
+            .with_context(|| format!("failed to copy {}", account.auth_file.display()))?;
+        ensure_owner_only_file(&temp_auth)?;
+        let report = run_app_server_usage_for_home_with_codex(&temp_home, &codex)?;
+        let plan_type = report_plan_type(&report).ok_or_else(|| {
+            anyhow!("Codex account plan was not present in app-server account/rate-limit data")
+        })?;
+        let lane_key = normalize_lane_key(&plan_type);
+        if lane_key == "free" {
+            quarantine_account(env, &account.key, "subscription_inactive", Some(&plan_type))?;
+            bail!(
+                "account {} no longer has an active Codex subscription; quarantined and not activated for Desktop",
+                account.key
+            );
+        }
+        if lane_key.is_empty() || lane_key == "unknown" {
+            bail!(
+                "Codex account plan is unknown ({plan_type}); refusing to activate account {} for Desktop",
+                account.key
+            );
+        }
+        update_account_plan(env, &account.key, &plan_type, &lane_key)?;
+        Ok(())
+    })();
+    let cleanup = fs::remove_dir_all(&temp_home);
+    match (result, cleanup) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Ok(()), Err(err)) => {
+            eprintln!(
+                "cdx app: warning: temp probe home was left at {}: {err}",
+                temp_home.display()
+            );
+            Ok(())
+        }
+        (Err(err), _) => Err(err),
+    }
+}
+
 fn print_desktop_status(status: &DesktopStatus) {
     println!(
         "Codex.app: {}",
@@ -262,6 +389,15 @@ fn print_desktop_status(status: &DesktopStatus) {
     println!("note: {}", status.note);
 }
 
+fn print_desktop_use(result: &DesktopUseResult) {
+    println!("Desktop account set to: {}", result.account);
+    if let Some(backup) = &result.backup_file {
+        println!("Backup: {backup}");
+    }
+    println!("{}", result.note);
+    print_desktop_usage(&result.usage);
+}
+
 fn print_desktop_usage(snapshot: &DesktopUsageSnapshot) {
     if let Some(identity) = &snapshot.account_identity {
         if let Some(email) = &identity.email {
@@ -282,6 +418,17 @@ fn print_desktop_usage(snapshot: &DesktopUsageSnapshot) {
         snapshot.seven_day_reset_local.as_deref().unwrap_or("?")
     );
     println!("source: {}", snapshot.source);
+}
+
+fn backup_desktop_auth(path: &Path) -> Result<Option<PathBuf>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+    let backup = path.with_file_name(format!("auth.json.cdx-bak-{stamp}"));
+    fs::copy(path, &backup)?;
+    ensure_owner_only_file(&backup)?;
+    Ok(Some(backup))
 }
 
 fn desktop_home(env: &Env) -> PathBuf {
@@ -338,6 +485,22 @@ fn matching_pids(needle: &str) -> Result<Vec<u32>> {
     pids.sort_unstable();
     pids.dedup();
     Ok(pids)
+}
+
+fn find_account<'a>(accounts: &'a [Account], key: &str) -> Option<&'a Account> {
+    accounts.iter().find(|account| account.key == key)
+}
+
+fn desktop_account_state(account: &Account) -> String {
+    let quarantine = account.metadata.quarantine_reason.trim();
+    let lane = normalize_lane_key(&account.metadata.lane_key);
+    if !quarantine.is_empty() {
+        format!("quarantined:{quarantine}")
+    } else if lane == "free" {
+        "free".to_string()
+    } else {
+        "not in usable account set".to_string()
+    }
 }
 
 fn format_percent(value: f64) -> String {

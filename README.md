@@ -88,8 +88,10 @@ The shared CLI-home auth migration has landed for the core Codex surfaces:
 - `cdx login` — temporary-home login capture that stores only `auth.json`
 - `cdx usage` — active-account structured app-server usage snapshot
 - `cdx usage --all` — all usable accounts with local-time 5h/7d limits
-- `cdx app status` / `cdx app usage` — read-only Codex.app diagnostics from a
-  temporary Desktop-auth snapshot
+- `cdx app status` / `cdx app usage` — Codex.app diagnostics from a temporary
+  Desktop-auth snapshot
+- `cdx app use <account>` — make one saved `cdx` account the active
+  Codex.app `~/.codex/auth.json`
 - `cdx list` / `cdx active` / `cdx use <account>` — account management
 - `cdx explain <account>` — one-account metadata and live usage diagnostics
 - `cdx migrate` — auth-only import from legacy `~/.codex-cdx`
