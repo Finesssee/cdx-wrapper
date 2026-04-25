@@ -14,37 +14,36 @@ via `droid-account`.
 ```
 shell ──► cdx/cdxr ──► shared ~/.codex auth swap ──► real codex binary
           │
-          ├─ codex-account  (legacy/control-plane commands)
-          ├─ codex-auth     (auth-health probing)
-          ├─ codex-session  (session cleanup/name sync)
-          └─ cdx-panel      (interactive TUI)
+          ├─ cdxlogin       (temporary-home login capture)
+          ├─ cdxusage       (active-account status probe)
+          └─ codex-account  (install, metadata, migration, compatibility)
 ```
 
 ## Binaries (`src/bin/`)
 
 | Binary           | Role                                                                          |
 | ---------------- | ----------------------------------------------------------------------------- |
-| `codex-account`  | Control-plane front door. Account metadata, install/uninstall, app-server websocket bridge, compatibility shims. |
-| `codex-auth`     | Real auth-health truth. Runs lightweight `codex exec` probes and classifies accounts (`healthy`, `refresh_token_reused`, `usage_limited`, `expired_or_unauthorized`, `stale_unknown`). |
-| `codex-session`  | Session-name sync, rollout cleanup, post-run queue worker, wrapper-owned MCP janitor. |
-| `cdx-panel`      | Keyboard-driven account control panel (ratatui).                              |
-| `droid-account`  | Droid-side equivalent of `codex-account`.                                     |
 | `cdx` / `cdxr`   | Active Rust launchers. Select an account, serialize auth switching, force file auth, and spawn real Codex. |
+| `cdxlogin`       | Temporary `CODEX_HOME` login capture. Stores only `auth.json` per account. |
+| `cdxusage`       | Active-account best-effort `/status` snapshot with per-account cache. |
+| `codex-account`  | Control-plane front door for install/uninstall, account metadata, migration, and compatibility commands. |
+| `codex-auth`     | Auth-health probing for legacy/control-plane diagnostics. |
+| `codex-session`  | Session-name sync, rollout cleanup, post-run queue worker, wrapper-owned MCP janitor. |
+| `cdx-panel`      | Legacy keyboard-driven account panel.                              |
+| `droid-account`  | Droid-side equivalent of `codex-account`.                                     |
 
 ## Library (`src/`)
 
 - `lib.rs` — shell-init template generation, `default_base_home`, auth path
   resolution, `ensure_owner_only_file`.
-- `app_server.rs` — app-server probe snapshot type and on-disk cache.
 - `runtime_health.rs` — stale Codex runtime detection (Linux-specific cleanup).
 - `session.rs` — rollout session cleanup and post-run queue worker.
 - `v2/` — the account selection subsystem:
   - `accounts.rs` — identity/lane model, dedup, canonical lane ranking.
-  - `selector.rs` — quota-aware candidate scoring and selection.
-  - `sessions.rs` — shared session index and target resolution.
-  - `cliproxy.rs` — parsing of `cli-proxy-plus` and `~/.cli-proxy-api` exports.
   - `launch.rs` — shared-home auth activation, process locking, writeback, and env scrubbing.
-  - `app_server_usage.rs`, `process_usage.rs`, `activity.rs` — live usage signals.
+  - `login.rs` — temporary-home file-auth login capture.
+  - `migration.rs` — auth-only import from legacy `~/.codex-cdx`.
+  - `usage.rs` — active-account `/status` usage capture and cache.
 
 ## Storage layout
 
@@ -55,22 +54,18 @@ shell ──► cdx/cdxr ──► shared ~/.codex auth swap ──► real code
 - `~/.codex/tmp/cdx-login-*` — temporary login capture homes, removed after
   successful or failed `cdxlogin` runs.
 - `~/.droid-accounts/<account>/` — per-account Droid root.
-- `~/.cache/codex-account-tracking/app-server/` — wrapper-owned app-server
-  probe and instance ledger cache (configurable via `CODEX_APP_SERVER_CACHE_DIR`).
 - `~/.codex/cache/mcp-janitor-state.json` — MCP janitor state.
 - `~/.codex/log/mcp-janitor-events.jsonl` — periodic janitor event log.
 
 ## Resume flow shapes
 
-Three distinct "resume"s exist on purpose:
+Two wrapper resume shapes exist on purpose:
 
 1. `cdx` — fast account picker, then launch.
-2. `cdx resume [target]` — pick account first, then native Codex resume.
-3. `cdxr [target]` — resolve the optional target against the shared session
-   index, select an account, then run native `codex resume`.
+2. `cdxr [target]` — select an account, then run native `codex resume`.
 
-The native `codex resume ...` surface still works but is routed through the
-wrapper's auth layer in wrapped shells.
+Native `codex resume ...` is left untouched by shell init. Use `cdxr` when the
+resume needs account activation.
 
 ## Legacy layer
 

@@ -11,10 +11,10 @@ fn codex_posix_init_shape() {
     for shell in [ShellKind::Bash, ShellKind::Zsh] {
         let out = codex_shell_init(shell);
         assert!(out.contains("cdx-wrapper shell init"), "header missing");
-        assert!(out.contains("codex() {"), "codex function missing");
+        assert!(!out.contains("codex() {"), "must not wrap native codex");
         assert!(
-            out.contains("codex-account active"),
-            "active account lookup missing"
+            out.contains("Native `codex` is intentionally left untouched"),
+            "native codex contract missing"
         );
         assert!(
             !out.contains("cdx() {") && !out.contains("cdxr() {"),
@@ -26,14 +26,17 @@ fn codex_posix_init_shape() {
 #[test]
 fn codex_powershell_init_shape() {
     let out = codex_shell_init(ShellKind::PowerShell);
-    assert!(out.contains("function codex "), "codex function missing");
+    assert!(
+        !out.contains("function codex "),
+        "must not wrap native codex"
+    );
     assert!(
         !out.contains("function cdx ") && !out.contains("function cdxr "),
         "must not ship cdx/cdxr helper functions",
     );
     assert!(
-        out.contains("Microsoft.PowerShell.Core\\codex"),
-        "module-qualified codex call missing",
+        out.contains("Native codex is intentionally left untouched"),
+        "native codex contract missing",
     );
 }
 

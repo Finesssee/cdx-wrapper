@@ -13,16 +13,15 @@ either `bash` / `zsh` (macOS/Linux) or native PowerShell (Windows).
 git clone https://github.com/Finesssee/cdx-wrapper ~/cdx-wrapper
 cd ~/cdx-wrapper
 cargo build --release \
-  --bin cdx --bin cdxr --bin cdxlogin \
-  --bin codex-account --bin codex-auth --bin codex-session \
-  --bin cdx-panel --bin droid-account
+  --bin cdx --bin cdxr --bin cdxlogin --bin cdxusage \
+  --bin codex-account
 ./scripts/install.sh          # or ./scripts/install.ps1 on Windows
 source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
 
 cdxlogin --account personal   # log a new Codex account into the wrapper
+cdxusage                      # active account /status usage snapshot
 cdx                           # account picker → launch Codex under the selected account
 cdxr weekly-review            # resolve a session target, then run codex resume
-cdxpanel                      # full keyboard-driven account panel
 ```
 
 ## Design goals
@@ -56,16 +55,14 @@ leave the active shared auth untouched.
 
 ## Status
 
-The pure-Rust migration has landed for the core surfaces:
+The shared-home auth migration has landed for the core Codex surfaces:
 
-- `codex-account` — Rust front door in `src/bin/codex-account.rs`
-- `codex-auth` — Rust auth probe
-- `codex-session` — Rust session ops (pins, name sync, rollout cleanup,
-  post-run queue)
-- `cdx-panel` — Rust panel
-- `droid-account` — Rust Droid launcher
-- shell init is generated from Rust
-  (`codex-account shell-init zsh|bash|powershell`)
+- `cdx` — serialized shared-`~/.codex` Codex launch
+- `cdxr` — same launch contract, with native `codex resume`
+- `cdxlogin` — temporary-home login capture that stores only `auth.json`
+- `cdxusage` — active-account best-effort `/status` snapshot
+- `codex-account migrate` — auth-only import from legacy `~/.codex-cdx`
+- shell init is generated from Rust (`codex-account shell-init zsh|bash|powershell`)
 
 The installer builds and links these Rust binaries when Cargo is
 available. The legacy Bash/Python fallback still exists for a small set of
@@ -84,12 +81,10 @@ Topic-level docs live in [`docs/`](docs/):
   `codex-account` command reference + repo layout
 - [`docs/accounts.md`](docs/accounts.md) — identity resolution, lane
   dedup, cli-proxy imports, auth probe, owner/hot lineage
-- [`docs/quota.md`](docs/quota.md) — picker quota states, cache evidence
-  tiers, stale-cache behavior, usage boards
+- [`docs/quota.md`](docs/quota.md) — active-account usage snapshot behavior
 - [`docs/sessions.md`](docs/sessions.md) — resume shapes, account selection,
   name backfill, post-run queue, rollout storage
-- [`docs/runtime.md`](docs/runtime.md) — app-server wrapping, websocket
-  bridge, MCP janitor, doctor/audit runtime columns
+- [`docs/runtime.md`](docs/runtime.md) — MCP janitor and legacy runtime notes
 - [`docs/droid.md`](docs/droid.md) — Droid wrapper storage model and
   command surface
 - [`docs/architecture.md`](docs/architecture.md) — how the Rust binaries

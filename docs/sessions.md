@@ -2,14 +2,11 @@
 
 ## Resume shapes
 
-There are three shapes:
+There are three active shapes:
 
 - **`cdx`** — fast manual account picker, then launch.
-- **`cdx resume [session-id-or-thread-name]`** — pick account first, then
-  native Codex resume.
 - **`cdxr [session-id-or-thread-name]`** — account-selected native resume.
-- **`codex resume ...`** — native command surface, still routed through the
-  wrapper's auth layer in normal shells.
+- **`codex resume ...`** — native Codex resume when called outside the wrapper.
 
 ### Account selection precedence
 
@@ -22,10 +19,7 @@ There are three shapes:
 5. the only account, when exactly one exists
 6. interactive picker
 
-Named session targets (e.g. `cdxr weekly-review`) resolve against the
-shared session index first, so the wrapper jumps straight to the real
-session id instead of making Codex do a slower fuzzy search after account
-selection.
+Session targets are passed through to native Codex after account activation.
 
 The selected account is promoted to the global active account immediately
 before the resume handoff, so fresh terminals follow it too.
@@ -33,13 +27,8 @@ before the resume handoff, so fresh terminals follow it too.
 ## Session auth pinning
 
 The current `cdx` / `cdxr` launch path does not route by session pin. Sessions
-are shared globally under `~/.codex`, and `cdxr <target>` only resolves the
-target to a native Codex session id before launching `codex resume` with the
-selected account.
-
-`cdxsessions` shows the shared session list with thread names next to exact
-ids. Inside `cdxpanel`, `R` prompts for a session id and resumes the selected
-account into it.
+are shared globally under `~/.codex`, and `cdxr <target>` launches native
+`codex resume <target>` with the selected account.
 
 ## Session name backfill
 

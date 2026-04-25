@@ -272,6 +272,7 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
+    Migrate,
     McpStatus {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
@@ -421,7 +422,7 @@ pub(crate) struct Env {
     pub(crate) touched_account_file: PathBuf,
 }
 
-pub(crate) const SPECIAL_FRONTDOOR_SHIMS: &[&str] = &["cdxresume", "cdxp"];
+pub(crate) const SPECIAL_FRONTDOOR_SHIMS: &[&str] = &[];
 
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedAccountMeta {
@@ -592,6 +593,34 @@ fn run() -> Result<ExitCode> {
         }
         Some(Commands::Quota { args }) => run_quota(&env, args),
         Some(Commands::Usage { args }) => run_usage(&env, args),
+        Some(Commands::Migrate) => {
+            let report = cdx_wrapper::v2::migration::migrate(&cdx_wrapper::v2::Env::load())?;
+            println!("migration complete");
+            if !report.imported.is_empty() {
+                println!("imported: {}", report.imported.join(", "));
+            }
+            if !report.refreshed.is_empty() {
+                println!("refreshed: {}", report.refreshed.join(", "));
+            }
+            if !report.recovered.is_empty() {
+                println!(
+                    "recovered: {}",
+                    report
+                        .recovered
+                        .iter()
+                        .map(|path| path.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            if !report.skipped.is_empty() {
+                println!("skipped: {}", report.skipped.join(", "));
+            }
+            if let Some(marker) = report.legacy_marker {
+                println!("legacy marker: {}", marker.display());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Some(Commands::McpStatus { args }) => run_session_passthrough(&env, "mcp-status", args),
         Some(Commands::Cleanup { args }) => launch::run_cleanup(&env, args),
         Some(Commands::RuntimeCleanup { quiet }) => {
@@ -3567,8 +3596,8 @@ mod tests {
             Path::new("/tmp/cdx"),
             Path::new("/tmp/cdxr"),
             Path::new("/tmp/cdxlogin"),
+            Path::new("/tmp/cdxusage"),
             Path::new("/tmp/codex-account"),
-            Path::new("/tmp/codex-auth"),
         );
         assert!(launcher.contains("CDX_BIN=${CDX_BIN:-\"/tmp/cdx\"}"));
         assert!(launcher.contains("exec \"$CDX_BIN\" \"$@\""));
@@ -3578,31 +3607,32 @@ mod tests {
             Path::new("/tmp/cdx"),
             Path::new("/tmp/cdxr"),
             Path::new("/tmp/cdxlogin"),
+            Path::new("/tmp/cdxusage"),
             Path::new("/tmp/codex-account"),
-            Path::new("/tmp/codex-auth"),
         );
         assert!(resume_launcher.contains("CDXR_BIN=${CDXR_BIN:-\"/tmp/cdxr\"}"));
         assert!(resume_launcher.contains("exec \"$CDXR_BIN\" \"$@\""));
 
-        let quota_launcher = render_posix_launcher(
-            "cdxquota",
-            Path::new("/tmp/cdx"),
-            Path::new("/tmp/cdxr"),
-            Path::new("/tmp/cdxlogin"),
-            Path::new("/tmp/codex-account"),
-            Path::new("/tmp/codex-auth"),
-        );
-        assert!(quota_launcher.contains("exec \"$CODEX_ACCOUNT_BIN\" \"quota\" \"$@\""));
         let login_launcher = render_posix_launcher(
             "cdxlogin",
             Path::new("/tmp/cdx"),
             Path::new("/tmp/cdxr"),
             Path::new("/tmp/cdxlogin"),
+            Path::new("/tmp/cdxusage"),
             Path::new("/tmp/codex-account"),
-            Path::new("/tmp/codex-auth"),
         );
         assert!(login_launcher.contains("CDXLOGIN_BIN=${CDXLOGIN_BIN:-\"/tmp/cdxlogin\"}"));
         assert!(login_launcher.contains("exec \"$CDXLOGIN_BIN\" \"$@\""));
+        let usage_launcher = render_posix_launcher(
+            "cdxusage",
+            Path::new("/tmp/cdx"),
+            Path::new("/tmp/cdxr"),
+            Path::new("/tmp/cdxlogin"),
+            Path::new("/tmp/cdxusage"),
+            Path::new("/tmp/codex-account"),
+        );
+        assert!(usage_launcher.contains("CDXUSAGE_BIN=${CDXUSAGE_BIN:-\"/tmp/cdxusage\"}"));
+        assert!(usage_launcher.contains("exec \"$CDXUSAGE_BIN\" \"$@\""));
     }
 
     #[test]
@@ -3612,8 +3642,8 @@ mod tests {
             Path::new(r"C:\bin\cdx.exe"),
             Path::new(r"C:\bin\cdxr.exe"),
             Path::new(r"C:\bin\cdxlogin.exe"),
+            Path::new(r"C:\bin\cdxusage.exe"),
             Path::new(r"C:\bin\codex-account.exe"),
-            Path::new(r"C:\bin\codex-auth.exe"),
         );
         assert!(cmd.contains("set \"CDX_BIN=C:\\bin\\cdx.exe\""));
         assert!(cmd.contains("\"%CDX_BIN%\" %*"));
@@ -3623,22 +3653,22 @@ mod tests {
             Path::new(r"C:\bin\cdx.exe"),
             Path::new(r"C:\bin\cdxr.exe"),
             Path::new(r"C:\bin\cdxlogin.exe"),
+            Path::new(r"C:\bin\cdxusage.exe"),
             Path::new(r"C:\bin\codex-account.exe"),
-            Path::new(r"C:\bin\codex-auth.exe"),
         );
         assert!(ps1.contains("$cdxrBin = if ($env:CDXR_BIN)"));
         assert!(ps1.contains("& $cdxrBin @Args"));
 
-        let auth_ps1 = render_powershell_launcher(
-            "cdxmirror",
+        let usage_ps1 = render_powershell_launcher(
+            "cdxusage",
             Path::new(r"C:\bin\cdx.exe"),
             Path::new(r"C:\bin\cdxr.exe"),
             Path::new(r"C:\bin\cdxlogin.exe"),
+            Path::new(r"C:\bin\cdxusage.exe"),
             Path::new(r"C:\bin\codex-account.exe"),
-            Path::new(r"C:\bin\codex-auth.exe"),
         );
-        assert!(auth_ps1.contains("$codexAuthBin = if ($env:CODEX_AUTH_BIN)"));
-        assert!(auth_ps1.contains("& $codexAuthBin mirror-base @Args"));
+        assert!(usage_ps1.contains("$cdxusageBin = if ($env:CDXUSAGE_BIN)"));
+        assert!(usage_ps1.contains("& $cdxusageBin @Args"));
     }
 
     #[test]

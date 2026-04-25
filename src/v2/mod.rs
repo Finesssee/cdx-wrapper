@@ -4,9 +4,11 @@ pub mod app_server_usage;
 pub mod cliproxy;
 pub mod launch;
 pub mod login;
+pub mod migration;
 pub mod process_usage;
 pub mod selector;
 pub mod sessions;
+pub mod usage;
 
 use std::fs;
 use std::path::Path;

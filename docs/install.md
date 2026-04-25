@@ -9,9 +9,8 @@ Linux, Windows.
 git clone https://github.com/Finesssee/cdx-wrapper ~/cdx-wrapper
 cd ~/cdx-wrapper
 cargo build --release \
-  --bin cdx --bin cdxr --bin cdxlogin \
-  --bin codex-account --bin codex-auth --bin codex-session \
-  --bin cdx-panel --bin droid-account
+  --bin cdx --bin cdxr --bin cdxlogin --bin cdxusage \
+  --bin codex-account
 ./scripts/install.sh          # or ./scripts/install.ps1 on Windows
 source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
 ```
@@ -24,9 +23,8 @@ source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
 
 ```bash
 cargo build --release \
-  --bin cdx --bin cdxr --bin cdxlogin \
-  --bin codex-account --bin codex-auth --bin codex-session \
-  --bin cdx-panel --bin droid-account
+  --bin cdx --bin cdxr --bin cdxlogin --bin cdxusage \
+  --bin codex-account
 ~/cdx-wrapper/target/release/codex-account install
 source ~/.zshrc
 ```
@@ -50,36 +48,29 @@ stuck behind stale in-memory shell functions.
 
 ## Shell support
 
-- `shell/cdx.zsh` is intentionally thin: it only wraps plain `codex`. The
-  `cdx*` helper surface is installed as real launchers in your bin dir.
-- `shell/ddx.zsh` is sourced from `cdx.zsh`, so one shell block enables both
-  wrappers.
-- On macOS, install also wires a periodic `cdx-wrapper.mcp-janitor`
-  LaunchAgent unless you set `CDX_WRAPPER_DISABLE_MCP_JANITOR=1`. See
-  [`docs/runtime.md`](runtime.md#mcp-janitor) for details.
+- Native `codex` is intentionally left untouched. Use `cdx` / `cdxr` when you
+  want account switching.
+- The `cdx*` helper surface is installed as real launchers in your bin dir.
+- `codex-account install` no longer wires Droid shell helpers or the legacy MCP
+  janitor LaunchAgent by default.
 
-## Tool path env vars
+## Runtime env vars
 
-The wrapper delegates quota/usage surfaces to external tools. Point it at the
-right ones:
+The core Codex launchers use shared `~/.codex` state and only swap
+`auth.json`. These env vars control the remaining runtime edges:
 
 | variable | used by |
 |---|---|
-| `CODEX_QUOTA_TOOL` | `cdxquota`, `codex-account quota` |
-| `CODEX_USAGE_CACHE_FILE` | cached quota-aware picker and panel state |
-| `AI_USAGE_TOOL` | `cdxusage`, `aiusage` |
-| `AI_USAGE_LIVE_TOOL` | `cdxlive`, `aiu` |
+| `CODEX_ACCOUNT_ROOT` | override `~/.codex-accounts` |
+| `CDX_CODEX_BIN` | path to the real `codex` binary |
+| `CDX_PRESERVE_PROVIDER_ENV=1` | keep host `OPENAI_*` overrides when launching |
+| `CDX_USAGE_TIMEOUT_SECONDS` | timeout for `cdxusage` status probes |
 | `DROID_USAGE_TOOL` | `ddxusage` |
 | `DROID_USAGE_CACHE_FILE` | Droid audit / picker quota snapshots |
 | `DROID_USAGE_LIVE_TOOL` | `ddxlive` (falls back to `AI_USAGE_LIVE_TOOL`) |
-| `CODEX_APP_SERVER_CACHE_DIR` | app-server probe + instance ledger cache root |
-| `CODEX_QUOTA_PREWARM_COOLDOWN_SECONDS` | throttle for background quota warm |
-| `CODEX_AUTO_IMPORT_CLIPROXY=0` | disable auto-import of fresh cli-proxy exports |
-| `CDX_PRESERVE_PROVIDER_ENV=1` | keep host `OPENAI_*` overrides when launching |
 
-Split `cli-proxy-plus` autodetect now lives in the Rust wrapper itself instead
-of shell init, so installed `cdx*` launchers can find quota and usage tooling
-even when the current shell was never re-sourced.
+`cdx`, `cdxr`, `cdxlogin`, and `cdxusage` are installed as real binaries. The
+old quota/panel alias surface is not installed by default.
 
 ## Machine paths
 
@@ -87,10 +78,9 @@ even when the current shell was never re-sourced.
 - per-account auth roots: `~/.codex-accounts`
 - per-account Droid roots: `~/.droid-accounts`
 
-v2 launchers also respect `CODEX_ACCOUNT_ROOT`. On shared multi-user setups,
-if local `~/.codex-accounts` is missing but a readable shared store exists,
-the launcher can fall back to that shared account root while keeping the
-current user's own `~/.codex` as the active auth/session home.
+v2 launchers also respect `CODEX_ACCOUNT_ROOT`. Normal `cdx` / `cdxr` launches
+do not set `CODEX_HOME`; native Codex therefore keeps using the real shared
+`~/.codex` for config, sessions, skills, logs, cache, and history.
 
 ## Shared env layer for wrapped shells
 

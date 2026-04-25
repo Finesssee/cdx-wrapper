@@ -161,15 +161,9 @@ pub(super) fn build_release_binaries(repo_root: &Path) -> Result<()> {
         .arg("--bin")
         .arg("cdxlogin")
         .arg("--bin")
+        .arg("cdxusage")
+        .arg("--bin")
         .arg("codex-account")
-        .arg("--bin")
-        .arg("codex-auth")
-        .arg("--bin")
-        .arg("codex-session")
-        .arg("--bin")
-        .arg("cdx-panel")
-        .arg("--bin")
-        .arg("droid-account")
         .status()
         .context("failed to run cargo build for cdx-wrapper")?;
     if !status.success() {

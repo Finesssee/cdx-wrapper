@@ -26,9 +26,8 @@ pub(super) struct InstallTarget {
 
 #[derive(Clone, Copy)]
 pub(super) enum FrontdoorBinary {
-    CodexAccount,
-    CodexAuth,
     CdxLogin,
+    CdxUsage,
 }
 
 pub(super) struct SimpleFrontdoorShim {
@@ -39,154 +38,14 @@ pub(super) struct SimpleFrontdoorShim {
 
 pub(super) const SIMPLE_FRONTDOOR_SHIMS: &[SimpleFrontdoorShim] = &[
     SimpleFrontdoorShim {
-        name: "cdxaccount",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &[],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxauthbin",
-        binary: FrontdoorBinary::CodexAuth,
-        pre_args: &[],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxstatus",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["status"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxquota",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["quota"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxauth",
-        binary: FrontdoorBinary::CodexAuth,
-        pre_args: &[],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxmirror",
-        binary: FrontdoorBinary::CodexAuth,
-        pre_args: &["mirror-base"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxhot",
-        binary: FrontdoorBinary::CodexAuth,
-        pre_args: &["hot"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxowner",
-        binary: FrontdoorBinary::CodexAuth,
-        pre_args: &["owner"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxbootstrap",
-        binary: FrontdoorBinary::CodexAuth,
-        pre_args: &["bootstrap-import"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxq",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["quota"],
-    },
-    SimpleFrontdoorShim {
         name: "cdxusage",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["usage"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxu",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["usage"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxlive",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["usage", "--live"],
-    },
-    SimpleFrontdoorShim {
-        name: "aiusage",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["usage"],
-    },
-    SimpleFrontdoorShim {
-        name: "aiu",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["usage", "--live"],
+        binary: FrontdoorBinary::CdxUsage,
+        pre_args: &[],
     },
     SimpleFrontdoorShim {
         name: "cdxlogin",
         binary: FrontdoorBinary::CdxLogin,
         pre_args: &[],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxshell",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["shell"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxsessions",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["sessions"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxdoctor",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["doctor"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxactive",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["active"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxuse",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["use"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxtouched",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["touched"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxaudit",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["audit"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxpanel",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["panel"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxfav",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["favorite"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxclone",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["clone"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxexport",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["export"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdximport",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["import"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxremove",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["remove"],
-    },
-    SimpleFrontdoorShim {
-        name: "cdxlast",
-        binary: FrontdoorBinary::CodexAccount,
-        pre_args: &["last"],
     },
 ];
 
@@ -196,9 +55,8 @@ pub(super) fn simple_frontdoor_shim(name: &str) -> Option<&'static SimpleFrontdo
 
 pub(super) fn frontdoor_binary_env_var(binary: FrontdoorBinary) -> &'static str {
     match binary {
-        FrontdoorBinary::CodexAccount => "CODEX_ACCOUNT_BIN",
-        FrontdoorBinary::CodexAuth => "CODEX_AUTH_BIN",
         FrontdoorBinary::CdxLogin => "CDXLOGIN_BIN",
+        FrontdoorBinary::CdxUsage => "CDXUSAGE_BIN",
     }
 }
 
@@ -222,59 +80,36 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
         .join("target")
         .join("release")
         .join(binary_name("cdxlogin"));
+    let cdxusage_bin = repo_root
+        .join("target")
+        .join("release")
+        .join(binary_name("cdxusage"));
     let codex_account_bin = repo_root
         .join("target")
         .join("release")
         .join(binary_name("codex-account"));
-    let codex_auth_bin = repo_root
-        .join("target")
-        .join("release")
-        .join(binary_name("codex-auth"));
-    let codex_session_bin = repo_root
-        .join("target")
-        .join("release")
-        .join(binary_name("codex-session"));
-    let cdx_panel_bin = repo_root
-        .join("target")
-        .join("release")
-        .join(binary_name("cdx-panel"));
-    let droid_account_bin = repo_root
-        .join("target")
-        .join("release")
-        .join(binary_name("droid-account"));
 
     link_or_copy(&cdx_bin, &bin_dir.join(binary_name("cdx")))?;
     link_or_copy(&cdxr_bin, &bin_dir.join(binary_name("cdxr")))?;
     link_or_copy(&cdxlogin_bin, &bin_dir.join(binary_name("cdxlogin")))?;
+    link_or_copy(&cdxusage_bin, &bin_dir.join(binary_name("cdxusage")))?;
     link_or_copy(
         &codex_account_bin,
         &bin_dir.join(binary_name("codex-account")),
     )?;
-    link_or_copy(&codex_auth_bin, &bin_dir.join(binary_name("codex-auth")))?;
-    link_or_copy(
-        &codex_session_bin,
-        &bin_dir.join(binary_name("codex-session")),
-    )?;
-    link_or_copy(&cdx_panel_bin, &bin_dir.join(binary_name("cdx-panel")))?;
-    link_or_copy(
-        &droid_account_bin,
-        &bin_dir.join(binary_name("droid-account")),
-    )?;
-
-    install_legacy_assets(&bin_dir, &repo_root)?;
 
     let installed_cdx = bin_dir.join(binary_name("cdx"));
     let installed_cdxr = bin_dir.join(binary_name("cdxr"));
     let installed_cdxlogin = bin_dir.join(binary_name("cdxlogin"));
+    let installed_cdxusage = bin_dir.join(binary_name("cdxusage"));
     let installed_codex_account = bin_dir.join(binary_name("codex-account"));
-    let installed_codex_auth = bin_dir.join(binary_name("codex-auth"));
     install_frontdoor_shims(
         &bin_dir,
         &installed_cdx,
         &installed_cdxr,
         &installed_cdxlogin,
+        &installed_cdxusage,
         &installed_codex_account,
-        &installed_codex_auth,
     )?;
 
     if let Some(rc_file) = &target.profile {
@@ -285,15 +120,7 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
             fs::File::create(rc_file)?;
         }
 
-        let block = render_shell_block(
-            target.shell,
-            &bin_dir,
-            &installed_codex_account,
-            &repo_root
-                .join("target")
-                .join("release")
-                .join(binary_name("droid-account")),
-        );
+        let block = render_shell_block(target.shell, &bin_dir, &installed_codex_account);
         update_rc_block(rc_file, &block)?;
     }
 
@@ -314,6 +141,11 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
     );
     println!(
         "Linked wrapper: {} -> {}",
+        bin_dir.join(binary_name("cdxusage")).display(),
+        cdxusage_bin.display()
+    );
+    println!(
+        "Linked wrapper: {} -> {}",
         bin_dir.join(binary_name("codex-account")).display(),
         codex_account_bin.display()
     );
@@ -324,26 +156,6 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
     println!(
         "Installed launcher: {}",
         bin_dir.join(frontdoor_launcher_name("cdxr")).display()
-    );
-    println!(
-        "Linked wrapper: {} -> {}",
-        bin_dir.join(binary_name("codex-auth")).display(),
-        codex_auth_bin.display()
-    );
-    println!(
-        "Linked wrapper: {} -> {}",
-        bin_dir.join(binary_name("codex-session")).display(),
-        codex_session_bin.display()
-    );
-    println!(
-        "Linked wrapper: {} -> {}",
-        bin_dir.join(binary_name("cdx-panel")).display(),
-        cdx_panel_bin.display()
-    );
-    println!(
-        "Linked wrapper: {} -> {}",
-        bin_dir.join(binary_name("droid-account")).display(),
-        droid_account_bin.display()
     );
     if let Some(rc_file) = &target.profile {
         println!("Updated shell rc: {}", rc_file.display());
@@ -363,6 +175,7 @@ pub(super) fn uninstall(env: &Env, args: &InstallArgs) -> Result<()> {
         "codex-auth",
         "codex-session",
         "cdxlogin",
+        "cdxusage",
         "cdx-panel",
         "droid-account",
     ] {
@@ -383,44 +196,6 @@ pub(super) fn uninstall(env: &Env, args: &InstallArgs) -> Result<()> {
         println!("Updated shell rc: {}", rc_file.display());
     }
     Ok(())
-}
-
-pub(super) fn install_legacy_assets(bin_dir: &Path, repo_root: &Path) -> Result<PathBuf> {
-    let share_dir = share_dir_for(bin_dir);
-    let legacy_dir = share_dir.join("legacy");
-    fs::create_dir_all(&legacy_dir)?;
-    let src_dir = repo_root.join("bin");
-    let entries =
-        fs::read_dir(&src_dir).with_context(|| format!("failed to read {}", src_dir.display()))?;
-    for entry in entries {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        if !file_type.is_file() {
-            continue;
-        }
-        let name = entry.file_name();
-        if name
-            .to_str()
-            .is_some_and(|s| s.starts_with('.') || s.ends_with(".pyc"))
-        {
-            continue;
-        }
-        let src = entry.path();
-        let dst = legacy_dir.join(&name);
-        remove_path_if_exists(&dst)?;
-        fs::copy(&src, &dst)
-            .with_context(|| format!("failed to copy {} -> {}", src.display(), dst.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let meta = fs::metadata(&dst)?;
-            let mut perm = meta.permissions();
-            perm.set_mode(perm.mode() | 0o111);
-            fs::set_permissions(&dst, perm)?;
-        }
-    }
-    println!("Installed legacy scripts: {}", legacy_dir.display());
-    Ok(legacy_dir)
 }
 
 pub(super) fn share_dir_for(bin_dir: &Path) -> PathBuf {
@@ -462,8 +237,8 @@ pub(super) fn install_frontdoor_shims(
     cdx_bin: &Path,
     cdxr_bin: &Path,
     cdxlogin_bin: &Path,
+    cdxusage_bin: &Path,
     codex_account_bin: &Path,
-    codex_auth_bin: &Path,
 ) -> Result<()> {
     #[cfg(windows)]
     {
@@ -475,8 +250,8 @@ pub(super) fn install_frontdoor_shims(
                     cdx_bin,
                     cdxr_bin,
                     cdxlogin_bin,
+                    cdxusage_bin,
                     codex_account_bin,
-                    codex_auth_bin,
                 ),
             )?;
             write_text_file(
@@ -486,8 +261,8 @@ pub(super) fn install_frontdoor_shims(
                     cdx_bin,
                     cdxr_bin,
                     cdxlogin_bin,
+                    cdxusage_bin,
                     codex_account_bin,
-                    codex_auth_bin,
                 ),
             )?;
         }
@@ -503,8 +278,8 @@ pub(super) fn install_frontdoor_shims(
                     cdx_bin,
                     cdxr_bin,
                     cdxlogin_bin,
+                    cdxusage_bin,
                     codex_account_bin,
-                    codex_auth_bin,
                 ),
             )?;
         }
@@ -518,28 +293,28 @@ pub(super) fn render_posix_launcher(
     cdx_bin: &Path,
     cdxr_bin: &Path,
     cdxlogin_bin: &Path,
-    codex_account_bin: &Path,
-    codex_auth_bin: &Path,
+    cdxusage_bin: &Path,
+    _codex_account_bin: &Path,
 ) -> String {
-    let cdx = shell_double_quote(cdx_bin);
-    let cdxr = shell_double_quote(cdxr_bin);
-    let codex_account = shell_double_quote(codex_account_bin);
     match name {
-        "cdx" => format!(
-            "#!/usr/bin/env sh\nset -eu\nCDX_BIN=${{CDX_BIN:-{cdx}}}\nexec \"$CDX_BIN\" \"$@\"\n"
-        ),
-        "cdxr" | "cdxresume" => format!(
-            "#!/usr/bin/env sh\nset -eu\nCDXR_BIN=${{CDXR_BIN:-{cdxr}}}\nexec \"$CDXR_BIN\" \"$@\"\n"
-        ),
-        "cdxp" => format!(
-            "#!/usr/bin/env sh\nset -eu\nCODEX_ACCOUNT_BIN=${{CODEX_ACCOUNT_BIN:-{codex_account}}}\nif [ \"$#\" -eq 0 ]; then\n  exec \"$CODEX_ACCOUNT_BIN\" pick resume\nfi\naccount=\"$1\"\nshift\nexec \"$CODEX_ACCOUNT_BIN\" \"$account\" resume \"$@\"\n"
-        ),
+        "cdx" => {
+            let cdx = shell_double_quote(cdx_bin);
+            format!(
+                "#!/usr/bin/env sh\nset -eu\nCDX_BIN=${{CDX_BIN:-{cdx}}}\nexec \"$CDX_BIN\" \"$@\"\n"
+            )
+        }
+        "cdxr" => {
+            let cdxr = shell_double_quote(cdxr_bin);
+            format!(
+                "#!/usr/bin/env sh\nset -eu\nCDXR_BIN=${{CDXR_BIN:-{cdxr}}}\nexec \"$CDXR_BIN\" \"$@\"\n"
+            )
+        }
         _ => {
             let spec = simple_frontdoor_shim(name)
                 .unwrap_or_else(|| panic!("unsupported launcher {name}"));
             render_simple_posix_launcher(
                 spec,
-                frontdoor_binary_path(spec.binary, codex_account_bin, codex_auth_bin, cdxlogin_bin),
+                frontdoor_binary_path(spec.binary, cdxlogin_bin, cdxusage_bin),
             )
         }
     }
@@ -551,28 +326,28 @@ pub(super) fn render_cmd_launcher(
     cdx_bin: &Path,
     cdxr_bin: &Path,
     cdxlogin_bin: &Path,
-    codex_account_bin: &Path,
-    codex_auth_bin: &Path,
+    cdxusage_bin: &Path,
+    _codex_account_bin: &Path,
 ) -> String {
-    let cdx = cdx_bin.display();
-    let cdxr = cdxr_bin.display();
-    let codex_account = codex_account_bin.display();
     match name {
-        "cdx" => format!(
-            "@echo off\r\nsetlocal\r\nif defined CDX_BIN (\r\n  set \"CDX_BIN=%CDX_BIN%\"\r\n) else (\r\n  set \"CDX_BIN={cdx}\"\r\n)\r\n\"%CDX_BIN%\" %*\r\n"
-        ),
-        "cdxr" | "cdxresume" => format!(
-            "@echo off\r\nsetlocal\r\nif defined CDXR_BIN (\r\n  set \"CDXR_BIN=%CDXR_BIN%\"\r\n) else (\r\n  set \"CDXR_BIN={cdxr}\"\r\n)\r\n\"%CDXR_BIN%\" %*\r\n"
-        ),
-        "cdxp" => format!(
-            "@echo off\r\nsetlocal\r\nif defined CODEX_ACCOUNT_BIN (\r\n  set \"CODEX_ACCOUNT_BIN=%CODEX_ACCOUNT_BIN%\"\r\n) else (\r\n  set \"CODEX_ACCOUNT_BIN={codex_account}\"\r\n)\r\nif \"%~1\"==\"\" (\r\n  \"%CODEX_ACCOUNT_BIN%\" pick resume\r\n  exit /b %errorlevel%\r\n)\r\nset \"account=%~1\"\r\nshift\r\n\"%CODEX_ACCOUNT_BIN%\" \"%account%\" resume %*\r\n"
-        ),
+        "cdx" => {
+            let cdx = cdx_bin.display();
+            format!(
+                "@echo off\r\nsetlocal\r\nif defined CDX_BIN (\r\n  set \"CDX_BIN=%CDX_BIN%\"\r\n) else (\r\n  set \"CDX_BIN={cdx}\"\r\n)\r\n\"%CDX_BIN%\" %*\r\n"
+            )
+        }
+        "cdxr" => {
+            let cdxr = cdxr_bin.display();
+            format!(
+                "@echo off\r\nsetlocal\r\nif defined CDXR_BIN (\r\n  set \"CDXR_BIN=%CDXR_BIN%\"\r\n) else (\r\n  set \"CDXR_BIN={cdxr}\"\r\n)\r\n\"%CDXR_BIN%\" %*\r\n"
+            )
+        }
         _ => {
             let spec = simple_frontdoor_shim(name)
                 .unwrap_or_else(|| panic!("unsupported launcher {name}"));
             render_simple_cmd_launcher(
                 spec,
-                frontdoor_binary_path(spec.binary, codex_account_bin, codex_auth_bin, cdxlogin_bin),
+                frontdoor_binary_path(spec.binary, cdxlogin_bin, cdxusage_bin),
             )
         }
     }
@@ -584,28 +359,28 @@ pub(super) fn render_powershell_launcher(
     cdx_bin: &Path,
     cdxr_bin: &Path,
     cdxlogin_bin: &Path,
-    codex_account_bin: &Path,
-    codex_auth_bin: &Path,
+    cdxusage_bin: &Path,
+    _codex_account_bin: &Path,
 ) -> String {
-    let cdx = powershell_quote(cdx_bin);
-    let cdxr = powershell_quote(cdxr_bin);
-    let codex_account = powershell_quote(codex_account_bin);
     match name {
-        "cdx" => format!(
-            "$ErrorActionPreference = 'Stop'\n$cdxBin = if ($env:CDX_BIN) {{ $env:CDX_BIN }} else {{ {cdx} }}\n& $cdxBin @Args\nexit $LASTEXITCODE\n"
-        ),
-        "cdxr" | "cdxresume" => format!(
-            "$ErrorActionPreference = 'Stop'\n$cdxrBin = if ($env:CDXR_BIN) {{ $env:CDXR_BIN }} else {{ {cdxr} }}\n& $cdxrBin @Args\nexit $LASTEXITCODE\n"
-        ),
-        "cdxp" => format!(
-            "$ErrorActionPreference = 'Stop'\n$codexAccountBin = if ($env:CODEX_ACCOUNT_BIN) {{ $env:CODEX_ACCOUNT_BIN }} else {{ {codex_account} }}\nif ($Args.Count -eq 0) {{\n  & $codexAccountBin pick resume\n  exit $LASTEXITCODE\n}}\n$account = $Args[0]\nif ($Args.Count -gt 1) {{\n  & $codexAccountBin $account resume @($Args[1..($Args.Count - 1)])\n}} else {{\n  & $codexAccountBin $account resume\n}}\nexit $LASTEXITCODE\n"
-        ),
+        "cdx" => {
+            let cdx = powershell_quote(cdx_bin);
+            format!(
+                "$ErrorActionPreference = 'Stop'\n$cdxBin = if ($env:CDX_BIN) {{ $env:CDX_BIN }} else {{ {cdx} }}\n& $cdxBin @Args\nexit $LASTEXITCODE\n"
+            )
+        }
+        "cdxr" => {
+            let cdxr = powershell_quote(cdxr_bin);
+            format!(
+                "$ErrorActionPreference = 'Stop'\n$cdxrBin = if ($env:CDXR_BIN) {{ $env:CDXR_BIN }} else {{ {cdxr} }}\n& $cdxrBin @Args\nexit $LASTEXITCODE\n"
+            )
+        }
         _ => {
             let spec = simple_frontdoor_shim(name)
                 .unwrap_or_else(|| panic!("unsupported launcher {name}"));
             render_simple_powershell_launcher(
                 spec,
-                frontdoor_binary_path(spec.binary, codex_account_bin, codex_auth_bin, cdxlogin_bin),
+                frontdoor_binary_path(spec.binary, cdxlogin_bin, cdxusage_bin),
             )
         }
     }
@@ -621,14 +396,12 @@ pub(super) fn all_frontdoor_shim_names() -> Vec<&'static str> {
 
 pub(super) fn frontdoor_binary_path<'a>(
     binary: FrontdoorBinary,
-    codex_account_bin: &'a Path,
-    codex_auth_bin: &'a Path,
     cdxlogin_bin: &'a Path,
+    cdxusage_bin: &'a Path,
 ) -> &'a Path {
     match binary {
-        FrontdoorBinary::CodexAccount => codex_account_bin,
-        FrontdoorBinary::CodexAuth => codex_auth_bin,
         FrontdoorBinary::CdxLogin => cdxlogin_bin,
+        FrontdoorBinary::CdxUsage => cdxusage_bin,
     }
 }
 
@@ -662,9 +435,8 @@ pub(super) fn render_simple_powershell_launcher(
     let env_var = frontdoor_binary_env_var(spec.binary);
     let default_bin = powershell_quote(binary_path);
     let binary_var = match spec.binary {
-        FrontdoorBinary::CodexAccount => "$codexAccountBin",
-        FrontdoorBinary::CodexAuth => "$codexAuthBin",
         FrontdoorBinary::CdxLogin => "$cdxloginBin",
+        FrontdoorBinary::CdxUsage => "$cdxusageBin",
     };
     let prefix = render_powershell_static_args(spec.pre_args);
     format!(
@@ -758,25 +530,21 @@ pub(super) fn render_shell_block(
     shell: ShellKind,
     bin_dir: &Path,
     codex_shell_bin: &Path,
-    droid_shell_bin: &Path,
 ) -> String {
     match shell {
         ShellKind::Bash | ShellKind::Zsh => {
             let bin_dir = shell_single_quote(bin_dir);
             let codex = shell_single_quote(codex_shell_bin);
-            let droid = shell_single_quote(droid_shell_bin);
             format!(
-                "{SOURCE_BLOCK_START}\nexport PATH={bin_dir}:\"$PATH\"\neval \"$({codex} shell-init {})\"\neval \"$({droid} shell-init {})\"\n{SOURCE_BLOCK_END}\n",
-                shell_name(shell),
+                "{SOURCE_BLOCK_START}\nexport PATH={bin_dir}:\"$PATH\"\neval \"$({codex} shell-init {})\"\n{SOURCE_BLOCK_END}\n",
                 shell_name(shell),
             )
         }
         ShellKind::PowerShell => {
             let bin_dir = powershell_quote(bin_dir);
             let codex = powershell_quote(codex_shell_bin);
-            let droid = powershell_quote(droid_shell_bin);
             format!(
-                "{SOURCE_BLOCK_START}\n$env:PATH = {bin_dir} + \";\" + $env:PATH\nInvoke-Expression (& {codex} shell-init powershell | Out-String)\nInvoke-Expression (& {droid} shell-init powershell | Out-String)\n{SOURCE_BLOCK_END}\n"
+                "{SOURCE_BLOCK_START}\n$env:PATH = {bin_dir} + \";\" + $env:PATH\nInvoke-Expression (& {codex} shell-init powershell | Out-String)\n{SOURCE_BLOCK_END}\n"
             )
         }
     }
@@ -958,12 +726,12 @@ mod tests {
     #[test]
     fn frontdoor_binary_env_var_covers_variants() {
         assert_eq!(
-            frontdoor_binary_env_var(FrontdoorBinary::CodexAccount),
-            "CODEX_ACCOUNT_BIN"
+            frontdoor_binary_env_var(FrontdoorBinary::CdxLogin),
+            "CDXLOGIN_BIN"
         );
         assert_eq!(
-            frontdoor_binary_env_var(FrontdoorBinary::CodexAuth),
-            "CODEX_AUTH_BIN"
+            frontdoor_binary_env_var(FrontdoorBinary::CdxUsage),
+            "CDXUSAGE_BIN"
         );
     }
 }

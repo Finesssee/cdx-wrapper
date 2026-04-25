@@ -27,33 +27,8 @@ fn codex_posix_shell_init() -> String {
 unset -f cdx cdxr cdxresume cdxp cdxstatus cdxquota cdxq cdxusage cdxu cdxlive aiusage aiu cdxlogin cdxshell cdxsessions cdxdoctor cdxactive cdxuse cdxtouched cdxaudit cdxpanel cdxfav cdxclone cdxexport cdximport cdxremove cdxlast cdxauth cdxmirror cdxhot cdxowner cdxbootstrap cdxaccount cdxauthbin 2>/dev/null || true
 unalias cdx cdxr cdxresume cdxp cdxstatus cdxquota cdxq cdxusage cdxu cdxlive aiusage aiu cdxlogin cdxshell cdxsessions cdxdoctor cdxactive cdxuse cdxtouched cdxaudit cdxpanel cdxfav cdxclone cdxexport cdximport cdxremove cdxlast cdxauth cdxmirror cdxhot cdxowner cdxbootstrap cdxaccount cdxauthbin 2>/dev/null || true
 
-codex() {
-  local cmd="${1:-}"
-  local selected_account
-  selected_account="$(codex-account active 2>/dev/null || true)"
-
-  case "$cmd" in
-    help|-h|--help|-V|--version|completion|mcp|mcp-server|features)
-      command codex "$@"
-      return
-      ;;
-  esac
-
-  if [[ -n "$selected_account" ]]; then
-    case "$cmd" in
-      ""|exec|review|login|logout|fork|cloud|app-server)
-        codex-account "$selected_account" "$@"
-        return
-        ;;
-      -*)
-        codex-account "$selected_account" "$@"
-        return
-        ;;
-    esac
-  fi
-
-  command codex "$@"
-}
+# Native `codex` is intentionally left untouched. Use `cdx` / `cdxr` for
+# account-switched launches.
 "#
     .to_string()
 }
@@ -187,32 +162,8 @@ foreach ($name in $legacyNames) {
   if (Test-Path "Alias:$name") { Remove-Item "Alias:$name" -ErrorAction SilentlyContinue }
 }
 
-function codex {
-  param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Args)
-  $cmd = if ($Args.Count -gt 0) { $Args[0] } else { "" }
-  $selected = (& codex-account active 2>$null | Out-String).Trim()
-
-  switch ($cmd) {
-    "help" { Microsoft.PowerShell.Core\codex @Args; return }
-    "-h" { Microsoft.PowerShell.Core\codex @Args; return }
-    "--help" { Microsoft.PowerShell.Core\codex @Args; return }
-    "-V" { Microsoft.PowerShell.Core\codex @Args; return }
-    "--version" { Microsoft.PowerShell.Core\codex @Args; return }
-    "completion" { Microsoft.PowerShell.Core\codex @Args; return }
-    "mcp" { Microsoft.PowerShell.Core\codex @Args; return }
-    "mcp-server" { Microsoft.PowerShell.Core\codex @Args; return }
-    "features" { Microsoft.PowerShell.Core\codex @Args; return }
-  }
-
-  if ($selected) {
-    if ($cmd -eq "" -or $cmd -eq "exec" -or $cmd -eq "review" -or $cmd -eq "login" -or $cmd -eq "logout" -or $cmd -eq "fork" -or $cmd -eq "cloud" -or $cmd -eq "app-server" -or $cmd.StartsWith("-")) {
-      codex-account $selected @Args
-      return
-    }
-  }
-
-  Microsoft.PowerShell.Core\codex @Args
-}
+# Native codex is intentionally left untouched. Use cdx / cdxr for
+# account-switched launches.
 "#
     .to_string()
 }
@@ -300,7 +251,8 @@ mod tests {
         let init = codex_shell_init(ShellKind::Bash);
         assert!(!init.contains("cdx() {"));
         assert!(!init.contains("cdxr() {"));
-        assert!(init.contains("codex() {"));
+        assert!(!init.contains("codex() {"));
+        assert!(init.contains("Native `codex` is intentionally left untouched"));
     }
 
     #[test]
@@ -308,6 +260,7 @@ mod tests {
         let init = codex_shell_init(ShellKind::PowerShell);
         assert!(!init.contains("function cdx "));
         assert!(!init.contains("function cdxr "));
-        assert!(init.contains("function codex "));
+        assert!(!init.contains("function codex "));
+        assert!(init.contains("Native codex is intentionally left untouched"));
     }
 }

@@ -21,12 +21,20 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
   saves only the captured `auth.json` into the selected account, writes
   token-free metadata, activates shared `~/.codex/auth.json`, and leaves the
   active shared auth untouched when login fails.
-- Install layout (portability): `codex-account install` now also copies
-  the legacy Bash/Python scripts from `bin/` into a stable
-  `<bin_dir>/../share/cdx-wrapper/legacy/` directory (overridable with
-  `CDX_WRAPPER_SHARE_DIR`). Fallback resolution in the Rust front door
+- `codex-account migrate`: add auth-only migration from legacy
+  `~/.codex-cdx` layouts into `~/.codex-accounts`, reconcile the current shared
+  `~/.codex/auth.json`, and leave a deprecation marker without deleting legacy
+  runtime data.
+- `cdxusage`: route to a dedicated active-account usage probe that
+  serializes on the global launch lock, forces file auth, runs a best-effort
+  `/status` capture, and caches the result at
+  `~/.codex-accounts/<account>/.codex-usage.json`.
+- Install layout: `codex-account install` now exposes only `cdx`, `cdxr`,
+  `cdxlogin`, `cdxusage`, and `codex-account`; shell init leaves native
+  `codex` untouched and clears old in-memory helper aliases/functions.
+- Install layout (portability): fallback resolution in the Rust front door
   no longer requires the installed binary to sit inside the repo tree.
-  `legacy_wrapper_path()` now searches, in order: `CDX_WRAPPER_LEGACY_BIN`,
+  `legacy_wrapper_path()` searches, in order: `CDX_WRAPPER_LEGACY_BIN`,
   `CDX_WRAPPER_LEGACY_DIR/codex-account`, the share-dir candidates derived
   from `current_exe`, `~/.local/share/cdx-wrapper/legacy/codex-account`,
   and finally the repo-root `bin/codex-account`. `find_rust_binary` now

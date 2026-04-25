@@ -11,10 +11,40 @@ use assert_cmd::Command;
 use tempfile::TempDir;
 
 #[cfg(unix)]
-const LAUNCHER_NAMES: &[&str] = &["cdx", "cdxr", "codex-account", "cdxquota", "cdxpanel"];
+const LAUNCHER_NAMES: &[&str] = &["cdx", "cdxr", "cdxlogin", "cdxusage", "codex-account"];
+#[cfg(unix)]
+const REMOVED_LAUNCHER_NAMES: &[&str] = &[
+    "cdxquota",
+    "cdxpanel",
+    "cdxresume",
+    "cdxp",
+    "cdxu",
+    "codex-auth",
+    "codex-session",
+    "cdx-panel",
+    "droid-account",
+];
 
 #[cfg(windows)]
-const LAUNCHER_NAMES: &[&str] = &["cdx.cmd", "cdxr.cmd", "codex-account.exe"];
+const LAUNCHER_NAMES: &[&str] = &[
+    "cdx.exe",
+    "cdxr.exe",
+    "cdxlogin.exe",
+    "cdxusage.exe",
+    "codex-account.exe",
+];
+#[cfg(windows)]
+const REMOVED_LAUNCHER_NAMES: &[&str] = &[
+    "cdxquota.cmd",
+    "cdxpanel.cmd",
+    "cdxresume.cmd",
+    "cdxp.cmd",
+    "cdxu.cmd",
+    "codex-auth.exe",
+    "codex-session.exe",
+    "cdx-panel.exe",
+    "droid-account.exe",
+];
 
 #[cfg(unix)]
 fn shell_flag() -> &'static str {
@@ -63,6 +93,10 @@ fn install_creates_launchers_and_profile_block() {
     for name in LAUNCHER_NAMES {
         let p = bin_dir.join(name);
         assert!(p.exists(), "expected launcher {} at {}", name, p.display());
+    }
+    for name in REMOVED_LAUNCHER_NAMES {
+        let p = bin_dir.join(name);
+        assert!(!p.exists(), "did not expect legacy launcher {}", name);
     }
 
     let rc = fs::read_to_string(&profile).expect("profile should exist");

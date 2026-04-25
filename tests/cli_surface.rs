@@ -26,13 +26,12 @@ fn help_lists_core_subcommands() {
 }
 
 #[test]
-fn shell_init_bash_prints_codex_function() {
+fn shell_init_bash_leaves_native_codex_alone() {
     bin()
         .args(["shell-init", "bash"])
         .assert()
         .success()
-        .stdout(contains("codex() {"))
-        .stdout(contains("codex-account active"));
+        .stdout(contains("Native `codex` is intentionally left untouched"));
 }
 
 #[test]
@@ -47,12 +46,12 @@ fn shell_init_zsh_matches_bash_shape() {
 }
 
 #[test]
-fn shell_init_powershell_prints_codex_function() {
+fn shell_init_powershell_leaves_native_codex_alone() {
     bin()
         .args(["shell-init", "powershell"])
         .assert()
         .success()
-        .stdout(contains("function codex "));
+        .stdout(contains("Native codex is intentionally left untouched"));
 }
 
 #[test]

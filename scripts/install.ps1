@@ -15,11 +15,8 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     --bin cdx `
     --bin cdxr `
     --bin cdxlogin `
-    --bin codex-account `
-    --bin codex-auth `
-    --bin codex-session `
-    --bin cdx-panel `
-    --bin droid-account
+    --bin cdxusage `
+    --bin codex-account
 
 if (-not (Test-Path $codexAccountBin)) {
     throw "missing built codex-account binary at $codexAccountBin"
