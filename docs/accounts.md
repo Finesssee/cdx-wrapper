@@ -23,6 +23,13 @@ than inventing a new zombie copy just because the currently visible lane
 changed. Same-lane refresh replaces stale auth; different visible lanes are
 preserved together in metadata instead of flattening one over the other.
 
+Default login delegates to native Codex in a temporary `CODEX_HOME` and forces
+file-backed auth. When the browser redirect gets stuck, use
+`cdx login --account <name> --manual-callback` to print the OAuth URL and paste
+the final callback URL back into the terminal. The fallback still writes only a
+temporary `auth.json`, then runs the same identity validation, save, and
+activation path as native login.
+
 ## Lane deduplication
 
 Visible wrapper account list surfaces are deduped by `(identity, workspace,

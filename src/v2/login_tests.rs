@@ -145,6 +145,7 @@ fn run_login_success_captures_temp_auth_and_activates_shared_auth() {
         LoginOptions {
             account_label: Some("alice".to_string()),
             replace: false,
+            manual_callback: false,
             codex_login_args: vec!["--browser".to_string()],
         },
     );
@@ -174,6 +175,34 @@ fn run_login_success_captures_temp_auth_and_activates_shared_auth() {
         "temporary CODEX_HOME should be removed after successful login"
     );
     assert!(!env.accounts_root.join(".lock").exists());
+}
+
+#[test]
+fn manual_callback_prepare_uses_default_oauth_shape() {
+    let _guard = crate::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let original_no_browser = std::env::var_os("CDX_NO_BROWSER");
+    unsafe {
+        std::env::set_var("CDX_NO_BROWSER", "1");
+    }
+    let prepared = manual_callback_prepare().unwrap();
+    restore_env("CDX_NO_BROWSER", original_no_browser);
+    let auth_url = prepared
+        .get("auth_url")
+        .and_then(Value::as_str)
+        .expect("auth_url");
+    assert!(auth_url.starts_with("https://auth.openai.com/oauth/authorize?"));
+    assert!(auth_url.contains("client_id=app_EMoamEEZ73f0CkXaXp7hrann"));
+    assert!(auth_url.contains("code_challenge_method=S256"));
+    assert!(auth_url.contains("codex_cli_simplified_flow=true"));
+    assert!(prepared.get("state").and_then(Value::as_str).is_some());
+    assert!(
+        prepared
+            .get("code_verifier")
+            .and_then(Value::as_str)
+            .is_some()
+    );
 }
 
 #[test]

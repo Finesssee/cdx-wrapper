@@ -20,6 +20,7 @@ fn main() -> Result<()> {
 fn parse_args(args: Vec<String>) -> Result<LoginOptions> {
     let mut account_label = None;
     let mut replace = false;
+    let mut manual_callback = false;
     let mut codex_login_args = Vec::new();
     let mut iter = args.into_iter().peekable();
     while let Some(arg) = iter.next() {
@@ -35,6 +36,7 @@ fn parse_args(args: Vec<String>) -> Result<LoginOptions> {
                 );
             }
             "--replace" => replace = true,
+            "--manual-callback" | "--fallback-url" => manual_callback = true,
             value if value.starts_with("--account=") => {
                 account_label = Some(value["--account=".len()..].to_string());
             }
@@ -53,9 +55,13 @@ fn parse_args(args: Vec<String>) -> Result<LoginOptions> {
             }
         }
     }
+    if manual_callback && !codex_login_args.is_empty() {
+        bail!("--manual-callback cannot be combined with native codex login flags");
+    }
     Ok(LoginOptions {
         account_label,
         replace,
+        manual_callback,
         codex_login_args,
     })
 }
@@ -68,6 +74,7 @@ mod tests {
     fn parse_args_accepts_legacy_positional_account() {
         let options = parse_args(vec!["alice".to_string(), "--browser".to_string()]).unwrap();
         assert_eq!(options.account_label.as_deref(), Some("alice"));
+        assert!(!options.manual_callback);
         assert_eq!(options.codex_login_args, vec!["--browser"]);
     }
 
@@ -82,5 +89,29 @@ mod tests {
         .unwrap();
         assert_eq!(options.account_label.as_deref(), Some("alice"));
         assert_eq!(options.codex_login_args, vec!["--experimental"]);
+    }
+
+    #[test]
+    fn parse_args_accepts_manual_callback_aliases() {
+        let options = parse_args(vec![
+            "--account".to_string(),
+            "alice".to_string(),
+            "--fallback-url".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(options.account_label.as_deref(), Some("alice"));
+        assert!(options.manual_callback);
+        assert!(options.codex_login_args.is_empty());
+    }
+
+    #[test]
+    fn parse_args_rejects_manual_callback_with_native_flags() {
+        let result = parse_args(vec![
+            "--account".to_string(),
+            "alice".to_string(),
+            "--manual-callback".to_string(),
+            "--device".to_string(),
+        ]);
+        assert!(result.is_err());
     }
 }

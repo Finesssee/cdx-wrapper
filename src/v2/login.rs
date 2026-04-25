@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::process::Stdio;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
@@ -21,6 +22,7 @@ use crate::{ensure_owner_only_file, resolve_real_codex_bin};
 pub struct LoginOptions {
     pub account_label: Option<String>,
     pub replace: bool,
+    pub manual_callback: bool,
     pub codex_login_args: Vec<String>,
 }
 
@@ -65,13 +67,17 @@ pub fn run_login(env: &Env, options: LoginOptions) -> Result<LoginResult> {
 }
 
 fn run_login_capture(env: &Env, temp_home: &Path, options: &LoginOptions) -> Result<LoginResult> {
-    let real_codex =
-        resolve_real_codex_bin().ok_or_else(|| anyhow!("native codex binary not found in PATH"))?;
-    let status = login_command(&real_codex, temp_home, &options.codex_login_args)
-        .status()
-        .with_context(|| format!("failed to run {}", real_codex.display()))?;
-    if !status.success() {
-        bail!("codex login exited with status {status}");
+    if options.manual_callback {
+        run_manual_callback_login(temp_home)?;
+    } else {
+        let real_codex = resolve_real_codex_bin()
+            .ok_or_else(|| anyhow!("native codex binary not found in PATH"))?;
+        let status = login_command(&real_codex, temp_home, &options.codex_login_args)
+            .status()
+            .with_context(|| format!("failed to run {}", real_codex.display()))?;
+        if !status.success() {
+            bail!("codex login exited with status {status}");
+        }
     }
 
     let temp_auth = temp_home.join("auth.json");
@@ -152,6 +158,306 @@ fn login_command(real_codex: &Path, temp_home: &Path, login_args: &[String]) -> 
         .args(login_args);
     command
 }
+
+fn run_manual_callback_login(temp_home: &Path) -> Result<()> {
+    let auth_json = temp_home.join("auth.json");
+    let prepared = manual_callback_prepare()?;
+    let auth_url = prepared
+        .get("auth_url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("manual callback prepare did not return auth_url"))?;
+    let state = prepared
+        .get("state")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("manual callback prepare did not return state"))?;
+    let code_verifier = prepared
+        .get("code_verifier")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("manual callback prepare did not return code_verifier"))?;
+
+    println!("Starting Codex browser authentication in manual callback mode.");
+    println!("Open this URL to authenticate:\n\n{auth_url}\n");
+    println!("If your browser does not open automatically, copy the URL above.");
+    println!("After login, paste the full callback URL here.");
+    open_browser_url(auth_url);
+
+    loop {
+        eprint!("Paste the Codex callback URL (blank to cancel): ");
+        use std::io::Write as _;
+        std::io::stderr().flush()?;
+        let mut callback_url = String::new();
+        if std::io::stdin().read_line(&mut callback_url)? == 0 {
+            bail!("login cancelled");
+        }
+        let callback_url = callback_url.trim();
+        if callback_url.is_empty() {
+            bail!("login cancelled");
+        }
+        match manual_callback_exchange(callback_url, state, code_verifier, &auth_json) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                eprintln!(
+                    "That callback did not work: {err}. Double-check that you copied the full URL after login and try again."
+                );
+            }
+        }
+    }
+}
+
+fn manual_callback_prepare() -> Result<Value> {
+    let output = manual_python_command()
+        .arg("-c")
+        .arg(MANUAL_CALLBACK_PREPARE_PY)
+        .output()
+        .context("failed to start python3 for manual callback prepare")?;
+    if !output.status.success() {
+        bail!(
+            "manual callback prepare failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    serde_json::from_slice(&output.stdout).context("failed to parse manual callback prepare output")
+}
+
+fn manual_callback_exchange(
+    callback_url: &str,
+    expected_state: &str,
+    code_verifier: &str,
+    out_path: &Path,
+) -> Result<()> {
+    let output = manual_python_command()
+        .arg("-c")
+        .arg(MANUAL_CALLBACK_EXCHANGE_PY)
+        .arg(callback_url)
+        .arg(expected_state)
+        .arg(code_verifier)
+        .arg(out_path)
+        .output()
+        .context("failed to start python3 for manual callback exchange")?;
+    if !output.status.success() {
+        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(())
+}
+
+fn manual_python_command() -> Command {
+    let mut command = Command::new("python3");
+    command
+        .env(
+            "CODEX_OAUTH_CLIENT_ID",
+            env_default("CODEX_OAUTH_CLIENT_ID", "app_EMoamEEZ73f0CkXaXp7hrann"),
+        )
+        .env(
+            "CODEX_OAUTH_AUTH_URL",
+            env_default(
+                "CODEX_OAUTH_AUTH_URL",
+                "https://auth.openai.com/oauth/authorize",
+            ),
+        )
+        .env(
+            "CODEX_OAUTH_TOKEN_URL",
+            env_default(
+                "CODEX_OAUTH_TOKEN_URL",
+                "https://auth.openai.com/oauth/token",
+            ),
+        )
+        .env(
+            "CODEX_OAUTH_REDIRECT_URI",
+            env_default(
+                "CODEX_OAUTH_REDIRECT_URI",
+                "http://localhost:1455/auth/callback",
+            ),
+        )
+        .env(
+            "CODEX_OAUTH_SCOPE",
+            env_default(
+                "CODEX_OAUTH_SCOPE",
+                "openid profile email offline_access api.connectors.read api.connectors.invoke",
+            ),
+        )
+        .env(
+            "CODEX_OAUTH_ORIGINATOR",
+            env_default("CODEX_OAUTH_ORIGINATOR", "codex_cli_rs"),
+        )
+        .stdin(Stdio::null());
+    command
+}
+
+fn env_default(key: &str, default: &str) -> String {
+    std::env::var(key)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
+fn open_browser_url(url: &str) {
+    if std::env::var_os("CDX_NO_BROWSER").is_some() {
+        return;
+    }
+    let commands: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
+        &[("open", &[url])]
+    } else if cfg!(target_os = "windows") {
+        &[("rundll32", &["url.dll,FileProtocolHandler", url])]
+    } else {
+        &[("xdg-open", &[url])]
+    };
+    for (program, args) in commands {
+        if Command::new(program)
+            .args(*args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+        {
+            return;
+        }
+    }
+}
+
+const MANUAL_CALLBACK_PREPARE_PY: &str = r#"
+import base64
+import hashlib
+import json
+import os
+import secrets
+import urllib.parse
+
+client_id = os.environ["CODEX_OAUTH_CLIENT_ID"].strip()
+auth_url = os.environ["CODEX_OAUTH_AUTH_URL"].strip()
+redirect_uri = os.environ["CODEX_OAUTH_REDIRECT_URI"].strip()
+scope = os.environ["CODEX_OAUTH_SCOPE"].strip()
+originator = os.environ["CODEX_OAUTH_ORIGINATOR"].strip()
+
+verifier = base64.urlsafe_b64encode(secrets.token_bytes(48)).decode().rstrip("=")
+challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+state = secrets.token_urlsafe(32)
+
+params = {
+    "response_type": "code",
+    "client_id": client_id,
+    "redirect_uri": redirect_uri,
+    "scope": scope,
+    "code_challenge": challenge,
+    "code_challenge_method": "S256",
+    "id_token_add_organizations": "true",
+    "codex_cli_simplified_flow": "true",
+    "state": state,
+    "originator": originator,
+}
+
+print(json.dumps({
+    "auth_url": auth_url + "?" + urllib.parse.urlencode(params),
+    "state": state,
+    "code_verifier": verifier,
+}))
+"#;
+
+const MANUAL_CALLBACK_EXCHANGE_PY: &str = r#"
+import base64
+import json
+import os
+import pathlib
+import sys
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+
+callback_url = sys.argv[1].strip()
+expected_state = sys.argv[2].strip()
+code_verifier = sys.argv[3].strip()
+out_path = pathlib.Path(sys.argv[4])
+
+if not callback_url:
+    raise SystemExit("empty callback URL")
+
+parsed = urllib.parse.urlparse(callback_url)
+query = urllib.parse.parse_qs(parsed.query)
+error = (query.get("error") or [""])[0].strip()
+if error:
+    description = (query.get("error_description") or [""])[0].strip()
+    raise SystemExit(description or error)
+
+state = (query.get("state") or [""])[0].strip()
+if not state or state != expected_state:
+    raise SystemExit("state mismatch")
+
+code = (query.get("code") or [""])[0].strip()
+if not code:
+    raise SystemExit("callback URL missing authorization code")
+
+token_url = os.environ["CODEX_OAUTH_TOKEN_URL"].strip()
+client_id = os.environ["CODEX_OAUTH_CLIENT_ID"].strip()
+redirect_uri = os.environ["CODEX_OAUTH_REDIRECT_URI"].strip()
+
+data = urllib.parse.urlencode({
+    "grant_type": "authorization_code",
+    "client_id": client_id,
+    "code": code,
+    "redirect_uri": redirect_uri,
+    "code_verifier": code_verifier,
+}).encode()
+
+req = urllib.request.Request(
+    token_url,
+    data=data,
+    headers={
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+    },
+    method="POST",
+)
+
+try:
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        body = resp.read()
+except urllib.error.HTTPError as exc:
+    body = exc.read().decode("utf-8", "replace").strip()
+    raise SystemExit(f"token exchange failed with status {exc.code}: {body or 'empty response body'}")
+
+payload = json.loads(body.decode("utf-8"))
+id_token = str(payload.get("id_token") or "").strip()
+access_token = str(payload.get("access_token") or "").strip()
+refresh_token = str(payload.get("refresh_token") or "").strip()
+if not access_token or not refresh_token or not id_token:
+    raise SystemExit("token exchange response missing required fields")
+
+parts = id_token.split(".")
+account_id = ""
+if len(parts) >= 2:
+    body = parts[1] + "=" * (-len(parts[1]) % 4)
+    claims = json.loads(base64.urlsafe_b64decode(body))
+    auth_claims = claims.get("https://api.openai.com/auth") or {}
+    account_id = str(
+        auth_claims.get("chatgpt_account_id")
+        or auth_claims.get("account_id")
+        or ""
+    ).strip()
+
+auth_payload = {
+    "OPENAI_API_KEY": None,
+    "auth_mode": "chatgpt",
+    "last_refresh": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+    "tokens": {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "id_token": id_token,
+        "account_id": account_id,
+    },
+}
+
+out_path.parent.mkdir(parents=True, exist_ok=True)
+tmp_path = out_path.with_suffix(".tmp")
+tmp_path.write_text(json.dumps(auth_payload, indent=2) + "\n")
+try:
+    os.chmod(tmp_path, 0o600)
+except OSError:
+    pass
+tmp_path.replace(out_path)
+try:
+    os.chmod(out_path, 0o600)
+except OSError:
+    pass
+"#;
 
 fn validate_auth_json(auth: &Value) -> Result<()> {
     let mode = auth
