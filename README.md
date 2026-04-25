@@ -18,8 +18,10 @@ cargo build --release \
 ./scripts/install.sh          # or ./scripts/install.ps1 on Windows
 source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
 
-cdxlogin --account personal   # log a new Codex account into the wrapper
-cdxusage                      # active account /status usage snapshot
+cdx login --account personal  # log a new Codex account into the wrapper
+cdx usage                     # active account /status usage snapshot
+cdx list                      # list saved accounts
+cdx migrate                   # import old auth-only account stores
 cdx                           # account picker → launch Codex under the selected account
 cdxr weekly-review            # resolve a session target, then run codex resume
 ```
@@ -58,18 +60,16 @@ leave the active shared auth untouched.
 The shared-home auth migration has landed for the core Codex surfaces:
 
 - `cdx` — serialized shared-`~/.codex` Codex launch
+- `cdx login` — temporary-home login capture that stores only `auth.json`
+- `cdx usage` — active-account best-effort `/status` snapshot
+- `cdx list` / `cdx active` / `cdx use <account>` — account management
+- `cdx migrate` — auth-only import from legacy `~/.codex-cdx`
+- `cdx install` / `cdx uninstall` — shell and launcher wiring
 - `cdxr` — same launch contract, with native `codex resume`
-- `cdxlogin` — temporary-home login capture that stores only `auth.json`
-- `cdxusage` — active-account best-effort `/status` snapshot
-- `codex-account migrate` — auth-only import from legacy `~/.codex-cdx`
-- shell init is generated from Rust (`codex-account shell-init zsh|bash|powershell`)
 
 The installer builds and links these Rust binaries when Cargo is
-available. The legacy Bash/Python fallback still exists for a small set of
-`codex-account` paths: archive-management commands (`clone`, `export`,
-`import`, `remove`, `logout`), `login`, and generic external passthroughs
-that have not been ported yet. The interactive `cdx` front door no longer
-hits the Bash fallback.
+available. `codex-account` remains an internal compatibility binary for old
+scripts and installer internals, but the supported command surface is `cdx`.
 
 ## Docs
 
@@ -77,8 +77,8 @@ Topic-level docs live in [`docs/`](docs/):
 
 - [`docs/install.md`](docs/install.md) — install flows, shell profiles,
   env-var reference, VPS migration
-- [`docs/commands.md`](docs/commands.md) — `cdx*` / `codex-account`
-  command reference + repo layout
+- [`docs/commands.md`](docs/commands.md) — `cdx` command reference + repo
+  layout
 - [`docs/accounts.md`](docs/accounts.md) — identity resolution, lane
   dedup, legacy cli-proxy imports, auth metadata
 - [`docs/quota.md`](docs/quota.md) — active-account usage snapshot behavior

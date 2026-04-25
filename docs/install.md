@@ -17,7 +17,7 @@ source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
 
 `scripts/install.sh` auto-detects `~/.zshrc` or `~/.bashrc`, and
 `scripts/install.ps1` bootstraps the same install flow for PowerShell.
-`codex-account install` owns the shell-profile wiring directly.
+`cdx install` is the supported front door for shell-profile wiring.
 
 ## Rust front-door install
 
@@ -25,18 +25,18 @@ source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
 cargo build --release \
   --bin cdx --bin cdxr --bin cdxlogin --bin cdxusage \
   --bin codex-account
-~/cdx-wrapper/target/release/codex-account install
+~/cdx-wrapper/target/release/cdx install
 source ~/.zshrc
 ```
 
 ## Explicit installer flags
 
 ```bash
-codex-account install --shell zsh --bin-dir ~/.local/bin --profile ~/.zshrc
-codex-account install --shell powershell \
+cdx install --shell zsh --bin-dir ~/.local/bin --profile ~/.zshrc
+cdx install --shell powershell \
   --bin-dir ~/bin --profile ~/Documents/PowerShell/Microsoft.PowerShell_profile.ps1
-codex-account install --bin-dir ~/.local/bin --no-profile
-codex-account uninstall --bin-dir ~/.local/bin --profile ~/.zshrc
+cdx install --bin-dir ~/.local/bin --no-profile
+cdx uninstall --bin-dir ~/.local/bin --profile ~/.zshrc
 ```
 
 Env overrides: `CDX_WRAPPER_BIN_DIR`, `CDX_WRAPPER_RC_FILE`,
@@ -51,7 +51,7 @@ stuck behind stale in-memory shell functions.
 - Native `codex` is intentionally left untouched. Use `cdx` / `cdxr` when you
   want account switching.
 - The `cdx*` helper surface is installed as real launchers in your bin dir.
-- `codex-account install` no longer wires Droid shell helpers or the legacy MCP
+- `cdx install` no longer wires Droid shell helpers or the legacy MCP
   janitor LaunchAgent by default.
 
 ## Runtime env vars

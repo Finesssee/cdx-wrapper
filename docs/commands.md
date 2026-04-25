@@ -11,43 +11,44 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx` | select account, activate only its `auth.json`, then launch Codex with shared `~/.codex` |
 | `cdx --account <account>` | launch Codex under that account directly |
 | `cdx -- <codex args...>` | pass arguments through to native Codex |
+| `cdx login [--account <account>] [--browser\|--device]` | capture login in a temporary Codex home, save only `auth.json`, then activate it |
+| `cdx usage [--json]` | lock-protected active-account `/status` usage snapshot with per-account cache |
 | `cdxr` | select account, activate it, then run native `codex resume` |
 | `cdxr --account <account> <session-id-or-thread-name>` | resume with that account |
 | `cdxr <session-id-or-thread-name>` | pass the target through to native resume |
-| `cdxlogin [--account <account>] [--browser\|--device]` | capture login in a temporary Codex home, save only `auth.json`, then activate it |
-| `cdxusage [--json]` | lock-protected active-account `/status` usage snapshot with per-account cache |
+| `cdxlogin` / `cdxusage` | compatibility aliases for `cdx login` and `cdx usage` |
 
 ## Quota / usage
 
 | command | behavior |
 |---|---|
-| `cdxusage` | active-account Codex `/status` usage snapshot |
-| `cdxusage --json` | write the cached snapshot shape as JSON |
+| `cdx usage` | active-account Codex `/status` usage snapshot |
+| `cdx usage --json` | write the cached snapshot shape as JSON |
 
 Usage is best-effort and cache-backed. It never selects accounts and never
 blocks `cdx` / `cdxr` when status parsing fails.
 
 ## Legacy import
 
-`codex-account migrate` is the supported migration path. It imports only
-`auth.json` files from older wrapper storage, reconciles the current shared
+`cdx migrate` is the supported migration path. It imports only `auth.json`
+files from older wrapper storage, reconciles the current shared
 `~/.codex/auth.json`, and leaves legacy sessions/config/cache/log/sqlite state
 untouched. Old archive and cliproxy commands remain hidden compatibility
-commands, but they are not installed as the normal workflow.
+commands, but they are not the normal workflow.
 
 See [`docs/accounts.md`](accounts.md) for identity and auth-file storage
 semantics.
 
-## Non-interactive control plane
+## Account and install commands
 
-| subcommand | behavior |
+| command | behavior |
 |---|---|
-| `migrate` | one-time auth-only import from legacy `~/.codex-cdx` |
-| `list` | list stored Codex accounts |
-| `active` | print current active Codex account |
-| `use <account>` | activate an account by copying only its `auth.json` into `~/.codex/auth.json` |
-| `doctor [--json]` | textual health report / structured output |
-| `install` / `uninstall` | shell-profile + launcher wiring |
+| `cdx migrate` | one-time auth-only import from legacy `~/.codex-cdx` |
+| `cdx list` or `cdx account list` | list stored Codex accounts |
+| `cdx active` | print current active Codex account |
+| `cdx use <account>` | activate an account by copying only its `auth.json` into `~/.codex/auth.json` |
+| `cdx doctor [--json]` | textual health report / structured output |
+| `cdx install` / `cdx uninstall` | shell-profile + launcher wiring |
 
 ## Repo layout
 
@@ -56,9 +57,9 @@ bin/                      legacy scripts retained in source only
 scripts/install.sh        Unix bootstrap wrapper around `codex-account install`
 scripts/install.ps1       native PowerShell bootstrap
 scripts/launch-agent-helper.sh   macOS LaunchAgent helper
-src/bin/cdx.rs            serialized shared-home Codex launcher
+src/bin/cdx.rs            serialized shared-home launcher and account front door
 src/bin/cdxr.rs           serialized shared-home Codex resume launcher
 src/bin/cdxlogin.rs       temporary-home login capture
 src/bin/cdxusage.rs       active-account status usage probe
-src/bin/codex-account.rs  Rust front door
+src/bin/codex-account.rs  internal compatibility/admin implementation
 ```

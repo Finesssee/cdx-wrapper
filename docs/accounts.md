@@ -37,7 +37,8 @@ lane)`:
 
 ## cli-proxy-plus imports
 
-`codex-account import-cliproxy` reconciles Codex auth exports from both
+The hidden compatibility command `codex-account import-cliproxy` reconciles
+Codex auth exports from both
 `~/cli-proxy-plus/auths` and `~/.cli-proxy-api`. Rows are classified:
 
 - `new` — unknown to the wrapper, eligible for safe import
@@ -48,11 +49,11 @@ lane)`:
 Only `new` rows are imported. The command is a hidden compatibility path for
 older cliproxy exports, not part of the normal wrapper launch path.
 
-Cliproxy import is now explicit. Run `codex-account import-cliproxy --apply`
-for legacy exports, or set `CODEX_AUTO_IMPORT_CLIPROXY=1` if you intentionally
-want the old automatic import behavior while using legacy account commands.
-Normal `cdx`, `cdxr`, `cdxlogin`, `cdxusage`, and `codex-account migrate`
-do not import cliproxy state.
+Cliproxy import is now explicit and legacy-only. Set
+`CODEX_AUTO_IMPORT_CLIPROXY=1` only if you intentionally want the old automatic
+import behavior while using hidden compatibility commands. Normal `cdx`,
+`cdxr`, `cdx login`, `cdx usage`, and `cdx migrate` do not import cliproxy
+state.
 
 ## Lineage metadata
 

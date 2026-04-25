@@ -1,7 +1,9 @@
 use std::io::IsTerminal;
 use std::io::Write;
+use std::path::PathBuf;
+use std::process::Command;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use cdx_wrapper::v2::{
     Env,
@@ -10,13 +12,18 @@ use cdx_wrapper::v2::{
 };
 
 fn main() -> Result<()> {
+    let raw_args = std::env::args().skip(1).collect::<Vec<_>>();
+    if let Some(code) = run_cdx_subcommand(&raw_args)? {
+        std::process::exit(code);
+    }
+
     let env = Env::load();
     ensure_shared_codex(&env)?;
     if !native_codex_exists() {
         bail!("native codex binary not found in PATH");
     }
 
-    let (requested_account, codex_args) = parse_args(std::env::args().skip(1).collect())?;
+    let (requested_account, codex_args) = parse_args(raw_args)?;
     let accounts = discover_all(&env)?;
     if accounts.is_empty() {
         bail!("no usable codex accounts found");
@@ -24,6 +31,101 @@ fn main() -> Result<()> {
     let selected = select_account(&env, &accounts, requested_account.as_deref())?;
     let code = run_selected_account_codex(&env, selected, &codex_args)?;
     std::process::exit(code);
+}
+
+fn run_cdx_subcommand(args: &[String]) -> Result<Option<i32>> {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("-h" | "--help" | "help")
+    ) {
+        print_cdx_help();
+        return Ok(Some(0));
+    }
+    let Some((binary, forwarded)) = cdx_subcommand_helper(args) else {
+        return Ok(None);
+    };
+    let status = run_helper(binary, &forwarded)?;
+    Ok(Some(exit_code(status.code())))
+}
+
+fn print_cdx_help() {
+    println!(
+        "\
+cdx - Codex account wrapper
+
+Usage:
+  cdx [--account <account>] [--] [codex args...]
+  cdx login [--account <account>] [codex login args...]
+  cdx usage [--json]
+  cdx list
+  cdx active
+  cdx use <account>
+  cdx migrate
+  cdx doctor [--json]
+  cdx install [options]
+  cdx uninstall [options]
+
+Use `cdx -- --help` to pass --help through to native Codex."
+    );
+}
+
+fn cdx_subcommand_helper(args: &[String]) -> Option<(&'static str, Vec<String>)> {
+    let first = args.first().map(String::as_str)?;
+    if first == "--" || first.starts_with('-') {
+        return None;
+    }
+
+    match first {
+        "account" | "accounts" => {
+            let mut forwarded = args[1..].to_vec();
+            if forwarded.is_empty() {
+                forwarded.push("list".to_string());
+            }
+            Some(("codex-account", forwarded))
+        }
+        "login" => Some(("cdxlogin", args[1..].to_vec())),
+        "usage" | "status" => Some(("cdxusage", args[1..].to_vec())),
+        "list" | "active" | "use" | "migrate" | "doctor" | "install" | "uninstall" | "resolve"
+        | "touched" | "last" | "rename" => Some(("codex-account", args.to_vec())),
+        _ => None,
+    }
+}
+
+fn run_helper(binary: &str, args: &[String]) -> Result<std::process::ExitStatus> {
+    let helper = resolve_helper_binary(binary)?;
+    Command::new(&helper)
+        .args(args)
+        .status()
+        .with_context(|| format!("failed to launch {}", helper.display()))
+}
+
+fn resolve_helper_binary(binary: &str) -> Result<PathBuf> {
+    let name = binary_name(binary);
+    if let Ok(current) = std::env::current_exe() {
+        if let Some(dir) = current.parent() {
+            let sibling = dir.join(&name);
+            if sibling.exists() {
+                return Ok(sibling);
+            }
+        }
+    }
+    which::which(&name).with_context(|| format!("failed to locate {name}"))
+}
+
+fn binary_name(binary: &str) -> String {
+    if cfg!(windows) {
+        format!("{binary}.exe")
+    } else {
+        binary.to_string()
+    }
+}
+
+fn exit_code(code: Option<i32>) -> i32 {
+    match code {
+        Some(code) if (0..=255).contains(&code) => code,
+        Some(_) => 1,
+        None => 1,
+    }
 }
 
 fn parse_args(args: Vec<String>) -> Result<(Option<String>, Vec<String>)> {
@@ -108,4 +210,56 @@ fn prompt_for_account(accounts: &[Account]) -> Result<&Account> {
         .and_then(|index| accounts.get(index.saturating_sub(1)))
         .ok_or_else(|| anyhow::anyhow!("invalid account selection"))?;
     Ok(selected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn cdx_management_commands_route_to_account_helper() {
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["list"])),
+            Some(("codex-account", args(&["list"])))
+        );
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["account", "active"])),
+            Some(("codex-account", args(&["active"])))
+        );
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["accounts"])),
+            Some(("codex-account", args(&["list"])))
+        );
+    }
+
+    #[test]
+    fn cdx_login_and_usage_route_to_dedicated_helpers() {
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["login", "--account", "work"])),
+            Some(("cdxlogin", args(&["--account", "work"])))
+        );
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["usage", "--json"])),
+            Some(("cdxusage", args(&["--json"])))
+        );
+    }
+
+    #[test]
+    fn cdx_native_codex_args_do_not_route_to_helpers() {
+        assert_eq!(cdx_subcommand_helper(&args(&["exec", "echo hi"])), None);
+        assert_eq!(cdx_subcommand_helper(&args(&["--", "list"])), None);
+        assert_eq!(cdx_subcommand_helper(&args(&["--account", "work"])), None);
+    }
+
+    #[test]
+    fn cdx_help_is_handled_before_native_launch() {
+        assert!(matches!(
+            run_cdx_subcommand(&args(&["--help"])),
+            Ok(Some(0))
+        ));
+    }
 }
