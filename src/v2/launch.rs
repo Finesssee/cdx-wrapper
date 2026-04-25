@@ -60,10 +60,10 @@ impl LaunchLock {
         let mut file = match create_lock_file(&path) {
             Ok(file) => file,
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                recover_stale_lock(env, &path)?;
-                create_lock_file(&path).with_context(|| lock_busy_message(&path))?
+                recover_stale_lock(env, &path, command_name)?;
+                create_lock_file(&path).with_context(|| lock_busy_message(&path, command_name))?
             }
-            Err(err) => return Err(err).with_context(|| lock_busy_message(&path)),
+            Err(err) => return Err(err).with_context(|| lock_busy_message(&path, command_name)),
         };
         let payload = serde_json::json!({
             "pid": std::process::id(),
@@ -92,10 +92,10 @@ fn create_lock_file(path: &Path) -> io::Result<fs::File> {
         .open(path)
 }
 
-fn recover_stale_lock(env: &Env, path: &Path) -> Result<()> {
+fn recover_stale_lock(env: &Env, path: &Path, command_name: &str) -> Result<()> {
     let pid = lock_pid(path);
     if !pid.map(pid_is_dead).unwrap_or(false) {
-        bail!("{}", lock_busy_message(path));
+        bail!("{}", lock_busy_message(path, command_name));
     }
     let recovered_dir = env.accounts_root.join(".recovered");
     fs::create_dir_all(&recovered_dir)?;
@@ -143,9 +143,42 @@ fn pid_is_dead(_pid: u32) -> bool {
     false
 }
 
-fn lock_busy_message(path: &Path) -> String {
+fn lock_busy_message(path: &Path, command_name: &str) -> String {
+    let metadata = fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<LaunchLockMetadata>(&text).ok());
+    let account = metadata
+        .as_ref()
+        .and_then(|metadata| metadata.account.as_deref())
+        .unwrap_or("unknown");
+    let command = metadata
+        .as_ref()
+        .and_then(|metadata| metadata.command.as_deref())
+        .unwrap_or("cdx");
+
+    if matches!(command_name, "cdx" | "cdxr") && matches!(command, "cdx" | "cdxr") {
+        return format!(
+            "another Codex TUI is already running for account {account} via {command}; refusing to launch a second full cdx session because shared ~/.codex state can drift. Use `cdx usage` for rate limits, or exit the running Codex session first. ({})",
+            path.display()
+        );
+    }
+
+    if matches!(command_name, "cdx" | "cdxr") {
+        return format!(
+            "another cdx-managed operation is already running for account {account} via {command}; wait for it to finish before launching a full Codex TUI. Use `cdx usage` for rate limits when no usage probe is already running. ({})",
+            path.display()
+        );
+    }
+
+    if command_name == "cdxlogin" {
+        return format!(
+            "cannot run cdx login while Codex is active for account {account}; exit the running Codex session first so shared auth cannot be changed underneath it. ({})",
+            path.display()
+        );
+    }
+
     format!(
-        "another cdx-managed Codex session is running; shared auth switching is serialized for safety ({})",
+        "another cdx-managed Codex session is running for account {account}; shared auth switching is serialized for safety. ({})",
         path.display()
     )
 }
@@ -1325,6 +1358,80 @@ mod tests {
             err.to_string()
                 .contains("another cdx-managed Codex session")
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn launch_lock_explains_second_tui_guard() {
+        let env = test_env("live-tui-lock");
+        std::fs::create_dir_all(&env.accounts_root).expect("mkdir accounts");
+        std::fs::write(
+            env.accounts_root.join(".lock"),
+            serde_json::json!({
+                "pid": std::process::id(),
+                "account": "truongnamphong8",
+                "command": "cdx",
+            })
+            .to_string(),
+        )
+        .expect("write live lock");
+
+        let err = LaunchLock::acquire(&env, "truongnamphong8", "cdx")
+            .expect_err("second tui launch fails");
+        let message = err.to_string();
+
+        assert!(message.contains("another Codex TUI is already running"));
+        assert!(message.contains("Use `cdx usage` for rate limits"));
+        assert!(message.contains("truongnamphong8"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn launch_lock_explains_non_tui_operation_guard() {
+        let env = test_env("live-usage-lock");
+        std::fs::create_dir_all(&env.accounts_root).expect("mkdir accounts");
+        std::fs::write(
+            env.accounts_root.join(".lock"),
+            serde_json::json!({
+                "pid": std::process::id(),
+                "account": "truongnamphong8",
+                "command": "cdxusage",
+            })
+            .to_string(),
+        )
+        .expect("write live lock");
+
+        let err = LaunchLock::acquire(&env, "truongnamphong8", "cdx")
+            .expect_err("full tui launch waits for usage operation");
+        let message = err.to_string();
+
+        assert!(message.contains("another cdx-managed operation is already running"));
+        assert!(message.contains("via cdxusage"));
+        assert!(message.contains("before launching a full Codex TUI"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn launch_lock_explains_login_guard() {
+        let env = test_env("live-login-lock");
+        std::fs::create_dir_all(&env.accounts_root).expect("mkdir accounts");
+        std::fs::write(
+            env.accounts_root.join(".lock"),
+            serde_json::json!({
+                "pid": std::process::id(),
+                "account": "truongnamphong8",
+                "command": "cdx",
+            })
+            .to_string(),
+        )
+        .expect("write live lock");
+
+        let err = LaunchLock::acquire(&env, "truongnamphong8", "cdxlogin")
+            .expect_err("login while live tui fails");
+        let message = err.to_string();
+
+        assert!(message.contains("cannot run cdx login while Codex is active"));
+        assert!(message.contains("shared auth cannot be changed underneath it"));
     }
 
     #[cfg(unix)]

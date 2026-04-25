@@ -33,6 +33,9 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
   account, refresh app-server usage from the active shared auth instead of
   returning stale cache; human output now matches native `/status` more closely
   with percent-left values, Business plan wording, and local reset times.
+- `cdx` / `cdxr`: clarify the active-session guard so a second full Codex TUI
+  launch fails with instructions to use `cdx usage` for rate limits instead of
+  risking shared `~/.codex` runtime drift.
 - Install layout: `codex-account install` now exposes only `cdx`, `cdxr`,
   `cdxlogin`, `cdxusage`, and `codex-account`; shell init leaves native
   `codex` untouched and clears old in-memory helper aliases/functions.

@@ -36,6 +36,11 @@ probing fails. When a live `cdx` session already holds the lock for the same
 account, `cdx usage` reads fresh app-server limits from the active shared auth
 instead of returning stale cache.
 
+Do not launch a second full `cdx` / `cdxr` TUI to check usage. The wrapper
+blocks that path because a second interactive Codex process can perturb shared
+`~/.codex` runtime state. Use `cdx usage` outside Codex or `/status` inside the
+running Codex session.
+
 ## Agent-friendly CLI behavior
 
 - Every primary entry point supports `--help`: `cdx`, `cdx login`,

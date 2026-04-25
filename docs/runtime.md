@@ -7,7 +7,10 @@ The current Codex launch path is deliberately small:
 - `cdx` and `cdxr` never set normal-launch `CODEX_HOME`
 - every wrapper-managed Codex child gets
   `-c 'cli_auth_credentials_store="file"'`
-- a global lock serializes `cdx`, `cdxr`, `cdxlogin`, and `cdxusage`
+- a global lock serializes full `cdx` / `cdxr` TUI launches, `cdxlogin`, and
+  auth-switching operations
+- `cdx usage` may read fresh rate limits through Codex app-server while a TUI
+  is active, but it must not launch a second full Codex TUI
 - only `~/.codex/auth.json` is swapped during account activation
 - refreshed auth is written back only when the shared auth identity still
   matches the selected account
