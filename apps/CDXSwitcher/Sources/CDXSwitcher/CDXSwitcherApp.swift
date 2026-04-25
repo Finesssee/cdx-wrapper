@@ -21,7 +21,7 @@ final class CDXSwitcherApp: NSObject, NSApplicationDelegate {
         configureStatusItem()
 
         Task {
-            await model.refresh()
+            await model.refreshForOpen()
         }
     }
 
@@ -49,7 +49,7 @@ final class CDXSwitcherApp: NSObject, NSApplicationDelegate {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
             Task {
-                await model.refresh()
+                await model.refreshForOpen()
             }
         }
     }

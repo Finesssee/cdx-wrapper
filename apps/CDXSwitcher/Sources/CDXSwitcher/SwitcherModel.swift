@@ -16,6 +16,12 @@ final class SwitcherModel: ObservableObject {
 
     private let client = CdxClient()
 
+    func refreshForOpen() async {
+        await refresh()
+        guard state.usageRows.isEmpty else { return }
+        await refreshUsage()
+    }
+
     func refresh() async {
         isLoading = true
         errorMessage = nil
@@ -50,7 +56,9 @@ final class SwitcherModel: ObservableObject {
     }
 
     func refreshUsage() async {
+        guard !isRefreshingUsage else { return }
         isRefreshingUsage = true
+        errorMessage = nil
         do {
             let rows = try await client.usageRows()
             state = SwitcherState(

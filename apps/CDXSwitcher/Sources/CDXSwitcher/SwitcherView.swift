@@ -105,8 +105,12 @@ struct SwitcherView: View {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            } else if model.isRefreshingUsage {
+                Text("Loading usage in the background...")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } else if model.state.usageRows.isEmpty {
-                Text("Usage is optional. Click Refresh Usage when no cdx session is holding the lock.")
+                Text("Usage loads automatically when the lock is free. Refresh Usage retries it.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
