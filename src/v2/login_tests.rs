@@ -115,13 +115,28 @@ fn run_login_success_captures_temp_auth_and_activates_shared_auth() {
     .unwrap();
     let fake_codex = env.base_home.join("fake-bin").join("codex");
     let capture = env.base_home.join("capture.txt");
-    write_executable(
-        &fake_codex,
-        &format!(
-            "#!/bin/sh\nset -eu\nif [ \"${{CODEX_HOME:-}}\" = \"\" ]; then echo missing-codex-home >&2; exit 2; fi\nprintf '%s\\n' \"$*\" | grep 'cli_auth_credentials_store=\"file\"' >/dev/null || {{ echo missing-file-auth >&2; exit 3; }}\nprintf '%s\\n' \"$*\" | grep 'login' >/dev/null || {{ echo missing-login >&2; exit 3; }}\nprintf '%s\\n' \"$*\" | grep -- '--browser' >/dev/null || {{ echo missing-browser >&2; exit 3; }}\nif [ \"${{OPENAI_API_KEY+x}}\" = x ]; then echo leaked-openai-key >&2; exit 4; fi\nprintf '%s\\n' \"$CODEX_HOME\" > {}\nprintf '%s\\n' '{{\"auth_mode\":\"chatgpt\",\"agent_identity\":{{\"email\":\"Alice@example.com\",\"account_id\":\"acct-alice\",\"chatgpt_user_id\":\"user-alice\"}},\"tokens\":{{\"refresh_token\":\"new\"}}}}' > \"$CODEX_HOME/auth.json\"\n",
-            capture.display()
-        ),
-    );
+    let fake_codex_body = r#"#!/bin/sh
+set -eu
+if [ "${CODEX_HOME:-}" = "" ]; then echo missing-codex-home >&2; exit 2; fi
+printf '%s\n' "$*" | grep 'cli_auth_credentials_store="file"' >/dev/null || { echo missing-file-auth >&2; exit 3; }
+if [ "${OPENAI_API_KEY+x}" = x ]; then echo leaked-openai-key >&2; exit 4; fi
+if [ "${*#*app-server}" != "$*" ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+      *'"method":"account/read"'*) printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt","email":"alice@example.com","planType":"pro"}}}' ;;
+      *'"method":"account/rateLimits/read"'*) printf '%s\n' '{"id":3,"result":{"rateLimitsByLimitId":{"codex":{"limitId":"codex","planType":"pro","primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":1775167629}}}}}' ;;
+    esac
+  done
+  exit 0
+fi
+printf '%s\n' "$*" | grep 'login' >/dev/null || { echo missing-login >&2; exit 3; }
+printf '%s\n' "$*" | grep -- '--browser' >/dev/null || { echo missing-browser >&2; exit 3; }
+printf '%s\n' "$CODEX_HOME" > __CAPTURE__
+printf '%s\n' '{"auth_mode":"chatgpt","agent_identity":{"email":"Alice@example.com","account_id":"acct-alice","chatgpt_user_id":"user-alice"},"tokens":{"refresh_token":"new"}}' > "$CODEX_HOME/auth.json"
+"#
+    .replace("__CAPTURE__", &capture.display().to_string());
+    write_executable(&fake_codex, &fake_codex_body);
     let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
     let original_openai_api_key = std::env::var_os("OPENAI_API_KEY");
     let original_codex_home = std::env::var_os("CODEX_HOME");
@@ -158,12 +173,62 @@ fn run_login_success_captures_temp_auth_and_activates_shared_auth() {
     );
     let metadata = fs::read_to_string(env.accounts_root.join("alice/.codex-account.json")).unwrap();
     assert!(metadata.contains("\"auth_source\": \"fresh_login\""));
+    assert!(metadata.contains("\"lane_key\": \"plus\""));
+    assert!(metadata.contains("\"last_known_plan_type\": \"pro\""));
     assert!(!metadata.contains("refresh_token"));
     let temp_home = fs::read_to_string(capture).unwrap();
     assert!(
         !Path::new(temp_home.trim()).exists(),
         "temporary CODEX_HOME should be removed after successful login"
     );
+    assert!(!env.accounts_root.join(".lock").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn run_login_rejects_free_tier_before_saving_or_activating() {
+    let _guard = crate::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let env = test_env("free-plan");
+    fs::create_dir_all(&env.shared_codex_dir).unwrap();
+    fs::write(
+        &env.shared_auth_file,
+        "{\"agent_identity\":{\"account_id\":\"previous\"},\"tokens\":{\"refresh_token\":\"old\"}}\n",
+    )
+    .unwrap();
+    let fake_codex = env.base_home.join("fake-bin").join("codex");
+    write_executable(
+        &fake_codex,
+        r#"#!/bin/sh
+set -eu
+if [ "${*#*app-server}" != "$*" ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+      *'"method":"account/read"'*) printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt","email":"free@example.com","planType":"free"}}}' ;;
+      *'"method":"account/rateLimits/read"'*) printf '%s\n' '{"id":3,"result":{"rateLimitsByLimitId":{"codex":{"limitId":"codex","planType":"free","primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":1775167629}}}}}' ;;
+    esac
+  done
+  exit 0
+fi
+printf '%s\n' '{"auth_mode":"chatgpt","agent_identity":{"email":"free@example.com","account_id":"acct-free","chatgpt_user_id":"user-free"},"tokens":{"refresh_token":"new"}}' > "$CODEX_HOME/auth.json"
+"#,
+    );
+    let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
+    unsafe {
+        std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+    }
+    let result = run_login(&env, LoginOptions::default());
+    restore_env("REAL_CODEX_BIN", original_real_codex_bin);
+
+    let err = result.expect_err("free tier login should fail").to_string();
+    assert!(err.contains("free-tier Codex accounts are not supported"));
+    assert_eq!(
+        fs::read_to_string(&env.shared_auth_file).unwrap(),
+        "{\"agent_identity\":{\"account_id\":\"previous\"},\"tokens\":{\"refresh_token\":\"old\"}}\n"
+    );
+    assert!(!env.accounts_root.join("free").exists());
     assert!(!env.accounts_root.join(".lock").exists());
 }
 

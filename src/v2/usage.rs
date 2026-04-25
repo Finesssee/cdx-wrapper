@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -228,20 +229,24 @@ fn capture_current_shared_usage(env: &Env, account_key: &str) -> Result<UsageSna
 }
 
 #[derive(Debug, Clone, Default)]
-struct AppServerUsageReport {
-    account_identity: Option<UsageAccountIdentity>,
-    rate_limits: Vec<UsageRateLimit>,
-    credits: Option<Value>,
+pub struct AppServerUsageReport {
+    pub account_identity: Option<UsageAccountIdentity>,
+    pub rate_limits: Vec<UsageRateLimit>,
+    pub credits: Option<Value>,
 }
 
 fn run_app_server_usage(env: &Env) -> Result<AppServerUsageReport> {
+    run_app_server_usage_for_home(&env.shared_codex_dir)
+}
+
+pub fn run_app_server_usage_for_home(codex_home: &Path) -> Result<AppServerUsageReport> {
     let codex = resolve_real_codex_bin()
         .or_else(|| which::which("codex").ok())
         .context("failed to locate codex")?;
     let mut command = Command::new(codex);
     scrub_provider_env(&mut command);
     command
-        .env("CODEX_HOME", &env.shared_codex_dir)
+        .env("CODEX_HOME", codex_home)
         .env_remove("CODEX_SQLITE_HOME")
         .arg("-c")
         .arg(r#"cli_auth_credentials_store="file""#)

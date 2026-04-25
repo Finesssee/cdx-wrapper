@@ -56,6 +56,8 @@ Examples:
 Notes:
   By default, cdxlogin derives the saved account label from the logged-in
   Codex identity, usually the email local-part.
+  After login, cdxlogin verifies the Codex account/rate-limit plan through
+  app-server data. Free-tier or unknown-plan accounts are not saved.
   With no login-mode flag in a terminal, cdxlogin shows a small menu."
     );
 }

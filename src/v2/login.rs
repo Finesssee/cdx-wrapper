@@ -14,6 +14,7 @@ use super::{
     accounts::{Account, AccountMetadata, validate_account_key},
     ensure_parent,
     launch::{LaunchLock, activate_account, reconcile_active_account_auth},
+    usage::{AppServerUsageReport, run_app_server_usage_for_home},
 };
 use crate::provider_env::scrub_provider_env;
 use crate::{ensure_owner_only_file, resolve_real_codex_bin};
@@ -39,6 +40,13 @@ struct AuthIdentity {
     chatgpt_user_id: Option<String>,
     auth_mode: Option<String>,
     fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoginPlan {
+    plan_type: String,
+    lane_key: String,
+    email: Option<String>,
 }
 
 pub fn run_login(env: &Env, options: LoginOptions) -> Result<LoginResult> {
@@ -90,7 +98,11 @@ fn run_login_capture(env: &Env, temp_home: &Path, options: &LoginOptions) -> Res
     let auth_json: Value = serde_json::from_slice(&auth_bytes)
         .with_context(|| format!("failed to parse {}", temp_auth.display()))?;
     validate_auth_json(&auth_json)?;
-    let identity = auth_identity(&auth_json);
+    let mut identity = auth_identity(&auth_json);
+    let plan = verify_login_plan(temp_home)?;
+    if identity.email.is_none() {
+        identity.email = plan.email.clone();
+    }
     let label = resolve_label(options.account_label.as_deref(), &identity)?;
     let account_root = env.accounts_root.join(&label);
     ensure_account_path_inside_root(&env.accounts_root, &account_root)?;
@@ -114,7 +126,7 @@ fn run_login_capture(env: &Env, temp_home: &Path, options: &LoginOptions) -> Res
     ensure_parent(&account_auth)?;
     crate::atomic_write::atomic_write_bytes(&account_auth, &auth_bytes)?;
     ensure_owner_only_file(&account_auth)?;
-    write_metadata(&metadata_file, &label, &identity)?;
+    write_metadata(&metadata_file, &label, &identity, Some(&plan))?;
 
     let account = Account {
         key: label.clone(),
@@ -127,6 +139,74 @@ fn run_login_capture(env: &Env, temp_home: &Path, options: &LoginOptions) -> Res
         account: label,
         created,
     })
+}
+
+fn verify_login_plan(temp_home: &Path) -> Result<LoginPlan> {
+    let report = run_app_server_usage_for_home(temp_home)
+        .context("failed to verify Codex account plan after login")?;
+    let plan_type = login_plan_type(&report).ok_or_else(|| {
+        anyhow!("Codex account plan was not present in app-server account/rate-limit data")
+    })?;
+    let lane_key = normalize_plan_lane(&plan_type);
+    if lane_key == "free" {
+        bail!("free-tier Codex accounts are not supported by cdx; login was not saved");
+    }
+    if lane_key.is_empty() || lane_key == "unknown" {
+        bail!("Codex account plan is unknown ({plan_type}); login was not saved");
+    }
+    Ok(LoginPlan {
+        plan_type,
+        lane_key,
+        email: report
+            .account_identity
+            .and_then(|identity| identity.email)
+            .map(|email| email.trim().to_ascii_lowercase())
+            .filter(|email| !email.is_empty()),
+    })
+}
+
+fn login_plan_type(report: &AppServerUsageReport) -> Option<String> {
+    report
+        .account_identity
+        .as_ref()
+        .and_then(|identity| nonempty_string(identity.plan_type.as_deref()))
+        .or_else(|| {
+            report
+                .rate_limits
+                .iter()
+                .find_map(|limit| nonempty_string(limit.plan_type.as_deref()))
+        })
+}
+
+fn nonempty_string(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+#[allow(clippy::if_same_then_else)]
+fn normalize_plan_lane(value: &str) -> String {
+    let raw = value.trim().to_ascii_lowercase();
+    if raw.is_empty() {
+        "unknown".to_string()
+    } else if raw.contains("business") {
+        "business".to_string()
+    } else if raw.contains("team") {
+        "team".to_string()
+    } else if raw == "pro"
+        || raw.contains(" pro")
+        || raw.starts_with("pro-")
+        || raw.ends_with("-pro")
+    {
+        "plus".to_string()
+    } else if raw.contains("plus") {
+        "plus".to_string()
+    } else if raw.contains("free") {
+        "free".to_string()
+    } else {
+        raw
+    }
 }
 
 fn create_temp_login_home(env: &Env) -> Result<PathBuf> {
@@ -691,7 +771,12 @@ fn backup_existing_auth(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_metadata(path: &Path, label: &str, identity: &AuthIdentity) -> Result<()> {
+fn write_metadata(
+    path: &Path,
+    label: &str,
+    identity: &AuthIdentity,
+    plan: Option<&LoginPlan>,
+) -> Result<()> {
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let mut object = Map::new();
     object.insert("schema_version".to_string(), json!(1));
@@ -718,6 +803,13 @@ fn write_metadata(path: &Path, label: &str, identity: &AuthIdentity) -> Result<(
     object.insert("auth_source".to_string(), json!("fresh_login"));
     object.insert("last_login_at".to_string(), json!(now));
     object.insert("last_login_machine".to_string(), json!(current_machine()));
+    if let Some(plan) = plan {
+        object.insert("plan_type".to_string(), json!(plan.plan_type));
+        object.insert("last_known_plan_type".to_string(), json!(plan.plan_type));
+        object.insert("lane_key".to_string(), json!(plan.lane_key));
+        object.insert("lane_last_confirmed_at".to_string(), json!(now));
+        object.insert("last_plan_seen_at".to_string(), json!(now));
+    }
     ensure_parent(path)?;
     crate::atomic_write::atomic_write_bytes(
         path,

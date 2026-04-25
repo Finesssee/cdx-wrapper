@@ -67,7 +67,10 @@ The wrapper holds a global lock for the full child Codex process. A second
 `cdxlogin` uses a temporary `CODEX_HOME` for login capture, then copies only
 the resulting `auth.json` into `~/.codex-accounts/<account>/.codex/auth.json`
 and activates it in `~/.codex-cli/auth.json`. Failed or interrupted logins
-leave the active shared auth untouched.
+leave the active shared auth untouched. After native login succeeds, `cdx`
+queries Codex's app-server account/rate-limit data from that temporary home,
+records the confirmed plan in account metadata, and rejects free-tier or
+unknown-plan accounts before saving or activating them.
 
 ## Status
 

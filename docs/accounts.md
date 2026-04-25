@@ -34,6 +34,12 @@ label from the logged-in Codex identity, usually the email local-part. Pass
 writes only a temporary `auth.json`, then runs the same identity validation,
 save, and activation path as native login.
 
+Before saving a fresh login, `cdx` runs Codex's structured app-server
+account/rate-limit probe against the temporary login home. The probe must return
+a concrete paid plan such as Plus/Pro, Team, or Business. Free-tier accounts and
+unknown-plan probe results are rejected before the auth is copied into
+`~/.codex-accounts` or activated in `~/.codex-cli`.
+
 ## Lane deduplication
 
 Visible wrapper account list surfaces are deduped by `(identity, workspace,
