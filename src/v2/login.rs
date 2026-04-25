@@ -32,6 +32,7 @@ pub struct LoginOptions {
 pub struct LoginResult {
     pub account: String,
     pub created: bool,
+    pub quarantined: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +40,8 @@ struct AuthIdentity {
     email: Option<String>,
     account_id: Option<String>,
     chatgpt_user_id: Option<String>,
+    workspace_key: Option<String>,
+    workspace_title: Option<String>,
     auth_mode: Option<String>,
     fingerprint: String,
 }
@@ -104,7 +107,7 @@ fn run_login_capture(env: &Env, temp_home: &Path, options: &LoginOptions) -> Res
     if identity.email.is_none() {
         identity.email = plan.email.clone();
     }
-    let label = resolve_label(options.account_label.as_deref(), &identity)?;
+    let label = resolve_account_label(env, options.account_label.as_deref(), &identity, &plan)?;
     let account_root = env.accounts_root.join(&label);
     ensure_account_path_inside_root(&env.accounts_root, &account_root)?;
     let account_auth = account_root.join(".codex").join("auth.json");
@@ -129,6 +132,14 @@ fn run_login_capture(env: &Env, temp_home: &Path, options: &LoginOptions) -> Res
     ensure_owner_only_file(&account_auth)?;
     write_metadata(&metadata_file, &label, &identity, Some(&plan))?;
 
+    if plan.lane_key == "free" {
+        return Ok(LoginResult {
+            account: label,
+            created,
+            quarantined: Some("free_plan".to_string()),
+        });
+    }
+
     let account = Account {
         key: label.clone(),
         root: account_root,
@@ -139,6 +150,7 @@ fn run_login_capture(env: &Env, temp_home: &Path, options: &LoginOptions) -> Res
     Ok(LoginResult {
         account: label,
         created,
+        quarantined: None,
     })
 }
 
@@ -149,9 +161,6 @@ fn verify_login_plan(temp_home: &Path) -> Result<LoginPlan> {
         anyhow!("Codex account plan was not present in app-server account/rate-limit data")
     })?;
     let lane_key = normalize_plan_lane(&plan_type);
-    if lane_key == "free" {
-        bail!("free-tier Codex accounts are not supported by cdx; login was not saved");
-    }
     if lane_key.is_empty() || lane_key == "unknown" {
         bail!("Codex account plan is unknown ({plan_type}); login was not saved");
     }
@@ -594,10 +603,14 @@ fn auth_identity(auth: &Value) -> AuthIdentity {
         .and_then(|identity| identity.get("chatgpt_user_id"))
         .and_then(Value::as_str)
         .map(normalize_identity_part);
+    let mut workspace = agent_identity
+        .map(workspace_hint_from_agent_identity)
+        .unwrap_or_default();
 
     if email.as_deref().unwrap_or_default().is_empty()
         || account_id.as_deref().unwrap_or_default().is_empty()
         || chatgpt_user_id.as_deref().unwrap_or_default().is_empty()
+        || workspace.key.is_empty()
     {
         if let Some(claims) = id_token_claims(auth) {
             if email.as_deref().unwrap_or_default().is_empty() {
@@ -625,6 +638,9 @@ fn auth_identity(auth: &Value) -> AuthIdentity {
                         .and_then(Value::as_str)
                         .map(normalize_identity_part);
                 }
+                if workspace.key.is_empty() {
+                    workspace = workspace_hint_from_auth_claims(auth_claims);
+                }
             }
         }
     }
@@ -633,6 +649,8 @@ fn auth_identity(auth: &Value) -> AuthIdentity {
         email: empty_to_none(email),
         account_id: empty_to_none(account_id),
         chatgpt_user_id: empty_to_none(chatgpt_user_id),
+        workspace_key: empty_to_none(Some(workspace.key)),
+        workspace_title: empty_to_none(Some(workspace.title)),
         auth_mode: auth
             .get("auth_mode")
             .and_then(Value::as_str)
@@ -640,6 +658,74 @@ fn auth_identity(auth: &Value) -> AuthIdentity {
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned),
         fingerprint: auth_fingerprint(auth),
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct WorkspaceHint {
+    key: String,
+    title: String,
+}
+
+fn workspace_hint_from_auth_claims(auth_claims: &Map<String, Value>) -> WorkspaceHint {
+    let Some(orgs) = auth_claims.get("organizations").and_then(Value::as_array) else {
+        return WorkspaceHint::default();
+    };
+    let selected = orgs
+        .iter()
+        .find(|org| org.get("is_default").and_then(Value::as_bool) == Some(true))
+        .or_else(|| orgs.first());
+    let Some(selected) = selected else {
+        return WorkspaceHint::default();
+    };
+    let id = selected
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let title = selected
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    WorkspaceHint {
+        key: workspace_key_from_parts(id, title),
+        title: title.to_string(),
+    }
+}
+
+fn workspace_hint_from_agent_identity(agent_identity: &Map<String, Value>) -> WorkspaceHint {
+    let key = agent_identity
+        .get("workspace_key")
+        .or_else(|| agent_identity.get("workspace_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let title = agent_identity
+        .get("workspace_title")
+        .or_else(|| agent_identity.get("workspace_name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    WorkspaceHint {
+        key: if key.starts_with("org:") || key.starts_with("org-title:") {
+            key.to_string()
+        } else {
+            workspace_key_from_parts(key, title)
+        },
+        title: title.to_string(),
+    }
+}
+
+fn workspace_key_from_parts(id: &str, title: &str) -> String {
+    let id = id.trim();
+    let title = title.trim();
+    if !id.is_empty() {
+        format!("org:{id}")
+    } else if !title.is_empty() {
+        format!("org-title:{}", title.to_ascii_lowercase())
+    } else {
+        String::new()
     }
 }
 
@@ -673,16 +759,53 @@ fn auth_fingerprint(auth: &Value) -> String {
 }
 
 fn same_login_identity(left: &AuthIdentity, right: &AuthIdentity) -> bool {
+    if let (Some(left_workspace), Some(right_workspace)) =
+        (&left.workspace_key, &right.workspace_key)
+        && left_workspace != right_workspace
+    {
+        return false;
+    }
     for (left_value, right_value) in [
-        (&left.account_id, &right.account_id),
         (&left.chatgpt_user_id, &right.chatgpt_user_id),
         (&left.email, &right.email),
+        (&left.account_id, &right.account_id),
     ] {
         if left_value.is_some() || right_value.is_some() {
             return left_value == right_value;
         }
     }
     left.fingerprint == right.fingerprint
+}
+
+fn resolve_account_label(
+    env: &Env,
+    requested: Option<&str>,
+    identity: &AuthIdentity,
+    plan: &LoginPlan,
+) -> Result<String> {
+    let base = resolve_label(requested, identity)?;
+    if requested.is_some() {
+        return Ok(base);
+    }
+    let existing_auth = env
+        .accounts_root
+        .join(&base)
+        .join(".codex")
+        .join("auth.json");
+    if !existing_auth.exists() {
+        return Ok(base);
+    }
+    let existing_identity = fs::read(&existing_auth)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .map(|auth| auth_identity(&auth));
+    if existing_identity
+        .as_ref()
+        .is_some_and(|existing| same_login_identity(existing, identity))
+    {
+        return Ok(base);
+    }
+    unique_collision_label(env, &base, identity, plan)
 }
 
 fn resolve_label(requested: Option<&str>, identity: &AuthIdentity) -> Result<String> {
@@ -702,6 +825,99 @@ fn resolve_label(requested: Option<&str>, identity: &AuthIdentity) -> Result<Str
     let label = normalize_label(&raw);
     validate_strict_label(&label)?;
     Ok(label)
+}
+
+fn unique_collision_label(
+    env: &Env,
+    base: &str,
+    identity: &AuthIdentity,
+    plan: &LoginPlan,
+) -> Result<String> {
+    let mut suffix_parts = Vec::new();
+    if !plan.lane_key.trim().is_empty() {
+        suffix_parts.push(plan.lane_key.trim().to_string());
+    }
+    if let Some(workspace_suffix) = workspace_label_suffix(identity) {
+        suffix_parts.push(workspace_suffix);
+    }
+    if suffix_parts.is_empty() {
+        suffix_parts.push(identity.identity_suffix());
+    }
+    let candidate = scoped_label(base, &suffix_parts.join("-"));
+    if label_available_for_identity(env, &candidate, identity) {
+        return Ok(candidate);
+    }
+    let fallback = scoped_label(base, &identity.identity_suffix());
+    if label_available_for_identity(env, &fallback, identity) {
+        return Ok(fallback);
+    }
+    for index in 2..100 {
+        let numbered = scoped_label(base, &format!("{}-{index}", identity.identity_suffix()));
+        if label_available_for_identity(env, &numbered, identity) {
+            return Ok(numbered);
+        }
+    }
+    bail!("could not derive a unique account label for {base}")
+}
+
+fn scoped_label(base: &str, suffix: &str) -> String {
+    let suffix = normalize_label(suffix);
+    let max_base_len = 64usize.saturating_sub(2 + suffix.len()).max(1);
+    let trimmed_base = base
+        .chars()
+        .take(max_base_len)
+        .collect::<String>()
+        .trim_matches(&['-', '.', '_'][..])
+        .to_string();
+    normalize_label(&format!("{trimmed_base}--{suffix}"))
+}
+
+fn label_available_for_identity(env: &Env, label: &str, identity: &AuthIdentity) -> bool {
+    if validate_strict_label(label).is_err() {
+        return false;
+    }
+    let auth_path = env
+        .accounts_root
+        .join(label)
+        .join(".codex")
+        .join("auth.json");
+    if !auth_path.exists() {
+        return true;
+    }
+    fs::read(auth_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .map(|auth| same_login_identity(&auth_identity(&auth), identity))
+        .unwrap_or(false)
+}
+
+fn workspace_label_suffix(identity: &AuthIdentity) -> Option<String> {
+    let workspace_key = identity.workspace_key.as_deref()?.trim();
+    if workspace_key.is_empty() {
+        return None;
+    }
+    let title = identity
+        .workspace_title
+        .as_deref()
+        .map(normalize_label)
+        .filter(|value| !value.is_empty());
+    let id_suffix = workspace_key
+        .strip_prefix("org:")
+        .unwrap_or(workspace_key)
+        .chars()
+        .rev()
+        .take(6)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>();
+    let id_suffix = normalize_label(&id_suffix);
+    match (title, id_suffix.is_empty()) {
+        (Some(title), false) => Some(format!("{title}-org-{id_suffix}")),
+        (Some(title), true) => Some(title),
+        (None, false) => Some(format!("org-{id_suffix}")),
+        (None, true) => None,
+    }
 }
 
 fn suffix_label(value: &str) -> String {
@@ -819,6 +1035,14 @@ fn write_metadata(
         json!(identity.chatgpt_user_id.clone().unwrap_or_default()),
     );
     object.insert(
+        "workspace_key".to_string(),
+        json!(identity.workspace_key.clone().unwrap_or_default()),
+    );
+    object.insert(
+        "workspace_title".to_string(),
+        json!(identity.workspace_title.clone().unwrap_or_default()),
+    );
+    object.insert(
         "auth_mode".to_string(),
         json!(identity.auth_mode.clone().unwrap_or_default()),
     );
@@ -832,6 +1056,11 @@ fn write_metadata(
         object.insert("lane_key".to_string(), json!(plan.lane_key));
         object.insert("lane_last_confirmed_at".to_string(), json!(now));
         object.insert("last_plan_seen_at".to_string(), json!(now));
+        if plan.lane_key == "free" {
+            object.insert("quarantine_reason".to_string(), json!("free_plan"));
+            object.insert("route_blocked_reason".to_string(), json!("free_plan"));
+            object.insert("quarantined_at".to_string(), json!(now));
+        }
     }
     ensure_parent(path)?;
     crate::atomic_write::atomic_write_bytes(
@@ -891,6 +1120,14 @@ impl AuthIdentity {
             .chars()
             .rev()
             .collect()
+    }
+
+    fn identity_suffix(&self) -> String {
+        self.chatgpt_user_id
+            .as_deref()
+            .map(suffix_label)
+            .or_else(|| self.account_id.as_deref().map(suffix_label))
+            .unwrap_or_else(|| format!("account-{}", self.fingerprint_suffix()))
     }
 }
 

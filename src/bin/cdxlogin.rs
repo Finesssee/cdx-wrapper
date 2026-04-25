@@ -65,7 +65,8 @@ Notes:
   By default, cdxlogin derives the saved account label from the logged-in
   Codex identity, usually the email local-part.
   After login, cdxlogin verifies the Codex account/rate-limit plan through
-  app-server data. Free-tier or unknown-plan accounts are not saved.
+  app-server data. Free-tier accounts are saved as quarantined and not
+  activated; unknown-plan accounts are not saved.
   With no login-mode flag in a terminal, cdxlogin shows a small menu."
     );
 }
@@ -111,7 +112,12 @@ fn run_bulk_login(env: &Env, options: LoginOptions) -> Result<()> {
 }
 
 fn print_login_result(result: &cdx_wrapper::v2::login::LoginResult) {
-    if result.created {
+    if let Some(reason) = &result.quarantined {
+        println!(
+            "Quarantined account as: {} ({reason}); not activated",
+            result.account
+        );
+    } else if result.created {
         println!("Saved account as: {}", result.account);
     } else {
         println!("Updated account from fresh login: {}", result.account);

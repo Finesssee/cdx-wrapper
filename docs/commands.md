@@ -11,7 +11,7 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx` | select a usable account, activate only its `auth.json`, verify the current paid plan, then launch Codex with wrapper CLI home `~/.codex-cli` |
 | `cdx --account <account>` | launch Codex under that account directly |
 | `cdx -- <codex args...>` | pass arguments through to native Codex |
-| `cdx login` | choose native browser, native device-code, or manual callback login; derive the account label from Codex identity, verify the paid plan, and reject free-tier accounts |
+| `cdx login` | choose native browser, native device-code, or manual callback login; derive the account label from Codex identity, verify the plan, save free-tier accounts as quarantined, and activate only paid accounts |
 | `cdx login --bulk` | keep logging into more accounts in one interactive run; each account label is auto-derived from the logged-in Codex identity |
 | `cdx login --browser\|--device` | skip the menu and use the explicit native login mode |
 | `cdx login --manual-callback` | fallback browser flow: print auth URL, let you paste the final callback URL, then save/activate `auth.json`; alias: `--fallback-url` |

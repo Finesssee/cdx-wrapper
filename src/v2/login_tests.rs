@@ -15,6 +15,26 @@ fn auth(email: &str, account_id: &str, user_id: &str) -> Value {
     })
 }
 
+fn auth_with_workspace(
+    email: &str,
+    account_id: &str,
+    user_id: &str,
+    workspace_key: &str,
+    workspace_title: &str,
+) -> Value {
+    json!({
+        "auth_mode": "chatgpt",
+        "tokens": {"id_token": "header.payload.sig"},
+        "agent_identity": {
+            "email": email,
+            "account_id": account_id,
+            "chatgpt_user_id": user_id,
+            "workspace_key": workspace_key,
+            "workspace_title": workspace_title
+        }
+    })
+}
+
 fn test_env(name: &str) -> Env {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -72,10 +92,18 @@ fn label_normalization_rejects_unsafe_labels() {
 
 #[test]
 fn auth_identity_uses_agent_identity_fields() {
-    let identity = auth_identity(&auth("Alice@Example.COM", "acct_123", "user_456"));
+    let identity = auth_identity(&auth_with_workspace(
+        "Alice@Example.COM",
+        "acct_123",
+        "user_456",
+        "org:org-alpha",
+        "Personal",
+    ));
     assert_eq!(identity.email.as_deref(), Some("alice@example.com"));
     assert_eq!(identity.account_id.as_deref(), Some("acct_123"));
     assert_eq!(identity.chatgpt_user_id.as_deref(), Some("user_456"));
+    assert_eq!(identity.workspace_key.as_deref(), Some("org:org-alpha"));
+    assert_eq!(identity.workspace_title.as_deref(), Some("Personal"));
 }
 
 #[test]
@@ -85,8 +113,64 @@ fn same_login_identity_ignores_refreshed_token_fingerprint() {
     left.fingerprint = "fnv64:left".to_string();
     right.fingerprint = "fnv64:right".to_string();
     assert!(same_login_identity(&left, &right));
-    right.account_id = Some("acct_other".to_string());
+    right.chatgpt_user_id = Some("user-other".to_string());
     assert!(!same_login_identity(&left, &right));
+}
+
+#[test]
+fn same_login_identity_distinguishes_known_workspaces() {
+    let left = auth_identity(&auth_with_workspace(
+        "same@example.com",
+        "acct_123",
+        "user_456",
+        "org:org-alpha",
+        "Alpha",
+    ));
+    let right = auth_identity(&auth_with_workspace(
+        "same@example.com",
+        "acct_123",
+        "user_456",
+        "org:org-beta",
+        "Beta",
+    ));
+
+    assert!(!same_login_identity(&left, &right));
+}
+
+#[test]
+fn resolve_account_label_scopes_auto_collision_by_workspace() {
+    let env = test_env("workspace-collision");
+    let base_auth = auth_with_workspace(
+        "chatgpt.com.p2063@southernwind.xyz",
+        "acct_123",
+        "user_456",
+        "org:org-alpha",
+        "Alpha",
+    );
+    let base_account = env.accounts_root.join("chatgpt-com-p2063/.codex/auth.json");
+    fs::create_dir_all(base_account.parent().unwrap()).unwrap();
+    fs::write(&base_account, serde_json::to_vec(&base_auth).unwrap()).unwrap();
+
+    let next_identity = auth_identity(&auth_with_workspace(
+        "chatgpt.com.p2063@southernwind.xyz",
+        "acct_123",
+        "user_456",
+        "org:org-beta",
+        "Beta",
+    ));
+    let label = resolve_account_label(
+        &env,
+        None,
+        &next_identity,
+        &LoginPlan {
+            plan_type: "team".to_string(),
+            lane_key: "team".to_string(),
+            email: Some("chatgpt.com.p2063@southernwind.xyz".to_string()),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(label, "chatgpt-com-p2063-team-beta-org-g-beta");
 }
 
 #[test]
@@ -205,7 +289,7 @@ printf '%s\n' '{"auth_mode":"chatgpt","agent_identity":{"email":"Alice@example.c
 
 #[test]
 #[cfg(unix)]
-fn run_login_rejects_free_tier_before_saving_or_activating() {
+fn run_login_quarantines_free_tier_without_activating() {
     let _guard = crate::TEST_ENV_LOCK
         .lock()
         .unwrap_or_else(|err| err.into_inner());
@@ -241,13 +325,17 @@ printf '%s\n' '{"auth_mode":"chatgpt","agent_identity":{"email":"free@example.co
     let result = run_login(&env, LoginOptions::default());
     restore_env("REAL_CODEX_BIN", original_real_codex_bin);
 
-    let err = result.expect_err("free tier login should fail").to_string();
-    assert!(err.contains("free-tier Codex accounts are not supported"));
+    let result = result.unwrap();
+    assert_eq!(result.account, "free");
+    assert_eq!(result.quarantined.as_deref(), Some("free_plan"));
     assert_eq!(
         fs::read_to_string(&env.shared_auth_file).unwrap(),
         "{\"agent_identity\":{\"account_id\":\"previous\"},\"tokens\":{\"refresh_token\":\"old\"}}\n"
     );
-    assert!(!env.accounts_root.join("free").exists());
+    assert!(env.accounts_root.join("free/.codex/auth.json").exists());
+    let metadata = fs::read_to_string(env.accounts_root.join("free/.codex-account.json")).unwrap();
+    assert!(metadata.contains("\"lane_key\": \"free\""));
+    assert!(metadata.contains("\"quarantine_reason\": \"free_plan\""));
     assert!(!env.accounts_root.join(".lock").exists());
 }
 

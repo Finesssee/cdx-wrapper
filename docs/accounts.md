@@ -40,11 +40,20 @@ Codex identity, saves/updates that account, then asks whether to login another
 account. It cannot be combined with `--account` because each pass may be a
 different identity.
 
-Before saving a fresh login, `cdx` runs Codex's structured app-server
+Before activating a fresh login, `cdx` runs Codex's structured app-server
 account/rate-limit probe against the temporary login home. The probe must return
-a concrete paid plan such as Plus/Pro, Team, or Business. Free-tier accounts and
-unknown-plan probe results are rejected before the auth is copied into
-`~/.codex-accounts` or activated in `~/.codex-cli`.
+a concrete plan. Paid plans such as Plus/Pro, Team, or Business are saved and
+activated. Free-tier accounts are saved as quarantined, hidden from normal
+selection, and not activated. Unknown-plan probe results are rejected before the
+auth is copied into `~/.codex-accounts` or activated in `~/.codex-cli`.
+
+When two logins derive the same base label, for example the same email across
+multiple Codex workspaces, automatic login keeps the existing row if identity
+and workspace match. If the workspace differs, `cdx login` derives a scoped
+label from the paid plan and workspace, such as
+`name-team-personal-org-abc123`, instead of requiring `--replace`. Explicit
+`--account <name>` stays strict and still errors on different-identity
+collisions unless `--replace` is passed.
 
 ## Subscription quarantine
 
