@@ -71,7 +71,7 @@ semantics.
 | command | behavior |
 |---|---|
 | `cdx migrate` | one-time auth-only import from legacy `~/.codex-cdx` |
-| `cdx list` or `cdx account list` | list stored Codex accounts |
+| `cdx list` | list stored Codex accounts |
 | `cdx active` | print current active Codex account |
 | `cdx use <account>` | activate an account by copying only its `auth.json` into `~/.codex/auth.json` |
 | `cdx doctor [--json]` | textual health report / structured output |
@@ -81,7 +81,7 @@ semantics.
 
 ```
 bin/                      legacy scripts retained in source only
-scripts/install.sh        Unix bootstrap wrapper around `codex-account install`
+scripts/install.sh        Unix bootstrap wrapper around the internal installer
 scripts/install.ps1       native PowerShell bootstrap
 scripts/launch-agent-helper.sh   macOS LaunchAgent helper
 src/bin/cdx.rs            serialized shared-home launcher and account front door

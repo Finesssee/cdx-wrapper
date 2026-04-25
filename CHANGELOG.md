@@ -36,6 +36,14 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 - `cdx` / `cdxr`: clarify the active-session guard so a second full Codex TUI
   launch fails with instructions to use `cdx usage` for rate limits instead of
   risking shared `~/.codex` runtime drift.
+- `cdx doctor`: route to a v2-native shared-auth health check covering active
+  account, shared auth match, lock state, usage cache identity, and live token
+  validity.
+- `cdx usage`: refuse to print a cached usage snapshot when its account/email
+  identity does not match the active account metadata.
+- CLI surface: stop accepting `cdx account ...` / `cdx accounts` as public
+  aliases; keep `codex-account` as an installed internal compatibility/admin
+  helper until the remaining management paths are fully ported.
 - Install layout: `codex-account install` now exposes only `cdx`, `cdxr`,
   `cdxlogin`, `cdxusage`, and `codex-account`; shell init leaves native
   `codex` untouched and clears old in-memory helper aliases/functions.

@@ -80,6 +80,23 @@ pub fn run_active_usage(env: &Env, json: bool) -> Result<i32> {
     }
 }
 
+pub fn probe_active_usage_live(env: &Env) -> Result<UsageSnapshot> {
+    let account = active_account(env).ok_or_else(|| anyhow!("no active account recorded yet"))?;
+    match LaunchLock::acquire(env, &account, "cdxusage") {
+        Ok(_lock) => {
+            let snapshot = capture_usage(env, &account)?;
+            write_cache(env, &account, &snapshot)?;
+            Ok(snapshot)
+        }
+        Err(_) if lock_belongs_to_account(env, &account) => {
+            let snapshot = capture_current_shared_usage(&account)?;
+            write_cache(env, &account, &snapshot)?;
+            Ok(snapshot)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 fn run_usage_while_locked(env: &Env, account: &str, json: bool) -> Result<i32> {
     if lock_belongs_to_account(env, account)
         && let Ok(snapshot) = capture_current_shared_usage(account)
@@ -90,6 +107,7 @@ fn run_usage_while_locked(env: &Env, account: &str, json: bool) -> Result<i32> {
     }
 
     if let Some(mut snapshot) = read_cache(env, account) {
+        validate_cached_snapshot_identity(env, account, &snapshot)?;
         snapshot.stale = true;
         snapshot.stale_reason = Some("cdx session is active".to_string());
         if !snapshot.rate_limits.is_empty() {
@@ -675,6 +693,65 @@ fn read_cache(env: &Env, account: &str) -> Option<UsageSnapshot> {
     serde_json::from_str(&fs::read_to_string(cache_file(env, account)).ok()?).ok()
 }
 
+pub fn cached_snapshot_identity_status(env: &Env, account: &str) -> UsageCacheIdentityStatus {
+    let Some(snapshot) = read_cache(env, account) else {
+        return UsageCacheIdentityStatus::Missing;
+    };
+    match validate_cached_snapshot_identity(env, account, &snapshot) {
+        Ok(()) => UsageCacheIdentityStatus::Matches {
+            email: snapshot
+                .account_identity
+                .as_ref()
+                .and_then(|identity| identity.email.clone()),
+            captured_at: snapshot.captured_at,
+        },
+        Err(err) => UsageCacheIdentityStatus::Mismatch(err.to_string()),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UsageCacheIdentityStatus {
+    Missing,
+    Matches {
+        email: Option<String>,
+        captured_at: String,
+    },
+    Mismatch(String),
+}
+
+fn validate_cached_snapshot_identity(
+    env: &Env,
+    account: &str,
+    snapshot: &UsageSnapshot,
+) -> Result<()> {
+    if snapshot.account != account {
+        bail!(
+            "usage cache identity mismatch: cache belongs to account {}, active account is {account}",
+            snapshot.account
+        );
+    }
+    let expected_email = discover_all(env)?
+        .into_iter()
+        .find(|candidate| candidate.key == account)
+        .map(|candidate| candidate.metadata.email.trim().to_ascii_lowercase())
+        .filter(|email| !email.is_empty());
+    let cached_email = snapshot
+        .account_identity
+        .as_ref()
+        .and_then(|identity| identity.email.as_deref())
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .filter(|email| !email.is_empty());
+    if let (Some(expected_email), Some(cached_email)) = (expected_email, cached_email)
+        && expected_email != cached_email
+    {
+        bail!(
+            "usage cache identity mismatch: cache email {cached_email} does not match account {account} email {expected_email}"
+        );
+    }
+    Ok(())
+}
+
 fn print_snapshot(snapshot: &UsageSnapshot, json: bool) -> Result<()> {
     if json {
         println!("{}", serde_json::to_string_pretty(snapshot)?);
@@ -817,6 +894,50 @@ mod tests {
         assert!(summary.contains("Plan: Business"));
         assert!(summary.contains("5h limit: 100% left"));
         assert!(summary.contains("Weekly limit: 58% left"));
+    }
+
+    #[test]
+    fn cached_snapshot_identity_status_rejects_wrong_email() {
+        let env = test_env("cache-mismatch");
+        let account_auth = env.accounts_root.join("alice/.codex/auth.json");
+        fs::create_dir_all(account_auth.parent().unwrap()).unwrap();
+        fs::write(
+            &account_auth,
+            "{\"agent_identity\":{\"account_id\":\"acct-alice\"},\"tokens\":{}}\n",
+        )
+        .unwrap();
+        fs::write(
+            env.accounts_root.join("alice/.codex-account.json"),
+            r#"{"label":"alice","email":"alice@example.com"}"#,
+        )
+        .unwrap();
+        let snapshot = UsageSnapshot {
+            schema_version: 2,
+            account: "alice".to_string(),
+            source: "app_server_rpc".to_string(),
+            captured_at: "2026-04-25T00:00:00Z".to_string(),
+            stale: false,
+            stale_reason: None,
+            account_identity: Some(UsageAccountIdentity {
+                auth_mode: Some("chatgpt".to_string()),
+                email: Some("terry@example.com".to_string()),
+                plan_type: Some("team".to_string()),
+            }),
+            rate_limits: Vec::new(),
+            credits: None,
+            raw_summary: Some("wrong account".to_string()),
+            error: None,
+            fallback_error: None,
+        };
+        write_cache(&env, "alice", &snapshot).unwrap();
+
+        let status = cached_snapshot_identity_status(&env, "alice");
+
+        assert!(matches!(status, UsageCacheIdentityStatus::Mismatch(_)));
+        if let UsageCacheIdentityStatus::Mismatch(message) = status {
+            assert!(message.contains("terry@example.com"));
+            assert!(message.contains("alice@example.com"));
+        }
     }
 
     #[test]

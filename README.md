@@ -68,9 +68,9 @@ The shared-home auth migration has landed for the core Codex surfaces:
 - `cdx install` / `cdx uninstall` — shell and launcher wiring
 - `cdxr` — same launch contract, with native `codex resume`
 
-The installer builds and links these Rust binaries when Cargo is
-available. `codex-account` remains an internal compatibility binary for old
-scripts and installer internals, but the supported command surface is `cdx`.
+The installer still ships the internal `codex-account` compatibility binary so
+older installer/account-management paths keep working, but the supported user
+command surface is `cdx`.
 
 ## Docs
 

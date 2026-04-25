@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod activity;
 pub mod app_server_usage;
 pub mod cliproxy;
+pub mod doctor;
 pub mod launch;
 pub mod login;
 pub mod migration;

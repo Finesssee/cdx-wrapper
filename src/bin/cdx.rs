@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use cdx_wrapper::v2::{
     Env,
     accounts::{Account, discover_all},
+    doctor,
     launch::{ensure_shared_codex, native_codex_exists, run_selected_account_codex},
 };
 
@@ -44,6 +45,16 @@ fn run_cdx_subcommand(args: &[String]) -> Result<Option<i32>> {
     let Some((binary, forwarded)) = cdx_subcommand_helper(args) else {
         return Ok(None);
     };
+    if binary == "cdx-removed-account-alias" {
+        bail!(
+            "`cdx account ...` has been removed; use `cdx list`, `cdx active`, or `cdx use <account>`"
+        );
+    }
+    if binary == "cdx-doctor" {
+        let json = parse_doctor_args(&forwarded)?;
+        let env = Env::load();
+        return doctor::run_doctor(&env, json).map(Some);
+    }
     let status = run_helper(binary, &forwarded)?;
     Ok(Some(exit_code(status.code())))
 }
@@ -87,19 +98,49 @@ fn cdx_subcommand_helper(args: &[String]) -> Option<(&'static str, Vec<String>)>
     }
 
     match first {
-        "account" | "accounts" => {
-            let mut forwarded = args[1..].to_vec();
-            if forwarded.is_empty() {
-                forwarded.push("list".to_string());
-            }
-            Some(("codex-account", forwarded))
-        }
+        "account" | "accounts" => Some(("cdx-removed-account-alias", args.to_vec())),
         "login" => Some(("cdxlogin", args[1..].to_vec())),
         "usage" | "status" => Some(("cdxusage", args[1..].to_vec())),
-        "list" | "active" | "use" | "migrate" | "doctor" | "install" | "uninstall" | "resolve"
-        | "touched" | "last" | "rename" => Some(("codex-account", args.to_vec())),
+        "doctor" => Some(("cdx-doctor", args[1..].to_vec())),
+        "list" | "active" | "use" | "migrate" | "install" | "uninstall" | "resolve" | "touched"
+        | "last" | "rename" => Some(("codex-account", args.to_vec())),
         _ => None,
     }
+}
+
+fn parse_doctor_args(args: &[String]) -> Result<bool> {
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" | "help" => {
+                print_doctor_help();
+                std::process::exit(0);
+            }
+            "--json" => json = true,
+            value => bail!(
+                "unknown argument: {value}\n  example: cdx doctor --json\n  help: cdx doctor --help"
+            ),
+        }
+    }
+    Ok(json)
+}
+
+fn print_doctor_help() {
+    println!(
+        "\
+cdx doctor - check shared-auth wrapper state
+
+Usage:
+  cdx doctor [--json]
+
+Checks:
+  active account marker
+  shared ~/.codex/auth.json presence
+  shared auth matches the active account snapshot
+  cdx lock status
+  usage cache identity
+  live token validity through Codex app-server RPC"
+    );
 }
 
 fn run_helper(binary: &str, args: &[String]) -> Result<std::process::ExitStatus> {
@@ -258,12 +299,20 @@ mod tests {
             Some(("codex-account", args(&["list"])))
         );
         assert_eq!(
-            cdx_subcommand_helper(&args(&["account", "active"])),
+            cdx_subcommand_helper(&args(&["active"])),
             Some(("codex-account", args(&["active"])))
         );
         assert_eq!(
-            cdx_subcommand_helper(&args(&["accounts"])),
-            Some(("codex-account", args(&["list"])))
+            cdx_subcommand_helper(&args(&["migrate"])),
+            Some(("codex-account", args(&["migrate"])))
+        );
+    }
+
+    #[test]
+    fn cdx_doctor_routes_to_native_v2_doctor() {
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["doctor", "--json"])),
+            Some(("cdx-doctor", args(&["--json"])))
         );
     }
 
@@ -284,6 +333,14 @@ mod tests {
         assert_eq!(cdx_subcommand_helper(&args(&["exec", "echo hi"])), None);
         assert_eq!(cdx_subcommand_helper(&args(&["--", "list"])), None);
         assert_eq!(cdx_subcommand_helper(&args(&["--account", "work"])), None);
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["account", "list"])),
+            Some(("cdx-removed-account-alias", args(&["account", "list"])))
+        );
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["accounts"])),
+            Some(("cdx-removed-account-alias", args(&["accounts"])))
+        );
     }
 
     #[test]
