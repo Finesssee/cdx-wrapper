@@ -98,6 +98,22 @@ fn install_creates_launchers_and_profile_block() {
         let p = bin_dir.join(name);
         assert!(!p.exists(), "did not expect legacy launcher {}", name);
     }
+    #[cfg(unix)]
+    {
+        let usage_launcher = fs::read_to_string(bin_dir.join("cdxusage"))
+            .expect("cdxusage launcher should be readable");
+        assert!(
+            !usage_launcher.contains(&format!(
+                "CDXUSAGE_BIN=${{CDXUSAGE_BIN:-\"{}\"}}",
+                bin_dir.join("cdxusage").display()
+            )),
+            "cdxusage launcher must not recursively exec itself:\n{usage_launcher}"
+        );
+        assert!(
+            usage_launcher.contains("target/release/cdxusage"),
+            "cdxusage launcher should point at the built Rust binary:\n{usage_launcher}"
+        );
+    }
 
     let rc = fs::read_to_string(&profile).expect("profile should exist");
     assert!(

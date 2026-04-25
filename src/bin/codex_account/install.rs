@@ -98,18 +98,13 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
         &bin_dir.join(binary_name("codex-account")),
     )?;
 
-    let installed_cdx = bin_dir.join(binary_name("cdx"));
-    let installed_cdxr = bin_dir.join(binary_name("cdxr"));
-    let installed_cdxlogin = bin_dir.join(binary_name("cdxlogin"));
-    let installed_cdxusage = bin_dir.join(binary_name("cdxusage"));
-    let installed_codex_account = bin_dir.join(binary_name("codex-account"));
     install_frontdoor_shims(
         &bin_dir,
-        &installed_cdx,
-        &installed_cdxr,
-        &installed_cdxlogin,
-        &installed_cdxusage,
-        &installed_codex_account,
+        &cdx_bin,
+        &cdxr_bin,
+        &cdxlogin_bin,
+        &cdxusage_bin,
+        &codex_account_bin,
     )?;
 
     if let Some(rc_file) = &target.profile {
@@ -120,7 +115,7 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
             fs::File::create(rc_file)?;
         }
 
-        let block = render_shell_block(target.shell, &bin_dir, &installed_codex_account);
+        let block = render_shell_block(target.shell, &bin_dir, &codex_account_bin);
         update_rc_block(rc_file, &block)?;
     }
 
@@ -469,6 +464,7 @@ pub(super) fn render_powershell_static_args(args: &[&str]) -> String {
 }
 
 pub(super) fn write_text_file(path: &Path, contents: &str) -> Result<()> {
+    remove_path_if_exists(path)?;
     fs::write(path, contents).with_context(|| format!("failed to write {}", path.display()))?;
     #[cfg(unix)]
     {
