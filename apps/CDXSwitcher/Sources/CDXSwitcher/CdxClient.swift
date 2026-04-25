@@ -1,0 +1,163 @@
+import Foundation
+
+enum CdxClientError: LocalizedError {
+    case commandFailed(command: String, status: Int32, output: String)
+    case missingData(command: String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .commandFailed(command, status, output):
+            return "\(command) failed with status \(status): \(output)"
+        case let .missingData(command):
+            return "\(command) returned no output"
+        }
+    }
+}
+
+struct CdxClient {
+    var cdxPath: String = "cdx"
+
+    func loadState() async throws -> SwitcherState {
+        let base = try await loadBaseState()
+        let usage = try await usageAll()
+        return SwitcherState(
+            accounts: base.accounts,
+            usageRows: usage.rows,
+            activeCliAccount: base.activeCliAccount,
+            desktopUsage: base.desktopUsage,
+            desktopStatus: base.desktopStatus
+        )
+    }
+
+    func loadBaseState() async throws -> SwitcherState {
+        async let accounts = listAccounts()
+        async let cli = activeCliAccount()
+        async let desktop = desktopUsage()
+        async let status = desktopStatus()
+
+        return try await SwitcherState(
+            accounts: accounts,
+            usageRows: [],
+            activeCliAccount: cli?.account,
+            desktopUsage: desktop,
+            desktopStatus: status
+        )
+    }
+
+    func listAccounts() async throws -> [AccountRow] {
+        try await decode([AccountRow].self, args: ["list", "--all", "--json"])
+    }
+
+    func usageAll() async throws -> UsageAllReport {
+        try await decode(UsageAllReport.self, args: ["usage", "--all", "--json"])
+    }
+
+    func usageRows() async throws -> [UsageRow] {
+        try await usageAll().rows
+    }
+
+    func activeCliAccount() async throws -> AccountRow? {
+        do {
+            return try await decode(AccountRow.self, args: ["active", "--json"])
+        } catch {
+            return nil
+        }
+    }
+
+    func desktopUsage() async throws -> DesktopUsage? {
+        do {
+            return try await decode(DesktopUsage.self, args: ["app", "active", "--json"])
+        } catch {
+            return nil
+        }
+    }
+
+    func desktopStatus() async throws -> DesktopStatus? {
+        do {
+            return try await decode(DesktopStatus.self, args: ["app", "status", "--json"])
+        } catch {
+            return nil
+        }
+    }
+
+    func useCliAccount(_ account: String) async throws {
+        _ = try await run(args: ["use", account])
+    }
+
+    func useDesktopAccount(_ account: String) async throws {
+        _ = try await run(args: ["app", "use", account, "--json"])
+    }
+
+    func openCodexApp() {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = ["-a", "Codex"]
+        try? process.run()
+    }
+
+    func addAccounts() {
+        let script = """
+        tell application "Terminal"
+          activate
+          do script "cdx login --bulk"
+        end tell
+        """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", script]
+        try? process.run()
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, args: [String]) async throws -> T {
+        let data = try await run(args: args)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    @discardableResult
+    private func run(args: [String]) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = [cdxPath] + args
+            process.environment = commandEnvironment()
+
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+
+            try process.run()
+            process.waitUntilExit()
+
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            guard process.terminationStatus == 0 else {
+                let output = String(data: data, encoding: .utf8) ?? ""
+                throw CdxClientError.commandFailed(
+                    command: ([cdxPath] + args).joined(separator: " "),
+                    status: process.terminationStatus,
+                    output: output.trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            }
+            guard !data.isEmpty else {
+                throw CdxClientError.missingData(command: ([cdxPath] + args).joined(separator: " "))
+            }
+            return data
+        }.value
+    }
+
+    private func commandEnvironment() -> [String: String] {
+        var environment = ProcessInfo.processInfo.environment
+        let extraPath = [
+            "\(NSHomeDirectory())/.cargo/bin",
+            "\(NSHomeDirectory())/.local/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ].joined(separator: ":")
+        let currentPath = environment["PATH"] ?? ""
+        environment["PATH"] = currentPath.isEmpty ? extraPath : "\(extraPath):\(currentPath)"
+        return environment
+    }
+}

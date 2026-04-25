@@ -92,6 +92,8 @@ The shared CLI-home auth migration has landed for the core Codex surfaces:
   Desktop-auth snapshot
 - `cdx app use <account>` — make one saved `cdx` account the active
   Codex.app `~/.codex/auth.json`
+- `apps/CDXSwitcher` — optional macOS menu-bar UI for switching CLI/Desktop
+  accounts through the `cdx` command surface
 - `cdx list` / `cdx active` / `cdx use <account>` — account management
 - `cdx explain <account>` — one-account metadata and live usage diagnostics
 - `cdx migrate` — auth-only import from legacy `~/.codex-cdx`

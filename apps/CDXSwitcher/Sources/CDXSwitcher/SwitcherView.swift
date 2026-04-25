@@ -1,0 +1,250 @@
+import SwiftUI
+
+struct SwitcherView: View {
+    @ObservedObject var model: SwitcherModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            accountList
+            Divider()
+            footer
+        }
+        .frame(minWidth: 620, minHeight: 640)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("CDX Switcher")
+                        .font(.system(size: 18, weight: .semibold))
+                    Text("One active CLI account, one active Codex.app account.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    Task { await model.refresh() }
+                } label: {
+                    if model.isLoading {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .help("Refresh accounts and usage")
+            }
+
+            HStack(spacing: 12) {
+                StatusPill(
+                    title: "CLI",
+                    value: model.state.activeCliAccount ?? "unknown",
+                    systemImage: "terminal"
+                )
+                StatusPill(
+                    title: "Desktop",
+                    value: model.state.desktopUsage?.accountIdentity?.email ?? "unknown",
+                    systemImage: "macwindow"
+                )
+            }
+
+            if let status = model.state.desktopStatus {
+                HStack(spacing: 8) {
+                    Label(
+                        status.desktopAppRunning ? "Codex.app running" : "Codex.app not running",
+                        systemImage: status.desktopAppRunning ? "checkmark.circle.fill" : "circle"
+                    )
+                    .foregroundStyle(status.desktopAppRunning ? .green : .secondary)
+                    Label(
+                        status.desktopControlSocketExists ? "control socket" : "stdio app-server",
+                        systemImage: status.desktopControlSocketExists ? "link.circle.fill" : "lock.fill"
+                    )
+                    .foregroundStyle(status.desktopControlSocketExists ? .green : .orange)
+                    Spacer()
+                }
+                .font(.caption)
+            }
+        }
+        .padding(16)
+    }
+
+    private var accountList: some View {
+        ScrollView {
+            LazyVStack(spacing: 8) {
+                ForEach(model.state.usableAccounts) { item in
+                    AccountRowView(
+                        item: item,
+                        activeCliAccount: model.state.activeCliAccount,
+                        desktopEmail: model.state.desktopUsage?.accountIdentity?.email,
+                        isLoading: model.isLoading,
+                        useCli: {
+                            Task { await model.useCli(item.account.account) }
+                        },
+                        useDesktop: {
+                            Task { await model.useDesktop(item.account.account) }
+                        }
+                    )
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let error = model.errorMessage {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(3)
+            } else if let message = model.message {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack {
+                Button("Open Codex.app") {
+                    model.openCodexApp()
+                }
+                Button("Add Accounts") {
+                    model.addAccounts()
+                }
+                Button {
+                    Task { await model.refreshUsage() }
+                } label: {
+                    if model.isRefreshingUsage {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Text("Refresh Usage")
+                    }
+                }
+                Spacer()
+                Button("Quit") {
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+        .padding(16)
+    }
+}
+
+private struct StatusPill: View {
+    let title: String
+    let value: String
+    let systemImage: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: systemImage)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(value)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct AccountRowView: View {
+    let item: AccountDisplay
+    let activeCliAccount: String?
+    let desktopEmail: String?
+    let isLoading: Bool
+    let useCli: () -> Void
+    let useDesktop: () -> Void
+
+    private var isCliActive: Bool {
+        activeCliAccount == item.account.account
+    }
+
+    private var isDesktopActive: Bool {
+        guard let desktopEmail else { return false }
+        return desktopEmail.caseInsensitiveCompare(item.account.email) == .orderedSame
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(item.account.account)
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(item.account.plan)
+                        .font(.caption2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(planColor.opacity(0.16))
+                        .foregroundStyle(planColor)
+                        .clipShape(Capsule())
+                    if !item.isUsable {
+                        Text(item.account.state)
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Text(item.account.email.isEmpty ? "-" : item.account.email)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                HStack(spacing: 10) {
+                    Text("5h \(item.usage?.fiveHourLeft ?? "?")")
+                    Text("7d \(item.usage?.sevenDayLeft ?? "?")")
+                    if let reset = item.usage?.fiveHourResetLocal {
+                        Text("reset \(reset)")
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 6) {
+                Button(isCliActive ? "CLI Active" : "Use CLI") {
+                    useCli()
+                }
+                .disabled(isLoading || isCliActive || !item.isUsable)
+                .buttonStyle(.bordered)
+                Button(isDesktopActive ? "Desktop Active" : "Use Desktop") {
+                    useDesktop()
+                }
+                .disabled(isLoading || isDesktopActive || !item.isUsable)
+                .buttonStyle(.borderedProminent)
+            }
+            .frame(width: 116)
+        }
+        .padding(12)
+        .background(Color(nsColor: .textBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color(nsColor: .separatorColor), lineWidth: 0.5)
+        )
+    }
+
+    private var planColor: Color {
+        switch item.account.plan.lowercased() {
+        case "team", "business":
+            return .blue
+        case "plus":
+            return .purple
+        case "free":
+            return .orange
+        default:
+            return .secondary
+        }
+    }
+}
