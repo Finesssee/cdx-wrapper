@@ -25,6 +25,10 @@ pub struct UsageSnapshot {
     pub account: String,
     pub source: String,
     pub captured_at: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stale: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_identity: Option<UsageAccountIdentity>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -73,7 +77,12 @@ pub fn run_active_usage(env: &Env, json: bool) -> Result<i32> {
             Ok(if snapshot.error.is_some() { 1 } else { 0 })
         }
         Err(_) => {
-            if let Some(snapshot) = read_cache(env, &account) {
+            if let Some(mut snapshot) = read_cache(env, &account) {
+                snapshot.stale = true;
+                snapshot.stale_reason = Some("cdx session is active".to_string());
+                if !snapshot.rate_limits.is_empty() {
+                    snapshot.raw_summary = Some(render_snapshot_summary(&snapshot));
+                }
                 if json {
                     println!("{}", serde_json::to_string_pretty(&snapshot)?);
                 } else {
@@ -111,6 +120,8 @@ fn capture_usage(env: &Env, account_key: &str) -> Result<UsageSnapshot> {
                 account: account_key.to_string(),
                 source: "app_server_rpc".to_string(),
                 captured_at,
+                stale: false,
+                stale_reason: None,
                 account_identity: report.account_identity,
                 rate_limits: report.rate_limits,
                 credits: report.credits,
@@ -125,6 +136,8 @@ fn capture_usage(env: &Env, account_key: &str) -> Result<UsageSnapshot> {
                 account: account_key.to_string(),
                 source: "status_stdin_fallback".to_string(),
                 captured_at,
+                stale: false,
+                stale_reason: None,
                 account_identity: None,
                 rate_limits: Vec::new(),
                 credits: None,
@@ -393,16 +406,36 @@ fn parse_rate_window(value: &Value) -> Option<UsageRateWindow> {
 }
 
 fn render_app_server_summary(report: &AppServerUsageReport) -> String {
+    render_summary(
+        report.account_identity.as_ref(),
+        &report.rate_limits,
+        report.credits.as_ref(),
+    )
+}
+
+fn render_snapshot_summary(snapshot: &UsageSnapshot) -> String {
+    render_summary(
+        snapshot.account_identity.as_ref(),
+        &snapshot.rate_limits,
+        snapshot.credits.as_ref(),
+    )
+}
+
+fn render_summary(
+    account_identity: Option<&UsageAccountIdentity>,
+    rate_limits: &[UsageRateLimit],
+    credits: Option<&Value>,
+) -> String {
     let mut lines = Vec::new();
-    if let Some(identity) = &report.account_identity {
+    if let Some(identity) = account_identity {
         if let Some(plan) = &identity.plan_type {
-            lines.push(format!("Plan: {plan}"));
+            lines.push(format!("Plan: {}", display_plan_type(plan)));
         }
         if let Some(email) = &identity.email {
             lines.push(format!("Account: {email}"));
         }
     }
-    for limit in &report.rate_limits {
+    for limit in rate_limits {
         let label = limit
             .limit_name
             .as_deref()
@@ -432,10 +465,29 @@ fn render_app_server_summary(report: &AppServerUsageReport) -> String {
             lines.push(format!("{label} reached: {reached}"));
         }
     }
-    if let Some(credits) = &report.credits {
-        lines.push(format!("Credits: {}", compact_json(credits)));
+    if let Some(credits) = credits {
+        if !credits_are_empty(credits) {
+            lines.push(format!("Credits: {}", compact_json(credits)));
+        }
     }
     lines.join("\n")
+}
+
+fn display_plan_type(plan: &str) -> &str {
+    match plan {
+        "team" => "Business",
+        value => value,
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn credits_are_empty(value: &Value) -> bool {
+    value.get("balance").is_some_and(Value::is_null)
+        && value.get("hasCredits").and_then(Value::as_bool) == Some(false)
+        && value.get("unlimited").and_then(Value::as_bool) == Some(false)
 }
 
 fn render_percent(value: f64) -> String {
