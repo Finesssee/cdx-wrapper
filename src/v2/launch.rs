@@ -17,7 +17,12 @@ use tracing::warn;
 #[cfg(unix)]
 static CHILD_PID: AtomicU32 = AtomicU32::new(0);
 
-use super::{Env, accounts::Account, ensure_parent};
+use super::{
+    Env,
+    accounts::{Account, normalize_lane_key, quarantine_account, update_account_plan},
+    ensure_parent,
+    usage::{report_plan_type, run_app_server_usage_for_home},
+};
 use crate::provider_env::scrub_provider_env;
 use crate::{ensure_owner_only_file, resolve_real_codex_bin};
 
@@ -201,8 +206,29 @@ pub fn run_selected_account_codex_command(
     let _lock = LaunchLock::acquire(env, &account.key, command_name)?;
     reconcile_active_account_auth(env)?;
     activate_account(env, account)?;
+    verify_account_subscription(env, &account.key)?;
     let activated_auth = fs::read(&env.shared_auth_file).ok();
     run_codex_shared_home(env, &account.key, args, activated_auth.as_deref())
+}
+
+fn verify_account_subscription(env: &Env, account: &str) -> Result<()> {
+    let report = run_app_server_usage_for_home(&env.shared_codex_dir)
+        .context("failed to verify Codex account subscription before launch")?;
+    let plan_type = report_plan_type(&report).ok_or_else(|| {
+        anyhow!("Codex account plan was not present in app-server account/rate-limit data")
+    })?;
+    let lane_key = normalize_lane_key(&plan_type);
+    if lane_key == "free" {
+        quarantine_account(env, account, "subscription_inactive", Some(&plan_type))?;
+        bail!(
+            "account {account} no longer has an active Codex subscription; quarantined and not launched"
+        );
+    }
+    if lane_key.is_empty() || lane_key == "unknown" {
+        bail!("Codex account plan is unknown ({plan_type}); refusing to launch account {account}");
+    }
+    update_account_plan(env, account, &plan_type, &lane_key)?;
+    Ok(())
 }
 
 pub(crate) fn reconcile_active_account_auth(env: &Env) -> Result<()> {
@@ -846,6 +872,22 @@ mod tests {
         std::fs::set_permissions(path, perms).expect("chmod executable");
     }
 
+    fn paid_app_server_probe_branch(plan: &str) -> String {
+        format!(
+            r#"if [ "${{*#*app-server}}" != "$*" ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      *'"method":"initialize"'*) printf '%s\n' '{{"id":1,"result":{{}}}}' ;;
+      *'"method":"account/read"'*) printf '%s\n' '{{"id":2,"result":{{"account":{{"type":"chatgpt","email":"demo@example.com","planType":"{plan}"}}}}}}' ;;
+      *'"method":"account/rateLimits/read"'*) printf '%s\n' '{{"id":3,"result":{{"rateLimitsByLimitId":{{"codex":{{"limitId":"codex","planType":"{plan}","primary":{{"usedPercent":10,"windowDurationMins":300,"resetsAt":1775167629}}}}}}}}}}' ;;
+    esac
+  done
+  exit 0
+fi
+"#
+        )
+    }
+
     #[test]
     #[cfg(unix)]
     fn launch_lock_recovers_stale_dead_pid_lock() {
@@ -1133,13 +1175,12 @@ mod tests {
         );
         let capture = env.base_home.join("capture.json");
         let fake_codex = env.base_home.join("fake-bin").join("codex");
-        write_executable(
-            &fake_codex,
-            &format!(
-                "#!/bin/sh\nset -eu\nif [ \"${{CODEX_HOME:-}}\" = \"\" ]; then\n  echo missing-CODEX_HOME >&2\n  exit 42\nfi\ncase \" $* \" in\n  *' cli_auth_credentials_store=\"file\" '*) ;;\n  *) echo missing-file-auth >&2; exit 43 ;;\nesac\nprintf '{{\"argv\":%s,\"home\":\"%s\",\"codex_home\":\"%s\",\"account\":\"%s\"}}\\n' \"$(printf '%s\\n' \"$*\" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().strip()))')\" \"$HOME\" \"$CODEX_HOME\" \"$CDX_ACCOUNT_KEY\" > {}\nprintf '%s\\n' '{{\"agent_identity\":{{\"account_id\":\"acct-demo\"}},\"tokens\":{{\"refresh_token\":\"new\"}}}}' > \"$CODEX_HOME/auth.json\"\n",
-                capture.display()
-            ),
+        let fake_codex_script = format!(
+            "#!/bin/sh\nset -eu\n{}if [ \"${{CODEX_HOME:-}}\" = \"\" ]; then\n  echo missing-CODEX_HOME >&2\n  exit 42\nfi\ncase \" $* \" in\n  *' cli_auth_credentials_store=\"file\" '*) ;;\n  *) echo missing-file-auth >&2; exit 43 ;;\nesac\nprintf '{{\"argv\":%s,\"home\":\"%s\",\"codex_home\":\"%s\",\"account\":\"%s\"}}\\n' \"$(printf '%s\\n' \"$*\" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().strip()))')\" \"$HOME\" \"$CODEX_HOME\" \"$CDX_ACCOUNT_KEY\" > {}\nprintf '%s\\n' '{{\"agent_identity\":{{\"account_id\":\"acct-demo\"}},\"tokens\":{{\"refresh_token\":\"new\"}}}}' > \"$CODEX_HOME/auth.json\"\n",
+            paid_app_server_probe_branch("team"),
+            capture.display()
         );
+        write_executable(&fake_codex, &fake_codex_script);
 
         let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
         let original_codex_home = std::env::var_os("CODEX_HOME");
@@ -1193,10 +1234,11 @@ mod tests {
             "{\"agent_identity\":{\"account_id\":\"acct-demo\"},\"tokens\":{\"refresh_token\":\"old\"}}\n",
         );
         let fake_codex = env.base_home.join("fake-bin").join("codex");
-        write_executable(
-            &fake_codex,
-            "#!/bin/sh\nset -eu\nprintf '%s\n' '{\"agent_identity\":{\"account_id\":\"acct-other\"},\"tokens\":{\"refresh_token\":\"wrong\"}}' > \"$CODEX_HOME/auth.json\"\n",
+        let fake_codex_script = format!(
+            "#!/bin/sh\nset -eu\n{}printf '%s\n' '{{\"agent_identity\":{{\"account_id\":\"acct-other\"}},\"tokens\":{{\"refresh_token\":\"wrong\"}}}}' > \"$CODEX_HOME/auth.json\"\n",
+            paid_app_server_probe_branch("team")
         );
+        write_executable(&fake_codex, &fake_codex_script);
 
         let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
         unsafe {
@@ -1226,6 +1268,53 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
+    fn run_selected_account_quarantines_free_plan_before_child_launch() {
+        let _guard = env_guard();
+        let env = test_env("run-selected-free-quarantine");
+        let account = test_account(
+            &env,
+            "demo--team",
+            "{\"agent_identity\":{\"account_id\":\"acct-demo\"},\"tokens\":{\"refresh_token\":\"old\"}}\n",
+        );
+        std::fs::write(
+            env.accounts_root.join("demo--team/.codex-account.json"),
+            r#"{"label":"demo--team","lane_key":"team","auth_source":"fresh_login"}"#,
+        )
+        .expect("write metadata");
+        let child_marker = env.base_home.join("child-ran");
+        let fake_codex = env.base_home.join("fake-bin").join("codex");
+        let fake_codex_script = format!(
+            "#!/bin/sh\nset -eu\n{}touch {}\n",
+            paid_app_server_probe_branch("free"),
+            child_marker.display()
+        );
+        write_executable(&fake_codex, &fake_codex_script);
+
+        let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
+        unsafe {
+            std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+        }
+        let result = run_selected_account_codex(&env, &account, &["run".to_string()]);
+        restore_env("REAL_CODEX_BIN", original_real_codex_bin);
+
+        let error = result
+            .expect_err("free plan should block launch")
+            .to_string();
+        assert!(error.contains("no longer has an active Codex subscription"));
+        assert!(
+            !child_marker.exists(),
+            "Codex child must not launch after free-plan quarantine"
+        );
+        let metadata =
+            std::fs::read_to_string(env.accounts_root.join("demo--team/.codex-account.json"))
+                .expect("read metadata");
+        assert!(metadata.contains(r#""quarantine_reason": "subscription_inactive""#));
+        assert!(metadata.contains(r#""lane_key": "free""#));
+        assert!(!env.accounts_root.join(".lock").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn run_selected_account_terminates_child_on_session_timeout() {
         let _guard = env_guard();
         let env = test_env("run-selected-timeout");
@@ -1235,10 +1324,11 @@ mod tests {
             "{\"agent_identity\":{\"account_id\":\"acct-demo\"},\"tokens\":{\"refresh_token\":\"old\"}}\n",
         );
         let fake_codex = env.base_home.join("fake-bin").join("codex");
-        write_executable(
-            &fake_codex,
-            "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf '%s\\n' 'codex-cli 0.121.0'\n  exit 0\nfi\nexec sleep 120\n",
+        let fake_codex_script = format!(
+            "#!/bin/sh\n{}if [ \"${{1:-}}\" = \"--version\" ]; then\n  printf '%s\\n' 'codex-cli 0.121.0'\n  exit 0\nfi\nexec sleep 120\n",
+            paid_app_server_probe_branch("team")
         );
+        write_executable(&fake_codex, &fake_codex_script);
 
         let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
         let original_timeout = std::env::var_os("CDX_MAX_SESSION_SECONDS");

@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 
 use cdx_wrapper::v2::{
     Env,
-    accounts::{Account, discover_all},
+    accounts::{Account, discover},
     doctor,
     launch::{ensure_shared_codex, native_codex_exists, run_selected_account_codex},
 };
@@ -25,7 +25,7 @@ fn main() -> Result<()> {
     }
 
     let (requested_account, codex_args) = parse_args(raw_args)?;
-    let accounts = discover_all(&env)?;
+    let accounts = discover(&env)?;
     if accounts.is_empty() {
         bail!("no usable codex accounts found");
     }
@@ -86,6 +86,7 @@ Examples:
 
 Notes:
   cdx stores wrapper CLI runtime state under ~/.codex-cli so Codex.app keeps its own ~/.codex auth.
+  Before launch, cdx verifies the selected account still has a paid Codex plan.
   Use `cdx <subcommand> --help` for subcommand-specific examples.
   Use `cdx -- --help` to pass --help through to native Codex."
     );

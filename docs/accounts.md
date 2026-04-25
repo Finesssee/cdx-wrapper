@@ -40,6 +40,26 @@ a concrete paid plan such as Plus/Pro, Team, or Business. Free-tier accounts and
 unknown-plan probe results are rejected before the auth is copied into
 `~/.codex-accounts` or activated in `~/.codex-cli`.
 
+## Subscription quarantine
+
+Every `cdx` and `cdxr` launch runs the same structured Codex app-server plan
+check after account activation and before the TUI child starts. If the selected
+account now reports `free`, the wrapper writes quarantine metadata to that
+account:
+
+```json
+{
+  "lane_key": "free",
+  "quarantine_reason": "subscription_inactive",
+  "route_blocked_reason": "subscription_inactive"
+}
+```
+
+Quarantined accounts remain on disk for recovery/audit, but normal `cdx` and
+`cdxr` selection ignores them. Probe failures or unknown-plan results block the
+current launch without quarantining, because quarantine requires Codex to
+confirm the account is actually free-tier.
+
 ## Lane deduplication
 
 Visible wrapper account list surfaces are deduped by `(identity, workspace,

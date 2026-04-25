@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{
     Env,
-    accounts::discover_all,
+    accounts::{discover_all, normalize_lane_key, quarantine_account, update_account_plan},
     launch::{
         LaunchLock, activate_account, active_lock_metadata, ensure_shared_codex,
         reconcile_active_account_auth,
@@ -78,6 +78,7 @@ pub fn run_active_usage(env: &Env, json: bool) -> Result<i32> {
         Ok(_lock) => {
             let snapshot = capture_usage(env, &account)?;
             write_cache(env, &account, &snapshot)?;
+            reconcile_account_plan_from_snapshot(env, &account, &snapshot)?;
             print_snapshot(&snapshot, json)?;
             Ok(if snapshot.error.is_some() { 1 } else { 0 })
         }
@@ -92,11 +93,13 @@ pub fn probe_active_usage_live(env: &Env) -> Result<UsageSnapshot> {
         Ok(_lock) => {
             let snapshot = capture_usage(env, &account)?;
             write_cache(env, &account, &snapshot)?;
+            reconcile_account_plan_from_snapshot(env, &account, &snapshot)?;
             Ok(snapshot)
         }
         Err(_) if lock_belongs_to_account(env, &account) => {
             let snapshot = capture_current_shared_usage(env, &account)?;
             write_cache(env, &account, &snapshot)?;
+            reconcile_account_plan_from_snapshot(env, &account, &snapshot)?;
             Ok(snapshot)
         }
         Err(err) => Err(err),
@@ -108,6 +111,7 @@ fn run_usage_while_locked(env: &Env, account: &str, json: bool) -> Result<i32> {
         && let Ok(snapshot) = capture_current_shared_usage(env, account)
     {
         write_cache(env, account, &snapshot)?;
+        reconcile_account_plan_from_snapshot(env, account, &snapshot)?;
         print_snapshot(&snapshot, json)?;
         return Ok(if snapshot.error.is_some() { 1 } else { 0 });
     }
@@ -270,6 +274,58 @@ pub fn run_app_server_usage_for_home(codex_home: &Path) -> Result<AppServerUsage
         bail!("app-server returned no rate limits");
     }
     Ok(report)
+}
+
+pub fn report_plan_type(report: &AppServerUsageReport) -> Option<String> {
+    report
+        .account_identity
+        .as_ref()
+        .and_then(|identity| nonempty_string(identity.plan_type.as_deref()))
+        .or_else(|| {
+            report
+                .rate_limits
+                .iter()
+                .find_map(|limit| nonempty_string(limit.plan_type.as_deref()))
+        })
+}
+
+pub fn snapshot_plan_type(snapshot: &UsageSnapshot) -> Option<String> {
+    snapshot
+        .account_identity
+        .as_ref()
+        .and_then(|identity| nonempty_string(identity.plan_type.as_deref()))
+        .or_else(|| {
+            snapshot
+                .rate_limits
+                .iter()
+                .find_map(|limit| nonempty_string(limit.plan_type.as_deref()))
+        })
+}
+
+fn nonempty_string(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn reconcile_account_plan_from_snapshot(
+    env: &Env,
+    account: &str,
+    snapshot: &UsageSnapshot,
+) -> Result<()> {
+    let Some(plan_type) = snapshot_plan_type(snapshot) else {
+        return Ok(());
+    };
+    let lane_key = normalize_lane_key(&plan_type);
+    if lane_key == "free" {
+        quarantine_account(env, account, "subscription_inactive", Some(&plan_type))?;
+        return Ok(());
+    }
+    if !lane_key.is_empty() && lane_key != "unknown" {
+        update_account_plan(env, account, &plan_type, &lane_key)?;
+    }
+    Ok(())
 }
 
 struct AppServerRpcSession {

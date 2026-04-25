@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use serde_json::{Map, Value, json};
 use tracing::warn;
 
-use super::Env;
+use super::{Env, ensure_parent};
 use crate::app_server::{AppServerProbeRecord, load_probe, probe_path};
 
 const APP_SERVER_DISCOVERY_PROBE_MAX_AGE_SECS: u64 = 300;
@@ -63,6 +64,10 @@ pub struct AccountMetadata {
     pub last_used_at: String,
     #[serde(default)]
     pub last_login_at: String,
+    #[serde(default)]
+    pub quarantine_reason: String,
+    #[serde(default)]
+    pub quarantined_at: String,
 }
 
 #[derive(Clone, Debug)]
@@ -90,7 +95,7 @@ pub fn discover_native(env: &Env) -> Result<Vec<Account>> {
     let canonical_native = canonicalize_native_accounts(&overlaid_native, &fresh_probes)
         .into_iter()
         .map(|account| canonicalize_native_account(account, &overlaid_native))
-        .filter(|account| account_is_paid_lane(&account.metadata))
+        .filter(|account| account_is_usable(&account.metadata))
         .collect::<Vec<_>>();
     Ok(dedupe_accounts(canonical_native))
 }
@@ -159,7 +164,7 @@ fn canonicalize_native_accounts(
     let mut passthrough = Vec::new();
 
     for account in accounts.iter().cloned() {
-        if !account_is_paid_lane(&account.metadata) {
+        if !account_is_usable(&account.metadata) {
             continue;
         }
         let key = canonical_lane_record_key(&account, fresh_probes);
@@ -491,7 +496,7 @@ fn account_record_key(account: &Account) -> String {
 }
 
 #[allow(clippy::if_same_then_else)]
-fn normalize_lane_key(value: &str) -> String {
+pub fn normalize_lane_key(value: &str) -> String {
     let raw = value.trim().to_ascii_lowercase();
     if raw.contains("business") {
         "business".to_string()
@@ -572,6 +577,83 @@ fn account_is_paid_lane(meta: &AccountMetadata) -> bool {
     // Downstream `build_candidates_with_runtime_usage` rejects them if
     // the probe later confirms they're free.
     metadata_lane_key(meta).as_str() != "free"
+}
+
+fn account_is_quarantined(meta: &AccountMetadata) -> bool {
+    !meta.quarantine_reason.trim().is_empty()
+}
+
+fn account_is_usable(meta: &AccountMetadata) -> bool {
+    !account_is_quarantined(meta) && account_is_paid_lane(meta)
+}
+
+pub fn quarantine_account(
+    env: &Env,
+    account: &str,
+    reason: &str,
+    plan_type: Option<&str>,
+) -> Result<()> {
+    let path = env.accounts_root.join(account).join(".codex-account.json");
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let mut object = read_metadata_value(&path);
+    object.insert("quarantine_reason".to_string(), json!(reason));
+    object.insert("quarantined_at".to_string(), json!(now));
+    object.insert("route_blocked_reason".to_string(), json!(reason));
+    if let Some(plan_type) = plan_type.map(str::trim).filter(|value| !value.is_empty()) {
+        let lane_key = normalize_lane_key(plan_type);
+        object.insert("plan_type".to_string(), json!(plan_type));
+        object.insert("last_known_plan_type".to_string(), json!(plan_type));
+        object.insert("lane_key".to_string(), json!(lane_key));
+        object.insert("lane_last_confirmed_at".to_string(), json!(now));
+        object.insert("last_plan_seen_at".to_string(), json!(now));
+    }
+    write_metadata_value(&path, object)
+}
+
+pub fn update_account_plan(
+    env: &Env,
+    account: &str,
+    plan_type: &str,
+    lane_key: &str,
+) -> Result<()> {
+    let path = env.accounts_root.join(account).join(".codex-account.json");
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let mut object = read_metadata_value(&path);
+    object.insert("plan_type".to_string(), json!(plan_type));
+    object.insert("last_known_plan_type".to_string(), json!(plan_type));
+    object.insert("lane_key".to_string(), json!(lane_key));
+    object.insert("lane_last_confirmed_at".to_string(), json!(now));
+    object.insert("last_plan_seen_at".to_string(), json!(now));
+    object.remove("quarantine_reason");
+    object.remove("quarantined_at");
+    if object
+        .get("route_blocked_reason")
+        .and_then(Value::as_str)
+        .is_some_and(|value| value == "subscription_inactive" || value == "free_plan")
+    {
+        object.remove("route_blocked_reason");
+    }
+    write_metadata_value(&path, object)
+}
+
+fn read_metadata_value(path: &PathBuf) -> Map<String, Value> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn write_metadata_value(path: &Path, object: Map<String, Value>) -> Result<()> {
+    ensure_parent(path)?;
+    crate::atomic_write::atomic_write_bytes(
+        path,
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&Value::Object(object))?
+        )
+        .as_bytes(),
+    )
 }
 
 impl AccountMetadata {
@@ -792,6 +874,40 @@ mod tests {
         fs::write(
             env.accounts_root.join("free/.codex-account.json"),
             r#"{"email":"free@example.com","identity_key":"user:free","lane_key":"free","auth_source":"fresh_login"}"#,
+        )
+        .unwrap();
+
+        let accounts = discover_native(&env).unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].key, "paid");
+
+        let _ = fs::remove_dir_all(&env.base_home);
+    }
+
+    #[test]
+    fn discover_native_excludes_quarantined_accounts() {
+        let env = Env {
+            base_home: PathBuf::from("/tmp/cdx-v2-accounts-quarantine"),
+            accounts_root: PathBuf::from("/tmp/cdx-v2-accounts-quarantine/.codex-accounts"),
+            shared_codex_dir: PathBuf::from("/tmp/cdx-v2-accounts-quarantine/.codex"),
+            shared_auth_file: PathBuf::from("/tmp/cdx-v2-accounts-quarantine/.codex/auth.json"),
+            session_index_file: PathBuf::from(
+                "/tmp/cdx-v2-accounts-quarantine/.codex/session_index.jsonl",
+            ),
+        };
+
+        fs::create_dir_all(env.accounts_root.join("paid/.codex")).unwrap();
+        fs::create_dir_all(env.accounts_root.join("quarantined/.codex")).unwrap();
+        fs::write(env.accounts_root.join("paid/.codex/auth.json"), "{}").unwrap();
+        fs::write(env.accounts_root.join("quarantined/.codex/auth.json"), "{}").unwrap();
+        fs::write(
+            env.accounts_root.join("paid/.codex-account.json"),
+            r#"{"email":"paid@example.com","identity_key":"user:paid","lane_key":"team","auth_source":"fresh_login"}"#,
+        )
+        .unwrap();
+        fs::write(
+            env.accounts_root.join("quarantined/.codex-account.json"),
+            r#"{"email":"old@example.com","identity_key":"user:old","lane_key":"team","auth_source":"fresh_login","quarantine_reason":"subscription_inactive"}"#,
         )
         .unwrap();
 

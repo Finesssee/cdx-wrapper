@@ -84,6 +84,11 @@ The shared CLI-home auth migration has landed for the core Codex surfaces:
 - `cdx install` / `cdx uninstall` — shell and launcher wiring
 - `cdxr` — same launch contract, with native `codex resume`
 
+Before `cdx` or `cdxr` starts a Codex TUI, it verifies the selected account's
+current plan through Codex app-server data. If Codex reports the account has
+fallen to the free tier, the wrapper marks that account quarantined in
+`.codex-account.json`, hides it from normal selection, and refuses the launch.
+
 The installer still ships the internal `codex-account` compatibility binary so
 older installer/account-management paths keep working, but the supported user
 command surface is `cdx`.

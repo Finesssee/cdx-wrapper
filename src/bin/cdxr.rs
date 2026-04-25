@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 
 use cdx_wrapper::v2::{
     Env,
-    accounts::{Account, discover_all},
+    accounts::{Account, discover},
     launch::{ensure_shared_codex, native_codex_exists, run_selected_account_codex_command},
     sessions::resolve_target,
 };
@@ -30,7 +30,7 @@ fn main() -> Result<()> {
     let mut codex_args = vec!["resume".to_string()];
     codex_args.extend(resolve_resume_args(&env, raw_args)?);
 
-    let accounts = discover_all(&env)?;
+    let accounts = discover(&env)?;
     if accounts.is_empty() {
         bail!("no usable codex accounts found");
     }
@@ -56,6 +56,7 @@ Examples:
 
 Notes:
   cdxr activates the selected account, then runs native `codex resume`.
+  Before resume, cdxr verifies the selected account still has a paid Codex plan.
   cdxr uses the wrapper CLI home at ~/.codex-cli, separate from Codex.app ~/.codex.
   Use `cdx list` to see accounts."
     );

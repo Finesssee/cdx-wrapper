@@ -12,6 +12,9 @@ The current Codex launch path is deliberately small:
   auth-switching operations
 - `cdx usage` may read fresh rate limits through Codex app-server while a TUI
   is active, but it must not launch a second full Codex TUI
+- `cdx` and `cdxr` verify the selected account's current app-server plan before
+  starting the TUI child; confirmed free-tier accounts are quarantined and not
+  launched
 - only `~/.codex-cli/auth.json` is swapped during account activation
 - refreshed auth is written back only when the shared auth identity still
   matches the selected account

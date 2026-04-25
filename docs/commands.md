@@ -8,7 +8,7 @@ survive across shell re-sources and stay unlinked from any shell functions.
 
 | command | behavior |
 |---|---|
-| `cdx` | select account, activate only its `auth.json`, then launch Codex with wrapper CLI home `~/.codex-cli` |
+| `cdx` | select a usable account, activate only its `auth.json`, verify the current paid plan, then launch Codex with wrapper CLI home `~/.codex-cli` |
 | `cdx --account <account>` | launch Codex under that account directly |
 | `cdx -- <codex args...>` | pass arguments through to native Codex |
 | `cdx login` | choose native browser, native device-code, or manual callback login; derive the account label from Codex identity, verify the paid plan, and reject free-tier accounts |
@@ -17,7 +17,7 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx login --account <account>` | override the auto-derived account label |
 | `cdx usage [--json]` | lock-protected active-account structured usage snapshot with per-account cache |
 | `cdx <subcommand> --help` | focused help and copy-pasteable examples for that subcommand |
-| `cdxr` | select account, activate it, then run native `codex resume` |
+| `cdxr` | select a usable account, activate it, verify the current paid plan, then run native `codex resume` |
 | `cdxr --account <account> <session-id-or-thread-name>` | resume with that account |
 | `cdxr <session-id-or-thread-name>` | pass the target through to native resume |
 | `cdxlogin` / `cdxusage` | compatibility aliases for `cdx login` and `cdx usage` |
