@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 
 use cdx_wrapper::v2::{
     Env,
-    accounts::{Account, discover},
+    accounts::{Account, discover, discover_all},
     doctor,
     launch::{ensure_shared_codex, native_codex_exists, run_selected_account_codex},
 };
@@ -49,6 +49,11 @@ fn run_cdx_subcommand(args: &[String]) -> Result<Option<i32>> {
         bail!(
             "`cdx account ...` has been removed; use `cdx list`, `cdx active`, or `cdx use <account>`"
         );
+    }
+    if binary == "cdx-list" {
+        let options = parse_list_args(&forwarded)?;
+        let env = Env::load();
+        return run_list(&env, &options).map(Some);
     }
     if binary == "cdx-doctor" {
         let json = parse_doctor_args(&forwarded)?;
@@ -103,10 +108,148 @@ fn cdx_subcommand_helper(args: &[String]) -> Option<(&'static str, Vec<String>)>
         "login" => Some(("cdxlogin", args[1..].to_vec())),
         "usage" | "status" => Some(("cdxusage", args[1..].to_vec())),
         "doctor" => Some(("cdx-doctor", args[1..].to_vec())),
-        "list" | "active" | "use" | "migrate" | "install" | "uninstall" | "resolve" | "touched"
-        | "last" | "rename" => Some(("codex-account", args.to_vec())),
+        "list" => Some(("cdx-list", args[1..].to_vec())),
+        "active" | "use" | "migrate" | "install" | "uninstall" | "resolve" | "touched" | "last"
+        | "rename" => Some(("codex-account", args.to_vec())),
         _ => None,
     }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ListOptions {
+    json: bool,
+    all: bool,
+}
+
+fn parse_list_args(args: &[String]) -> Result<ListOptions> {
+    let mut options = ListOptions::default();
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" | "help" => {
+                print_list_help();
+                std::process::exit(0);
+            }
+            "--json" => options.json = true,
+            "--all" => options.all = true,
+            value => {
+                bail!("unknown argument: {value}\n  example: cdx list\n  help: cdx list --help")
+            }
+        }
+    }
+    Ok(options)
+}
+
+fn print_list_help() {
+    println!(
+        "\
+cdx list - show saved cdx accounts
+
+Usage:
+  cdx list [--json] [--all]
+
+Options:
+  --json  Output machine-readable account rows
+  --all   Include quarantined, free-tier, and imported saved accounts"
+    );
+}
+
+fn run_list(env: &Env, options: &ListOptions) -> Result<i32> {
+    let accounts = if options.all {
+        discover_all(env)?
+    } else {
+        discover(env)?
+    };
+    let active = read_marker(env, ".active_account");
+    let touched = read_marker(env, ".touched_account");
+    let rows = accounts
+        .iter()
+        .map(|account| list_row(account, active.as_deref(), touched.as_deref()))
+        .collect::<Vec<_>>();
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+    } else {
+        print_list_rows(&rows);
+    }
+    Ok(0)
+}
+
+#[derive(Debug, serde::Serialize)]
+struct ListRow {
+    account: String,
+    email: String,
+    plan: String,
+    state: String,
+    markers: Vec<String>,
+    last_plan_seen_at: String,
+}
+
+fn list_row(account: &Account, active: Option<&str>, touched: Option<&str>) -> ListRow {
+    let metadata = &account.metadata;
+    let quarantine_reason = metadata.quarantine_reason.trim();
+    let plan = if metadata.lane_key.trim().is_empty() {
+        "unknown"
+    } else {
+        metadata.lane_key.trim()
+    }
+    .to_string();
+    let mut markers = Vec::new();
+    if active == Some(account.key.as_str()) {
+        markers.push("active".to_string());
+    }
+    if touched == Some(account.key.as_str()) {
+        markers.push("touched".to_string());
+    }
+    ListRow {
+        account: account.key.clone(),
+        email: metadata.email.trim().to_string(),
+        plan,
+        state: if quarantine_reason.is_empty() {
+            "usable".to_string()
+        } else {
+            format!("quarantined:{quarantine_reason}")
+        },
+        markers,
+        last_plan_seen_at: metadata.last_plan_seen_at.trim().to_string(),
+    }
+}
+
+fn print_list_rows(rows: &[ListRow]) {
+    if rows.is_empty() {
+        println!("No usable cdx accounts found.");
+        println!(
+            "Run `cdx login` to add one, or `cdx list --all` to include quarantined accounts."
+        );
+        return;
+    }
+    println!(
+        "{:<24}  {:<32}  {:<10}  {:<28}  markers",
+        "account", "email", "plan", "state"
+    );
+    for row in rows {
+        println!(
+            "{:<24}  {:<32}  {:<10}  {:<28}  {}",
+            row.account,
+            empty_dash(&row.email),
+            empty_dash(&row.plan),
+            row.state,
+            if row.markers.is_empty() {
+                "-".to_string()
+            } else {
+                row.markers.join(",")
+            }
+        );
+    }
+}
+
+fn empty_dash(value: &str) -> &str {
+    if value.trim().is_empty() { "-" } else { value }
+}
+
+fn read_marker(env: &Env, marker: &str) -> Option<String> {
+    std::fs::read_to_string(env.accounts_root.join(marker))
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 fn parse_doctor_args(args: &[String]) -> Result<bool> {
@@ -305,7 +448,7 @@ mod tests {
     fn cdx_management_commands_route_to_account_helper() {
         assert_eq!(
             cdx_subcommand_helper(&args(&["list"])),
-            Some(("codex-account", args(&["list"])))
+            Some(("cdx-list", args(&[])))
         );
         assert_eq!(
             cdx_subcommand_helper(&args(&["active"])),
@@ -315,6 +458,18 @@ mod tests {
             cdx_subcommand_helper(&args(&["migrate"])),
             Some(("codex-account", args(&["migrate"])))
         );
+    }
+
+    #[test]
+    fn cdx_list_args_parse_native_options() {
+        assert_eq!(
+            parse_list_args(&args(&["--json", "--all"])).unwrap(),
+            ListOptions {
+                json: true,
+                all: true
+            }
+        );
+        assert!(parse_list_args(&args(&["--old-quota"])).is_err());
     }
 
     #[test]

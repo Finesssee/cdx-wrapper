@@ -41,5 +41,6 @@ The shared-auth runtime no longer builds or uses the old selector stack:
   Rust binaries
 
 The remaining `codex-account` binary is an internal compatibility/control-plane
-helper for install, migration, and simple account metadata commands exposed
-through `cdx`.
+helper for install, migration, and account mutation commands exposed through
+`cdx`. `cdx list` is native so it reports the current shared-CLI model directly
+instead of old quota/proxy wording.

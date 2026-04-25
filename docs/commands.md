@@ -71,7 +71,7 @@ semantics.
 | command | behavior |
 |---|---|
 | `cdx migrate` | one-time auth-only import from legacy `~/.codex-cdx` |
-| `cdx list` | list stored Codex accounts |
+| `cdx list [--json] [--all]` | native account list with account, email, plan, state, and active/touched markers; `--all` includes quarantined/free/imported saved accounts |
 | `cdx active` | print current active Codex account |
 | `cdx use <account>` | activate an account by copying only its `auth.json` into `~/.codex-cli/auth.json` |
 | `cdx doctor [--json]` | textual health report / structured output |
