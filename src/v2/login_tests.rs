@@ -138,6 +138,22 @@ fn same_login_identity_distinguishes_known_workspaces() {
 }
 
 #[test]
+fn same_login_identity_distinguishes_conflicting_account_ids() {
+    let left = auth_identity(&auth(
+        "chatgpt.com.p2063@southernwind.xyz",
+        "acct-paid",
+        "user-same",
+    ));
+    let right = auth_identity(&auth(
+        "chatgpt.com.p2063@southernwind.xyz",
+        "acct-free",
+        "user-same",
+    ));
+
+    assert!(!same_login_identity(&left, &right));
+}
+
+#[test]
 fn resolve_account_label_scopes_auto_collision_by_workspace() {
     let env = test_env("workspace-collision");
     let base_auth = auth_with_workspace(
@@ -171,6 +187,38 @@ fn resolve_account_label_scopes_auto_collision_by_workspace() {
     .unwrap();
 
     assert_eq!(label, "chatgpt-com-p2063-team-beta-org-g-beta");
+}
+
+#[test]
+fn resolve_account_label_scopes_same_email_conflicting_account_id() {
+    let env = test_env("same-email-account-collision");
+    let base_auth = auth(
+        "chatgpt.com.p2063@southernwind.xyz",
+        "acct-paid",
+        "user-same",
+    );
+    let base_account = env.accounts_root.join("chatgpt-com-p2063/.codex/auth.json");
+    fs::create_dir_all(base_account.parent().unwrap()).unwrap();
+    fs::write(&base_account, serde_json::to_vec(&base_auth).unwrap()).unwrap();
+
+    let next_identity = auth_identity(&auth(
+        "chatgpt.com.p2063@southernwind.xyz",
+        "acct-free",
+        "user-same",
+    ));
+    let label = resolve_account_label(
+        &env,
+        None,
+        &next_identity,
+        &LoginPlan {
+            plan_type: "free".to_string(),
+            lane_key: "free".to_string(),
+            email: Some("chatgpt.com.p2063@southernwind.xyz".to_string()),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(label, "chatgpt-com-p2063-free");
 }
 
 #[test]
@@ -276,6 +324,7 @@ printf '%s\n' '{"auth_mode":"chatgpt","agent_identity":{"email":"Alice@example.c
     );
     let metadata = fs::read_to_string(env.accounts_root.join("alice/.codex-account.json")).unwrap();
     assert!(metadata.contains("\"auth_source\": \"fresh_login\""));
+    assert!(metadata.contains("\"identity_key\": \"account:acct-alice\""));
     assert!(metadata.contains("\"lane_key\": \"plus\""));
     assert!(metadata.contains("\"last_known_plan_type\": \"pro\""));
     assert!(!metadata.contains("refresh_token"));

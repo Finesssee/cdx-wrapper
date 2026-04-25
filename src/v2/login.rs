@@ -765,6 +765,11 @@ fn same_login_identity(left: &AuthIdentity, right: &AuthIdentity) -> bool {
     {
         return false;
     }
+    if let (Some(left_account), Some(right_account)) = (&left.account_id, &right.account_id)
+        && left_account != right_account
+    {
+        return false;
+    }
     for (left_value, right_value) in [
         (&left.chatgpt_user_id, &right.chatgpt_user_id),
         (&left.email, &right.email),
@@ -1030,6 +1035,7 @@ fn write_metadata(
         "account_id".to_string(),
         json!(identity.account_id.clone().unwrap_or_default()),
     );
+    object.insert("identity_key".to_string(), json!(identity_key(identity)));
     object.insert(
         "chatgpt_user_id".to_string(),
         json!(identity.chatgpt_user_id.clone().unwrap_or_default()),
@@ -1123,12 +1129,32 @@ impl AuthIdentity {
     }
 
     fn identity_suffix(&self) -> String {
-        self.chatgpt_user_id
+        self.account_id
             .as_deref()
             .map(suffix_label)
-            .or_else(|| self.account_id.as_deref().map(suffix_label))
+            .or_else(|| self.chatgpt_user_id.as_deref().map(suffix_label))
             .unwrap_or_else(|| format!("account-{}", self.fingerprint_suffix()))
     }
+}
+
+fn identity_key(identity: &AuthIdentity) -> String {
+    identity
+        .account_id
+        .as_deref()
+        .map(|value| format!("account:{value}"))
+        .or_else(|| {
+            identity
+                .chatgpt_user_id
+                .as_deref()
+                .map(|value| format!("user:{value}"))
+        })
+        .or_else(|| {
+            identity
+                .email
+                .as_deref()
+                .map(|value| format!("email:{value}"))
+        })
+        .unwrap_or_else(|| format!("auth:{}", identity.fingerprint_suffix()))
 }
 
 #[cfg(test)]
