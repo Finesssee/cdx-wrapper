@@ -1,3 +1,6 @@
+use std::io::IsTerminal;
+use std::io::Write;
+
 use anyhow::{Result, bail};
 
 use cdx_wrapper::v2::{
@@ -7,7 +10,7 @@ use cdx_wrapper::v2::{
 
 fn main() -> Result<()> {
     let env = Env::load();
-    let options = parse_args(std::env::args().skip(1).collect())?;
+    let options = choose_login_mode(parse_args(std::env::args().skip(1).collect())?)?;
     let result = run_login(&env, options)?;
     if result.created {
         println!("Saved account as: {}", result.account);
@@ -15,6 +18,42 @@ fn main() -> Result<()> {
         println!("Updated account from fresh login: {}", result.account);
     }
     Ok(())
+}
+
+fn choose_login_mode(mut options: LoginOptions) -> Result<LoginOptions> {
+    if options.manual_callback
+        || !options.codex_login_args.is_empty()
+        || !std::io::stdin().is_terminal()
+    {
+        return Ok(options);
+    }
+
+    eprintln!("Choose Codex login method:");
+    eprintln!("  1) Native browser login");
+    eprintln!("  2) Native device-code login");
+    eprintln!("  3) Manual callback URL fallback");
+    eprint!("Login method [1]: ");
+    std::io::stderr().flush()?;
+
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input)?;
+    apply_login_mode_selection(&mut options, input.trim())?;
+    Ok(options)
+}
+
+fn apply_login_mode_selection(options: &mut LoginOptions, selection: &str) -> Result<()> {
+    match selection {
+        "" | "1" | "browser" | "native" | "native-browser" => Ok(()),
+        "2" | "device" | "device-code" | "device-auth" => {
+            options.codex_login_args.push("--device".to_string());
+            Ok(())
+        }
+        "3" | "manual" | "manual-callback" | "fallback" | "fallback-url" => {
+            options.manual_callback = true;
+            Ok(())
+        }
+        value => bail!("unknown login method: {value}"),
+    }
 }
 
 fn parse_args(args: Vec<String>) -> Result<LoginOptions> {
@@ -113,5 +152,29 @@ mod tests {
             "--device".to_string(),
         ]);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn apply_login_mode_selection_defaults_to_native_browser() {
+        let mut options = LoginOptions::default();
+        apply_login_mode_selection(&mut options, "").unwrap();
+        assert!(!options.manual_callback);
+        assert!(options.codex_login_args.is_empty());
+    }
+
+    #[test]
+    fn apply_login_mode_selection_can_choose_device() {
+        let mut options = LoginOptions::default();
+        apply_login_mode_selection(&mut options, "2").unwrap();
+        assert!(!options.manual_callback);
+        assert_eq!(options.codex_login_args, vec!["--device"]);
+    }
+
+    #[test]
+    fn apply_login_mode_selection_can_choose_manual_callback() {
+        let mut options = LoginOptions::default();
+        apply_login_mode_selection(&mut options, "3").unwrap();
+        assert!(options.manual_callback);
+        assert!(options.codex_login_args.is_empty());
     }
 }
