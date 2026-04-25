@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
@@ -60,12 +61,12 @@ pub fn run_login(env: &Env, options: LoginOptions) -> Result<LoginResult> {
 
     let temp_home = create_temp_login_home(env)?;
     let result = run_login_capture(env, &temp_home, &options);
-    let cleanup = fs::remove_dir_all(&temp_home);
+    let cleanup = cleanup_temp_login_home(&temp_home);
     match (result, cleanup) {
         (Ok(result), Ok(())) => Ok(result),
         (Ok(result), Err(err)) => {
             eprintln!(
-                "cdxlogin: warning: failed to remove temp login home {}: {err}",
+                "cdxlogin: warning: temp login home was left at {}: {err}",
                 temp_home.display()
             );
             Ok(result)
@@ -221,6 +222,28 @@ fn create_temp_login_home(env: &Env) -> Result<PathBuf> {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     }
     Ok(dir)
+}
+
+fn cleanup_temp_login_home(path: &Path) -> Result<()> {
+    let mut last_error = None;
+    for attempt in 0..8 {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                last_error = Some(err);
+                std::thread::sleep(Duration::from_millis(40 * (attempt + 1)));
+            }
+        }
+    }
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => {
+            let err = last_error.unwrap_or(err);
+            Err(err).with_context(|| format!("failed to remove {}", path.display()))
+        }
+    }
 }
 
 fn login_command(real_codex: &Path, temp_home: &Path, login_args: &[String]) -> Command {

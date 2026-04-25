@@ -101,6 +101,25 @@ fn create_temp_login_home_is_private_on_unix() {
 }
 
 #[test]
+fn cleanup_temp_login_home_removes_non_empty_tree() {
+    let env = test_env("cleanup");
+    let dir = env.base_home.join("login-temp");
+    fs::create_dir_all(dir.join(".tmp/plugins-clone")).unwrap();
+    fs::write(dir.join("state_5.sqlite-wal"), "wal").unwrap();
+    fs::write(dir.join(".tmp/plugins-clone/file"), "plugin").unwrap();
+
+    cleanup_temp_login_home(&dir).unwrap();
+
+    assert!(!dir.exists());
+}
+
+#[test]
+fn cleanup_temp_login_home_allows_missing_path() {
+    let env = test_env("cleanup-missing");
+    cleanup_temp_login_home(&env.base_home.join("missing")).unwrap();
+}
+
+#[test]
 #[cfg(unix)]
 fn run_login_success_captures_temp_auth_and_activates_shared_auth() {
     let _guard = crate::TEST_ENV_LOCK
