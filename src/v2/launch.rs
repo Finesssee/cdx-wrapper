@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 /// Global child PID for signal forwarding. When cdx-wrapper receives SIGINT/SIGTERM, the
@@ -44,6 +44,15 @@ pub(crate) struct LaunchLock {
     path: PathBuf,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct LaunchLockMetadata {
+    pub pid: Option<u32>,
+    pub account: Option<String>,
+    pub command: Option<String>,
+    pub started_at: Option<String>,
+    pub real_codex: Option<String>,
+}
+
 impl LaunchLock {
     pub(crate) fn acquire(env: &Env, account: &str, command_name: &str) -> Result<Self> {
         let path = env.accounts_root.join(".lock");
@@ -68,6 +77,12 @@ impl LaunchLock {
         file.write_all(b"\n")?;
         Ok(Self { path })
     }
+}
+
+pub(crate) fn active_lock_metadata(env: &Env) -> Option<LaunchLockMetadata> {
+    let path = env.accounts_root.join(".lock");
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 fn create_lock_file(path: &Path) -> io::Result<fs::File> {

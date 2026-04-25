@@ -29,6 +29,10 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
   serializes on the global launch lock, forces file auth, runs a best-effort
   `/status` capture, and caches the result at
   `~/.codex-accounts/<account>/.codex-usage.json`.
+- `cdxusage`: when a live `cdx` session holds the lock for the same active
+  account, refresh app-server usage from the active shared auth instead of
+  returning stale cache; human output now matches native `/status` more closely
+  with percent-left values, Business plan wording, and local reset times.
 - Install layout: `codex-account install` now exposes only `cdx`, `cdxr`,
   `cdxlogin`, `cdxusage`, and `codex-account`; shell init leaves native
   `codex` untouched and clears old in-memory helper aliases/functions.

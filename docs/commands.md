@@ -26,13 +26,15 @@ survive across shell re-sources and stay unlinked from any shell functions.
 
 | command | behavior |
 |---|---|
-| `cdx usage` | active-account Codex app-server rate-limit snapshot |
-| `cdx usage --json` | write the structured cached snapshot shape as JSON |
+| `cdx usage` | active-account Codex app-server rate-limit snapshot with Codex-style percent-left output |
+| `cdx usage --json` | write the structured snapshot shape as JSON |
 
 Usage prefers Codex app-server RPC (`account/read` and
 `account/rateLimits/read`) and falls back to `/status` text only if structured
 RPC fails. It never selects accounts and never blocks `cdx` / `cdxr` when usage
-probing fails.
+probing fails. When a live `cdx` session already holds the lock for the same
+account, `cdx usage` reads fresh app-server limits from the active shared auth
+instead of returning stale cache.
 
 ## Agent-friendly CLI behavior
 

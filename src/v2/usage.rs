@@ -7,14 +7,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use chrono::Utc;
+use chrono::{Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
     Env,
     accounts::discover_all,
-    launch::{LaunchLock, activate_account, reconcile_active_account_auth},
+    launch::{LaunchLock, activate_account, active_lock_metadata, reconcile_active_account_auth},
 };
 use crate::provider_env::scrub_provider_env;
 use crate::resolve_real_codex_bin;
@@ -76,30 +76,46 @@ pub fn run_active_usage(env: &Env, json: bool) -> Result<i32> {
             print_snapshot(&snapshot, json)?;
             Ok(if snapshot.error.is_some() { 1 } else { 0 })
         }
-        Err(_) => {
-            if let Some(mut snapshot) = read_cache(env, &account) {
-                snapshot.stale = true;
-                snapshot.stale_reason = Some("cdx session is active".to_string());
-                if !snapshot.rate_limits.is_empty() {
-                    snapshot.raw_summary = Some(render_snapshot_summary(&snapshot));
-                }
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&snapshot)?);
-                } else {
-                    println!(
-                        "{}",
-                        snapshot
-                            .raw_summary
-                            .as_deref()
-                            .unwrap_or("usage unavailable while cdx session is active")
-                    );
-                    println!("stale: cdx session is active");
-                }
-                return Ok(0);
-            }
-            bail!("usage unavailable while cdx session is active");
-        }
+        Err(_) => run_usage_while_locked(env, &account, json),
     }
+}
+
+fn run_usage_while_locked(env: &Env, account: &str, json: bool) -> Result<i32> {
+    if lock_belongs_to_account(env, account)
+        && let Ok(snapshot) = capture_current_shared_usage(account)
+    {
+        write_cache(env, account, &snapshot)?;
+        print_snapshot(&snapshot, json)?;
+        return Ok(if snapshot.error.is_some() { 1 } else { 0 });
+    }
+
+    if let Some(mut snapshot) = read_cache(env, account) {
+        snapshot.stale = true;
+        snapshot.stale_reason = Some("cdx session is active".to_string());
+        if !snapshot.rate_limits.is_empty() {
+            snapshot.raw_summary = Some(render_snapshot_summary(&snapshot));
+        }
+        if json {
+            println!("{}", serde_json::to_string_pretty(&snapshot)?);
+        } else {
+            println!(
+                "{}",
+                snapshot
+                    .raw_summary
+                    .as_deref()
+                    .unwrap_or("usage unavailable while cdx session is active")
+            );
+            println!("stale: cdx session is active");
+        }
+        return Ok(0);
+    }
+    bail!("usage unavailable while cdx session is active");
+}
+
+fn lock_belongs_to_account(env: &Env, account: &str) -> bool {
+    active_lock_metadata(env)
+        .and_then(|metadata| metadata.account)
+        .is_some_and(|locked_account| locked_account == account)
 }
 
 fn capture_usage(env: &Env, account_key: &str) -> Result<UsageSnapshot> {
@@ -112,7 +128,7 @@ fn capture_usage(env: &Env, account_key: &str) -> Result<UsageSnapshot> {
 
     let captured_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
-    match run_app_server_usage(env) {
+    match run_app_server_usage() {
         Ok(report) => {
             let raw_summary = render_app_server_summary(&report);
             Ok(UsageSnapshot {
@@ -168,6 +184,26 @@ fn capture_usage(env: &Env, account_key: &str) -> Result<UsageSnapshot> {
     }
 }
 
+fn capture_current_shared_usage(account_key: &str) -> Result<UsageSnapshot> {
+    let captured_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let report = run_app_server_usage()?;
+    let raw_summary = render_app_server_summary(&report);
+    Ok(UsageSnapshot {
+        schema_version: 2,
+        account: account_key.to_string(),
+        source: "app_server_rpc".to_string(),
+        captured_at,
+        stale: false,
+        stale_reason: None,
+        account_identity: report.account_identity,
+        rate_limits: report.rate_limits,
+        credits: report.credits,
+        raw_summary: Some(raw_summary),
+        error: None,
+        fallback_error: None,
+    })
+}
+
 #[derive(Debug, Clone, Default)]
 struct AppServerUsageReport {
     account_identity: Option<UsageAccountIdentity>,
@@ -175,14 +211,13 @@ struct AppServerUsageReport {
     credits: Option<Value>,
 }
 
-fn run_app_server_usage(env: &Env) -> Result<AppServerUsageReport> {
+fn run_app_server_usage() -> Result<AppServerUsageReport> {
     let codex = resolve_real_codex_bin()
         .or_else(|| which::which("codex").ok())
         .context("failed to locate codex")?;
     let mut command = Command::new(codex);
     scrub_provider_env(&mut command);
     command
-        .env("HOME", &env.base_home)
         .env_remove("CODEX_HOME")
         .env_remove("CODEX_SQLITE_HOME")
         .arg("-c")
@@ -442,24 +477,10 @@ fn render_summary(
             .or(limit.limit_id.as_deref())
             .unwrap_or("codex");
         if let Some(primary) = &limit.primary {
-            let mut line = format!("{label} primary");
-            if let Some(percent) = primary.used_percent {
-                line.push_str(&format!(": {}% used", render_percent(percent)));
-            }
-            if let Some(resets_at) = &primary.resets_at {
-                line.push_str(&format!(", resets at {resets_at}"));
-            }
-            lines.push(line);
+            lines.push(render_window_line(label, "primary", primary));
         }
         if let Some(secondary) = &limit.secondary {
-            let mut line = format!("{label} secondary");
-            if let Some(percent) = secondary.used_percent {
-                line.push_str(&format!(": {}% used", render_percent(percent)));
-            }
-            if let Some(resets_at) = &secondary.resets_at {
-                line.push_str(&format!(", resets at {resets_at}"));
-            }
-            lines.push(line);
+            lines.push(render_window_line(label, "secondary", secondary));
         }
         if let Some(reached) = &limit.rate_limit_reached_type {
             lines.push(format!("{label} reached: {reached}"));
@@ -477,6 +498,40 @@ fn display_plan_type(plan: &str) -> &str {
     match plan {
         "team" => "Business",
         value => value,
+    }
+}
+
+fn render_window_line(label: &str, slot: &str, window: &UsageRateWindow) -> String {
+    let display_label = display_limit_label(label, slot, window.window_duration_mins);
+    let mut line = display_label.to_string();
+    if let Some(percent) = window.remaining_percent {
+        line.push_str(&format!(": {}% left", render_percent(percent)));
+    } else if let Some(percent) = window.used_percent {
+        line.push_str(&format!(": {}% used", render_percent(percent)));
+    }
+    if let Some(reset) = render_reset_time(window.resets_at_unix) {
+        line.push_str(&format!(" (resets {reset})"));
+    } else if let Some(resets_at) = &window.resets_at {
+        line.push_str(&format!(" (resets {resets_at})"));
+    }
+    line
+}
+
+fn display_limit_label(label: &str, slot: &str, window_minutes: Option<i64>) -> String {
+    match window_minutes {
+        Some(300) => "5h limit".to_string(),
+        Some(10080) => "Weekly limit".to_string(),
+        _ => format!("{label} {slot}"),
+    }
+}
+
+fn render_reset_time(epoch_seconds: Option<i64>) -> Option<String> {
+    let reset = Local.timestamp_opt(epoch_seconds?, 0).single()?;
+    let now = Local::now();
+    if reset.date_naive() == now.date_naive() {
+        Some(reset.format("%H:%M").to_string())
+    } else {
+        Some(reset.format("%H:%M on %-d %b").to_string())
     }
 }
 
@@ -731,6 +786,40 @@ mod tests {
     }
 
     #[test]
+    fn render_summary_uses_codex_status_style_labels() {
+        let summary = render_summary(
+            Some(&UsageAccountIdentity {
+                auth_mode: Some("chatgpt".to_string()),
+                email: Some("alice@example.com".to_string()),
+                plan_type: Some("team".to_string()),
+            }),
+            &[UsageRateLimit {
+                limit_id: Some("codex".to_string()),
+                primary: Some(UsageRateWindow {
+                    used_percent: Some(0.0),
+                    remaining_percent: Some(100.0),
+                    window_duration_mins: Some(300),
+                    resets_at_unix: Some(1_775_167_629),
+                    ..UsageRateWindow::default()
+                }),
+                secondary: Some(UsageRateWindow {
+                    used_percent: Some(42.0),
+                    remaining_percent: Some(58.0),
+                    window_duration_mins: Some(10080),
+                    resets_at_unix: Some(1_775_500_000),
+                    ..UsageRateWindow::default()
+                }),
+                ..UsageRateLimit::default()
+            }],
+            None,
+        );
+
+        assert!(summary.contains("Plan: Business"));
+        assert!(summary.contains("5h limit: 100% left"));
+        assert!(summary.contains("Weekly limit: 58% left"));
+    }
+
+    #[test]
     #[cfg(unix)]
     fn active_usage_prefers_app_server_rpc_and_caches_structured_limits() {
         let _guard = crate::TEST_ENV_LOCK
@@ -780,6 +869,63 @@ printf '%s\n' 'Plan: Pro' '5h limit: 10% used' 'resets in 1h'
         let cache = fs::read_to_string(env.accounts_root.join("alice/.codex-usage.json")).unwrap();
         assert!(cache.contains(r#""source": "app_server_rpc""#));
         assert!(cache.contains(r#""used_percent": 10.0"#));
+        assert!(cache.contains("alice@example.com"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn active_usage_refreshes_live_when_same_account_lock_is_held() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let env = test_env("same-lock");
+        fs::create_dir_all(&env.accounts_root).unwrap();
+        fs::write(env.accounts_root.join(".active_account"), "alice\n").unwrap();
+        fs::write(
+            env.accounts_root.join(".lock"),
+            format!(
+                r#"{{
+                  "pid": {},
+                  "account": "alice",
+                  "command": "cdx",
+                  "started_at": "2026-04-25T00:00:00Z"
+                }}"#,
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        let fake_codex = env.base_home.join("fake-bin/codex");
+        write_executable(
+            &fake_codex,
+            r#"#!/bin/sh
+set -eu
+if [ "${*#*app-server}" != "$*" ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+      *'"method":"account/read"'*) printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt","email":"alice@example.com","planType":"team"}}}' ;;
+      *'"method":"account/rateLimits/read"'*) printf '%s\n' '{"id":3,"result":{"rateLimitsByLimitId":{"codex":{"limitId":"codex","planType":"team","primary":{"usedPercent":1,"windowDurationMins":300,"resetsAt":1775167629},"secondary":{"usedPercent":2,"windowDurationMins":10080,"resetsAt":1775500000}}}}}' ;;
+    esac
+  done
+  exit 0
+fi
+exit 1
+"#,
+        );
+        let previous = std::env::var_os("REAL_CODEX_BIN");
+        unsafe {
+            std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+        }
+        let code = run_active_usage(&env, true).unwrap();
+        match previous {
+            Some(value) => unsafe { std::env::set_var("REAL_CODEX_BIN", value) },
+            None => unsafe { std::env::remove_var("REAL_CODEX_BIN") },
+        }
+
+        assert_eq!(code, 0);
+        let cache = fs::read_to_string(env.accounts_root.join("alice/.codex-usage.json")).unwrap();
+        assert!(cache.contains(r#""stale": false"#) || !cache.contains(r#""stale""#));
+        assert!(cache.contains(r#""remaining_percent": 99.0"#));
         assert!(cache.contains("alice@example.com"));
     }
 }
