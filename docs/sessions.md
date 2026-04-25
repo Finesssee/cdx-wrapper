@@ -7,42 +7,39 @@ There are three shapes:
 - **`cdx`** — fast manual account picker, then launch.
 - **`cdx resume [session-id-or-thread-name]`** — pick account first, then
   native Codex resume.
-- **`cdxr [session-id-or-thread-name]`** — smart resume.
+- **`cdxr [session-id-or-thread-name]`** — account-selected native resume.
 - **`codex resume ...`** — native command surface, still routed through the
   wrapper's auth layer in normal shells.
 
-### Smart-resume precedence
+### Account selection precedence
 
-`cdxr` takes the fastest safe path:
+`cdx` and `cdxr` choose the account in this order:
 
-1. pinned session account, if the target is a known session pin
-2. healthy active account (only when it has a verified `OK/WARN` cached
-   state)
-3. best cached sibling lane for the same identity when one exists as a real
-   saved root
-4. best verified cached `OK/WARN` account globally
-5. picker, only when quota truth is too weak or too weakly matched
+1. `--account <name>`
+2. `CDX_ACCOUNT`
+3. `.active_account`
+4. `.touched_account`
+5. the only account, when exactly one exists
+6. interactive picker
 
 Named session targets (e.g. `cdxr weekly-review`) resolve against the
 shared session index first, so the wrapper jumps straight to the real
 session id instead of making Codex do a slower fuzzy search after account
 selection.
 
-When `cdxr` falls back to the picker and you choose a different account,
-that selection is promoted to the global active account immediately before
-the resume handoff, so fresh terminals follow it too.
+The selected account is promoted to the global active account immediately
+before the resume handoff, so fresh terminals follow it too.
 
 ## Session auth pinning
 
-Sessions can be pinned to a specific account independently from the active
-account. `cdxr <session>` checks that pin first. After a resume or normal
-wrapped Codex run exits, the latest touched session is auto-pinned back to
-the account that ran it, so future resumes keep following the same auth
-choice.
+The current `cdx` / `cdxr` launch path does not route by session pin. Sessions
+are shared globally under `~/.codex`, and `cdxr <target>` only resolves the
+target to a native Codex session id before launching `codex resume` with the
+selected account.
 
 `cdxsessions` shows the shared session list with thread names next to exact
-ids plus the pinned-account label. Inside `cdxpanel`, `R` prompts for a
-session id and resumes the selected account into it.
+ids. Inside `cdxpanel`, `R` prompts for a session id and resumes the selected
+account into it.
 
 ## Session name backfill
 
@@ -75,10 +72,9 @@ session-sync jobs pile up and race on shared state files.
 
 ## Rollout path normalization
 
-Wrapped Codex launches normalize shared rollout paths back to the global
-`~/.codex/sessions/...` root before and after launch. That keeps the shared
-state DB from accumulating account-local symlink paths and cuts down on
-slow native resume read-repair churn.
+Wrapped `cdx` / `cdxr` launches keep the real `~/.codex` as the runtime home,
+so session rollouts already land under the shared
+`~/.codex/sessions/...` root.
 
 ## Stale helper cleanup
 

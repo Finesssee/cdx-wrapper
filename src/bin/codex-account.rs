@@ -1302,6 +1302,7 @@ mod tests {
 
     #[test]
     fn resolve_account_requires_lane_suffix_for_ambiguous_label() {
+        let _guard = env_lock();
         let env = test_env("resolve-account-lanes");
         write_test_account(
             &env,
@@ -2978,8 +2979,7 @@ mod tests {
             launch::maybe_start_quota_prewarm(&env).expect("start prewarm"),
             "stale cache should trigger background warm"
         );
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        let first = fs::read_to_string(&marker).expect("read prewarm marker");
+        let first = wait_for_file_contents(&marker).expect("read prewarm marker");
         assert!(
             first.contains("--all --json"),
             "unexpected prewarm args: {first}"
@@ -2989,7 +2989,7 @@ mod tests {
             !launch::maybe_start_quota_prewarm(&env).expect("throttled prewarm"),
             "repeat call should throttle while the recent attempt is still warm"
         );
-        let second = fs::read_to_string(&marker).expect("read throttled marker");
+        let second = wait_for_file_contents(&marker).expect("read throttled marker");
         assert_eq!(first, second, "throttled call should not spawn again");
 
         unsafe {
@@ -3028,8 +3028,7 @@ mod tests {
                 .expect("start runtime cleanup"),
             "first launch should start background runtime cleanup"
         );
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        let first = fs::read_to_string(&marker).expect("read runtime cleanup marker");
+        let first = wait_for_file_contents(&marker).expect("read runtime cleanup marker");
         assert!(
             first.contains("runtime-cleanup --quiet"),
             "unexpected runtime cleanup args: {first}"
@@ -3040,11 +3039,28 @@ mod tests {
                 .expect("throttled runtime cleanup"),
             "repeat call should throttle while cleanup is still warm"
         );
-        let second = fs::read_to_string(&marker).expect("read throttled runtime cleanup marker");
+        let second =
+            wait_for_file_contents(&marker).expect("read throttled runtime cleanup marker");
         assert_eq!(
             first, second,
             "throttled runtime cleanup should not spawn a second process"
         );
+    }
+
+    fn wait_for_file_contents(path: &Path) -> std::io::Result<String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            match fs::read_to_string(path) {
+                Ok(contents) => return Ok(contents),
+                Err(err) if std::time::Instant::now() < deadline => {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        return Err(err);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     #[test]

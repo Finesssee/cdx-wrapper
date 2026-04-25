@@ -6,28 +6,30 @@ together. It is intentionally short; specifics live next to the code.
 ## High-level shape
 
 `cdx-wrapper` sits between your shell and the real `codex` / `droid` binaries.
-In a wrapped shell, plain `codex` is routed through `codex-account`, which
-selects the right account, mirrors its auth into place, and then execs the real
-`codex`. The same pattern applies to `droid` via `droid-account`.
+In a wrapped shell, `cdx` / `cdxr` select the right account, mirror only its
+`auth.json` into shared `~/.codex/auth.json`, and then spawn the real `codex`
+with file-backed auth forced. The same broad wrapper pattern applies to `droid`
+via `droid-account`.
 
 ```
-shell ──► cdx/cdxr/codex ──► codex-account ──► real codex binary
-                              │
-                              ├─ codex-auth      (auth-health probing)
-                              ├─ codex-session   (session pins, cleanup)
-                              └─ cdx-panel       (interactive TUI)
+shell ──► cdx/cdxr ──► shared ~/.codex auth swap ──► real codex binary
+          │
+          ├─ codex-account  (legacy/control-plane commands)
+          ├─ codex-auth     (auth-health probing)
+          ├─ codex-session  (session cleanup/name sync)
+          └─ cdx-panel      (interactive TUI)
 ```
 
 ## Binaries (`src/bin/`)
 
 | Binary           | Role                                                                          |
 | ---------------- | ----------------------------------------------------------------------------- |
-| `codex-account`  | Main front door. Account pick/launch, active/touched state, install/uninstall, app-server websocket bridge, compatibility shims. |
+| `codex-account`  | Control-plane front door. Account metadata, install/uninstall, app-server websocket bridge, compatibility shims. |
 | `codex-auth`     | Real auth-health truth. Runs lightweight `codex exec` probes and classifies accounts (`healthy`, `refresh_token_reused`, `usage_limited`, `expired_or_unauthorized`, `stale_unknown`). |
-| `codex-session`  | Session pins, session-name sync, rollout cleanup, post-run queue worker, wrapper-owned MCP janitor. |
+| `codex-session`  | Session-name sync, rollout cleanup, post-run queue worker, wrapper-owned MCP janitor. |
 | `cdx-panel`      | Keyboard-driven account control panel (ratatui).                              |
 | `droid-account`  | Droid-side equivalent of `codex-account`.                                     |
-| `cdx` / `cdxr`   | Thin launcher shims that delegate to `codex-account`.                         |
+| `cdx` / `cdxr`   | Active Rust launchers. Select an account, serialize auth switching, force file auth, and spawn real Codex. |
 
 ## Library (`src/`)
 
@@ -39,15 +41,17 @@ shell ──► cdx/cdxr/codex ──► codex-account ──► real codex bina
 - `v2/` — the account selection subsystem:
   - `accounts.rs` — identity/lane model, dedup, canonical lane ranking.
   - `selector.rs` — quota-aware candidate scoring and selection.
-  - `sessions.rs` — shared session index and per-session account pinning.
+  - `sessions.rs` — shared session index and target resolution.
   - `cliproxy.rs` — parsing of `cli-proxy-plus` and `~/.cli-proxy-api` exports.
-  - `launch.rs` — wrapper-managed process spawn and env scrubbing.
+  - `launch.rs` — shared-home auth activation, process locking, writeback, and env scrubbing.
   - `app_server_usage.rs`, `process_usage.rs`, `activity.rs` — live usage signals.
 
 ## Storage layout
 
-- `~/.codex` — shared Codex state (sessions, index, config).
-- `~/.codex-accounts/<account>/` — per-account auth root.
+- `~/.codex` — shared Codex state (auth currently active, sessions, index, config, skills, cache, logs).
+- `~/.codex-accounts/<account>/.codex/auth.json` — per-account Codex auth snapshot.
+- `~/.codex-accounts/.lock` — global launch lock held for the full child Codex process.
+- `~/.codex-accounts/.recovered/` — auth files recovered after identity mismatches.
 - `~/.droid-accounts/<account>/` — per-account Droid root.
 - `~/.cache/codex-account-tracking/app-server/` — wrapper-owned app-server
   probe and instance ledger cache (configurable via `CODEX_APP_SERVER_CACHE_DIR`).
@@ -60,8 +64,8 @@ Three distinct "resume"s exist on purpose:
 
 1. `cdx` — fast account picker, then launch.
 2. `cdx resume [target]` — pick account first, then native Codex resume.
-3. `cdxr [target]` — smart resume: pinned session account → healthy active
-   account → best cached sibling lane → picker fallback.
+3. `cdxr [target]` — resolve the optional target against the shared session
+   index, select an account, then run native `codex resume`.
 
 The native `codex resume ...` surface still works but is routed through the
 wrapper's auth layer in wrapped shells.

@@ -247,7 +247,7 @@ pub(super) fn build_app_server_usage_report(
                 right.account.to_ascii_lowercase(),
             ))
     });
-    unassigned_discovered.sort_by(|left, right| left.pid.cmp(&right.pid));
+    unassigned_discovered.sort_by_key(|row| row.pid);
 
     let summary = AppServerUsageSummary {
         account_count: accounts.len(),

@@ -20,7 +20,7 @@ source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
 
 cdxlogin                      # log a new Codex account into the wrapper
 cdx                           # account picker → launch Codex under the selected account
-cdxr weekly-review            # smart-resume: pinned → healthy active → cached → picker
+cdxr weekly-review            # resolve a session target, then run codex resume
 cdxpanel                      # full keyboard-driven account panel
 ```
 
@@ -28,8 +28,25 @@ cdxpanel                      # full keyboard-driven account panel
 
 - keep only `auth.json` per account
 - share the rest of the Codex state globally under `~/.codex`
+- force Codex file auth for wrapper-managed launches
+- serialize wrapper-managed launches while `~/.codex/auth.json` is active
 - track `active` and `touched` accounts separately
 - make the shell commands easy to remember with the `cdx*` family
+
+## Launch contract
+
+`cdx` and `cdxr` swap only `~/.codex/auth.json`. Normal launches do not set
+`CODEX_HOME`, so `config.toml`, `AGENTS.md`, sessions, skills, logs, cache, and
+history stay shared under the real `~/.codex`.
+
+Every wrapper-managed Codex invocation adds:
+
+```bash
+-c 'cli_auth_credentials_store="file"'
+```
+
+The wrapper holds a global lock for the full child Codex process. A second
+`cdx` / `cdxr` launch is blocked instead of racing the shared auth file.
 
 ## Status
 
@@ -63,8 +80,8 @@ Topic-level docs live in [`docs/`](docs/):
   dedup, cli-proxy imports, auth probe, owner/hot lineage
 - [`docs/quota.md`](docs/quota.md) — picker quota states, cache evidence
   tiers, stale-cache behavior, usage boards
-- [`docs/sessions.md`](docs/sessions.md) — resume shapes, session pins,
-  name backfill, post-run queue, rollout normalization
+- [`docs/sessions.md`](docs/sessions.md) — resume shapes, account selection,
+  name backfill, post-run queue, rollout storage
 - [`docs/runtime.md`](docs/runtime.md) — app-server wrapping, websocket
   bridge, MCP janitor, doctor/audit runtime columns
 - [`docs/droid.md`](docs/droid.md) — Droid wrapper storage model and

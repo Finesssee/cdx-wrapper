@@ -13,7 +13,7 @@ use cdx_wrapper::v2::{
     Env,
     accounts::discover_all,
     cliproxy::UsageSnapshot,
-    launch::{activate_account, persist_runtime_auth, resolve_launch_codex_home},
+    launch::{activate_account, persist_runtime_auth},
     selector::{build_candidates, select_account},
 };
 use tempfile::TempDir;
@@ -70,14 +70,12 @@ fn make_account(env: &Env, key: &str, auth_token: &str) {
 ///   1. Two mock accounts are created with distinct initial auth tokens.
 ///   2. discover_all finds both; build_candidates + select_account picks one.
 ///   3. The selected account is activated (shared auth updated).
-///   4. resolve_launch_codex_home derives an account-scoped CODEX_HOME — must contain account key.
-///   5. A simulated token refresh writes a new auth.json inside the managed CODEX_HOME.
+///   4. A simulated token refresh writes a new auth.json into shared `~/.codex/auth.json`.
 ///   6. persist_runtime_auth performs the real writeback step.
 ///   7. Invariants checked:
-///      - CODEX_HOME path contains the selected account's key.
 ///      - The selected account's snapshot holds the refreshed token.
 ///      - The non-selected account's snapshot is unchanged.
-///      - The two CODEX_HOME paths are disjoint (no shared state).
+///      - No managed per-account CODEX_HOME is required for writeback.
 #[test]
 fn test_full_launch_cycle_preserves_isolation_invariants() {
     let tmp = TempDir::new().expect("tempdir");
@@ -121,56 +119,17 @@ fn test_full_launch_cycle_preserves_isolation_invariants() {
         "shared auth should contain selected account's token after activation; got: {shared_auth_content}"
     );
 
-    // 4. Derive and validate CODEX_HOME for selected account using real production API.
-    let codex_home_a = resolve_launch_codex_home(&env, &account_a.key)
-        .expect("resolve_launch_codex_home")
-        .expect("codex home path");
-    assert!(
-        codex_home_a
-            .components()
-            .any(|c| c.as_os_str() == account_a.key.as_str()),
-        "CODEX_HOME {codex_home_a:?} must contain account key '{}'",
-        account_a.key
-    );
-
-    // Derive CODEX_HOME for other account — must be distinct.
-    let codex_home_b = resolve_launch_codex_home(&env, &other_key)
-        .expect("resolve_launch_codex_home for other")
-        .expect("other codex home");
-    assert_ne!(
-        codex_home_a, codex_home_b,
-        "each account must have a distinct CODEX_HOME"
-    );
-    // Neither is a prefix of the other (no shared state root).
-    assert!(
-        !codex_home_a.starts_with(&codex_home_b) && !codex_home_b.starts_with(&codex_home_a),
-        "CODEX_HOME paths must be fully disjoint"
-    );
-
-    // 5. Simulate token refresh: write a new auth.json inside selected account's CODEX_HOME.
-    //
-    // IMPORTANT: resolve_launch_codex_home creates auth.json in the managed home as a symlink
-    // to the account snapshot.  Writing *through* that symlink would pre-mutate the account
-    // snapshot and make persist_runtime_auth a no-op — the assertions would then pass even if
-    // persist_runtime_auth were removed.
-    //
-    // Instead, we remove the symlink and create a real runtime-local auth file.  Now the
-    // account snapshot still holds the original token, so only persist_runtime_auth can
-    // produce the refreshed token in the snapshot — meaning the assertions below would fail
-    // if persist_runtime_auth were broken or removed.
+    // 4. Simulate token refresh in the shared Codex home. Normal cdx/cdxr launches no longer set
+    // CODEX_HOME, so upstream Codex writes refreshed file auth to ~/.codex/auth.json.
     let refreshed_token = "token-selected-refreshed";
-    let runtime_auth = codex_home_a.join("auth.json");
-    if runtime_auth.is_symlink() || runtime_auth.exists() {
-        fs::remove_file(&runtime_auth).expect("remove auth symlink/file before writing real file");
-    }
     fs::write(
-        &runtime_auth,
+        &env.shared_auth_file,
         format!(r#"{{"tokens":{{"access_token":"{refreshed_token}"}}}}"#),
     )
-    .expect("write refreshed runtime auth as real file");
+    .expect("write refreshed shared auth");
 
     // 6. Call real persist_runtime_auth instead of simulate_writeback.
-    persist_runtime_auth(&env, &account_a.key, Some(&codex_home_a)).expect("persist_runtime_auth");
+    persist_runtime_auth(&env, &account_a.key, None).expect("persist_runtime_auth");
 
     // 7a. Selected account's snapshot holds the refreshed token.
     let selected_snapshot = fs::read_to_string(
@@ -198,22 +157,11 @@ fn test_full_launch_cycle_preserves_isolation_invariants() {
         "other account snapshot must be untouched; got: {other_snapshot}"
     );
 
-    // 7c. Other account's CODEX_HOME has no files written by A's run.
-    if codex_home_b.exists() {
-        let b_auth = codex_home_b.join("auth.json");
-        if b_auth.exists() {
-            let b_auth_content = if b_auth.is_symlink() {
-                let target = fs::read_link(&b_auth).expect("read b auth link");
-                fs::read_to_string(target).expect("read b auth via link")
-            } else {
-                fs::read_to_string(&b_auth).expect("read b runtime auth")
-            };
-            assert!(
-                !b_auth_content.contains(refreshed_token),
-                "other account's CODEX_HOME must not contain selected account's refreshed token; got: {b_auth_content}"
-            );
-        }
-    }
+    // 7c. No managed per-account CODEX_HOME is created by the shared-auth writeback path.
+    assert!(
+        !env.base_home.join(".codex-cdx").exists(),
+        "shared-home writeback must not create .codex-cdx"
+    );
 }
 
 // ── VAL-CROSS-002 ─────────────────────────────────────────────────────────────
@@ -228,7 +176,7 @@ fn test_full_launch_cycle_preserves_isolation_invariants() {
 ///   1. Two mock accounts created.
 ///   2. Real selector (build_candidates + select_account) picks one.
 ///   3. The selected account is activated.
-///   4. A refreshed auth token is placed in the selected account's CODEX_HOME.
+///   4. A refreshed auth token is placed in shared `~/.codex/auth.json`.
 ///   5. persist_runtime_auth performs the writeback.
 ///   6. Invariants checked:
 ///      - The account whose snapshot was updated is exactly the account that was selected.
@@ -268,33 +216,17 @@ fn test_selector_writeback_targets_same_account() {
         "shared auth must reflect the selected account; got: {shared}"
     );
 
-    // 4. Use resolve_launch_codex_home to get the real CODEX_HOME for selected account.
-    let codex_home = resolve_launch_codex_home(&env, &selected_key)
-        .expect("resolve_launch_codex_home")
-        .expect("codex home");
-
-    // Write refreshed token as a real runtime-local file (not via the symlink target).
-    //
-    // resolve_launch_codex_home creates auth.json in the managed CODEX_HOME as a symlink to
-    // the account snapshot.  Writing through that symlink pre-mutates the snapshot, so
-    // persist_runtime_auth would be a no-op and the test would not catch regressions.
-    //
-    // Fix: remove the symlink and write a genuinely separate runtime-local file, so that
-    // persist_runtime_auth is the sole mechanism that propagates the refreshed token to the
-    // account snapshot.  The assertions below then fail if persist_runtime_auth is removed.
+    // 4. Write refreshed token to the shared auth file. Normal cdx/cdxr launches intentionally
+    // avoid CODEX_HOME, so this is the runtime auth file Codex mutates.
     let refreshed_token = "token-selected-account-refreshed";
-    let runtime_auth = codex_home.join("auth.json");
-    if runtime_auth.is_symlink() || runtime_auth.exists() {
-        fs::remove_file(&runtime_auth).expect("remove auth symlink/file before writing real file");
-    }
     fs::write(
-        &runtime_auth,
+        &env.shared_auth_file,
         format!(r#"{{"tokens":{{"access_token":"{refreshed_token}"}}}}"#),
     )
-    .expect("write refreshed auth as real file");
+    .expect("write refreshed shared auth");
 
     // 5. Call real persist_runtime_auth.
-    persist_runtime_auth(&env, &selected_key, Some(&codex_home)).expect("persist_runtime_auth");
+    persist_runtime_auth(&env, &selected_key, None).expect("persist_runtime_auth");
 
     // 6a. The selected account's snapshot holds the refreshed token.
     let selected_snapshot = fs::read_to_string(

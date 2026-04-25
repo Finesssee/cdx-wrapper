@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# E2E: Verify account isolation — CODEX_HOME is under .codex-cdx/{account_key}/.
+# E2E: Verify account isolation — normal cdx launch uses shared ~/.codex and leaves CODEX_HOME unset.
 set -euo pipefail
 
 TEST_NAME="account-isolation"
@@ -31,18 +31,16 @@ CODEX_HOME_VAL="${CODEX_HOME_LINE#CODEX_HOME=}"
 
 ACCOUNT_KEY="$(echo "$SNAP" | grep 'CDX_ACCOUNT_KEY=' | head -1 | cut -d= -f2)"
 
-# Verify CODEX_HOME is under .codex-cdx/{account_key}
-if ! echo "$CODEX_HOME_VAL" | grep -q "\.codex-cdx/${ACCOUNT_KEY}"; then
-  printf 'FAIL %s — CODEX_HOME (%s) is not under .codex-cdx/%s/\n' \
-    "$TEST_NAME" "$CODEX_HOME_VAL" "$ACCOUNT_KEY"
+if [ "$CODEX_HOME_VAL" != "<unset>" ]; then
+  printf 'FAIL %s — CODEX_HOME should be unset for shared-home launch, got %s\n' \
+    "$TEST_NAME" "$CODEX_HOME_VAL"
   exit 1
 fi
 
-# Verify CODEX_HOME dir was created
-if [ ! -d "$CODEX_HOME_VAL" ]; then
-  # The stub exits quickly so the dir might not exist; check the parent pattern instead
-  printf 'PASS %s (path pattern verified: %s)\n' "$TEST_NAME" "$CODEX_HOME_VAL"
-  exit 0
+if [ -d "$CODEX_BASE_HOME/.codex-cdx" ]; then
+  printf 'FAIL %s — .codex-cdx should not be created by normal launch\n' "$TEST_NAME"
+  find "$CODEX_BASE_HOME/.codex-cdx" -maxdepth 3 -print
+  exit 1
 fi
 
 printf 'PASS %s\n' "$TEST_NAME"

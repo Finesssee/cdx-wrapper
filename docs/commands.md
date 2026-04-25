@@ -8,15 +8,14 @@ survive across shell re-sources and stay unlinked from any shell functions.
 
 | command | behavior |
 |---|---|
-| `cdx` | account picker → launch Codex under the selected account |
-| `cdx <account>` | launch Codex under that account directly |
-| `cdx resume` | pick account first, then native Codex resume |
-| `cdx resume <session-id-or-thread-name>` | same, with target preset |
-| `cdxr` | smart resume (see [`docs/sessions.md`](sessions.md#resume-shapes)) |
-| `cdxr <account>` | pin the resume to that account |
-| `cdxr <session-id-or-thread-name>` | smart resume for that session |
-| `cdxresume <session-id>` | alias for the same smart-resume flow |
-| `cdxsessions` | shared session list with thread names + pinned-account label |
+| `cdx` | select account → launch Codex with shared `~/.codex` |
+| `cdx --account <account>` | launch Codex under that account directly |
+| `cdx -- <codex args...>` | pass arguments through to native Codex |
+| `cdxr` | select account → native `codex resume` |
+| `cdxr --account <account> <session-id-or-thread-name>` | resume with that account |
+| `cdxr <session-id-or-thread-name>` | resolve the target, then run native resume |
+| `cdxresume <session-id>` | legacy alias for resume flow |
+| `cdxsessions` | shared session list with thread names |
 | `cdxlogin` | log a new Codex account into the wrapper |
 | `cdxactive` | print current active Codex account |
 | `cdxtouched` | print most recently touched account |
@@ -85,7 +84,7 @@ lineage semantics.
 | `pick` | interactive picker without launching |
 | `repick-resume` | picker-first resume |
 | `resume <account> [args]` | resume a specific account |
-| `smart-resume [target]` | same behavior as `cdxr` |
+| `smart-resume [target]` | legacy control-plane smart-resume path |
 | `shell <account>` | interactive shell under account identity |
 | `install` / `uninstall` | shell-profile + launcher wiring |
 

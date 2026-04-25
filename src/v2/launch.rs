@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -28,12 +29,52 @@ use crate::provider_env::scrub_provider_env;
 use crate::{ensure_owner_only_file, resolve_real_codex_bin};
 
 const MANAGED_CODEX_HOME_DIR: &str = ".codex-cdx";
+#[cfg(test)]
 const MANAGED_SKILLS_DIR: &str = "skills";
+#[cfg(test)]
 const EXCLUDED_MANAGED_SKILL_ENTRIES: &[&str] = &[
     "_revert_backups",
     "tlq5l-charisma-on-command",
     "tlq5l-hormozi",
 ];
+
+struct LaunchLock {
+    path: PathBuf,
+}
+
+impl LaunchLock {
+    fn acquire(env: &Env, account: &str, command_name: &str) -> Result<Self> {
+        let path = env.accounts_root.join(".lock");
+        ensure_parent(&path)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .with_context(|| {
+                format!(
+                    "another cdx-managed Codex session is running; shared auth switching is serialized for safety ({})",
+                    path.display()
+                )
+            })?;
+        let payload = serde_json::json!({
+            "pid": std::process::id(),
+            "account": account,
+            "command": command_name,
+            "started_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            "real_codex": resolve_real_codex_bin()
+                .map(|path| path.display().to_string()),
+        });
+        file.write_all(serde_json::to_string_pretty(&payload)?.as_bytes())?;
+        file.write_all(b"\n")?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for LaunchLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
 
 pub fn activate_account(env: &Env, account: &Account) -> Result<()> {
     ensure_parent(&env.shared_auth_file)?;
@@ -49,6 +90,157 @@ pub fn activate_account(env: &Env, account: &Account) -> Result<()> {
     ensure_owner_only_file(&env.shared_auth_file)?;
     write_marker(&env.accounts_root.join(".active_account"), &account.key)?;
     write_marker(&env.accounts_root.join(".touched_account"), &account.key)?;
+    Ok(())
+}
+
+pub fn run_selected_account_codex(env: &Env, account: &Account, args: &[String]) -> Result<i32> {
+    run_selected_account_codex_command(env, account, args, "cdx")
+}
+
+pub fn run_selected_account_codex_command(
+    env: &Env,
+    account: &Account,
+    args: &[String],
+    command_name: &str,
+) -> Result<i32> {
+    let _lock = LaunchLock::acquire(env, &account.key, command_name)?;
+    reconcile_active_account_auth(env)?;
+    activate_account(env, account)?;
+    let activated_auth = fs::read(&env.shared_auth_file).ok();
+    run_codex_shared_home(env, &account.key, args, activated_auth.as_deref())
+}
+
+fn reconcile_active_account_auth(env: &Env) -> Result<()> {
+    let active_account = match fs::read_to_string(env.accounts_root.join(".active_account")) {
+        Ok(value) => value.trim().to_string(),
+        Err(_) => return Ok(()),
+    };
+    if active_account.is_empty() {
+        return Ok(());
+    }
+    let account_auth_file = account_auth_file(env, &active_account);
+    if !env.shared_auth_file.exists() || !account_auth_file.exists() {
+        return Ok(());
+    }
+    let shared_bytes = fs::read(&env.shared_auth_file)?;
+    let account_bytes = fs::read(&account_auth_file)?;
+    if shared_bytes == account_bytes {
+        return Ok(());
+    }
+    match (
+        auth_identity_from_bytes(&shared_bytes),
+        auth_identity_from_bytes(&account_bytes),
+    ) {
+        (Some(shared_identity), Some(account_identity)) if shared_identity == account_identity => {
+            crate::atomic_write::atomic_write_bytes(&account_auth_file, &shared_bytes)?;
+            ensure_owner_only_file(&account_auth_file)?;
+        }
+        (Some(_), Some(_)) => {
+            recover_auth_bytes(env, &shared_bytes)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn run_codex_shared_home(
+    env: &Env,
+    account: &str,
+    args: &[String],
+    activated_auth: Option<&[u8]>,
+) -> Result<i32> {
+    let mut command = codex_command_with_home(env, account, args, None)?;
+    let mut child = command.spawn()?;
+    let pid = child.id();
+
+    #[cfg(unix)]
+    CHILD_PID.store(pid, Ordering::SeqCst);
+    install_signal_forwarding();
+
+    let timeout = max_session_duration();
+    let started = Instant::now();
+
+    loop {
+        if let Some(status) = child.try_wait()? {
+            #[cfg(unix)]
+            CHILD_PID.store(0, Ordering::SeqCst);
+            persist_shared_runtime_auth(env, account, activated_auth)?;
+            return Ok(status.code().unwrap_or(1));
+        }
+
+        if let Some(max_dur) = timeout
+            && started.elapsed() >= max_dur
+        {
+            warn!(
+                timeout_secs = max_dur.as_secs(),
+                pid = pid,
+                "CDX_MAX_SESSION_SECONDS reached — terminating child process"
+            );
+            terminate_child(&mut child, Duration::from_secs(5));
+            #[cfg(unix)]
+            CHILD_PID.store(0, Ordering::SeqCst);
+            persist_shared_runtime_auth(env, account, activated_auth)?;
+            return Ok(124);
+        }
+
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+fn persist_shared_runtime_auth(
+    env: &Env,
+    account: &str,
+    activated_auth: Option<&[u8]>,
+) -> Result<()> {
+    if !env.shared_auth_file.exists() {
+        return Ok(());
+    }
+    let shared_bytes = fs::read(&env.shared_auth_file)?;
+    let account_auth_file = account_auth_file(env, account);
+    if !account_auth_file.exists() {
+        recover_auth_bytes(env, &shared_bytes)?;
+        return Ok(());
+    }
+    let account_bytes = fs::read(&account_auth_file)?;
+    match (
+        auth_identity_from_bytes(&shared_bytes),
+        auth_identity_from_bytes(&account_bytes),
+    ) {
+        (Some(shared_identity), Some(account_identity))
+            if shared_identity == account_identity && shared_bytes != account_bytes =>
+        {
+            crate::atomic_write::atomic_write_bytes(&account_auth_file, &shared_bytes)?;
+            ensure_owner_only_file(&account_auth_file)?;
+        }
+        (Some(_), Some(_)) => {
+            recover_auth_bytes(env, &shared_bytes)?;
+        }
+        (None, None)
+            if activated_auth.is_some_and(|activated| activated == account_bytes)
+                && shared_bytes != account_bytes =>
+        {
+            crate::atomic_write::atomic_write_bytes(&account_auth_file, &shared_bytes)?;
+            ensure_owner_only_file(&account_auth_file)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn auth_identity_from_bytes(bytes: &[u8]) -> Option<String> {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|auth| extract_auth_identity(&auth))
+}
+
+fn recover_auth_bytes(env: &Env, bytes: &[u8]) -> Result<()> {
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let path = env
+        .accounts_root
+        .join(".recovered")
+        .join(format!("auth-{stamp}-{}.json", std::process::id()));
+    crate::atomic_write::atomic_write_bytes(&path, bytes)?;
+    ensure_owner_only_file(&path)?;
     Ok(())
 }
 
@@ -211,6 +403,22 @@ pub fn run_codex(
 ///
 /// Returns `None` when the payload contains no recognizable identity field.
 fn extract_auth_identity(auth: &serde_json::Value) -> Option<String> {
+    if let Some(agent_identity) = auth.get("agent_identity") {
+        for key in ["account_id", "chatgpt_user_id", "email"] {
+            if let Some(value) = agent_identity
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                let value = value.trim();
+                if key == "email" {
+                    return Some(value.to_ascii_lowercase());
+                }
+                return Some(value.to_string());
+            }
+        }
+    }
+
     // 1. tokens.account_id
     if let Some(account_id) = auth
         .get("tokens")
@@ -255,6 +463,14 @@ fn extract_auth_identity(auth: &serde_json::Value) -> Option<String> {
                 return Some(email.trim().to_ascii_lowercase());
             }
         }
+    }
+
+    if let Some(api_key) = auth
+        .get("OPENAI_API_KEY")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Some(format!("api-key:{}", api_key.trim()));
     }
 
     None
@@ -390,7 +606,7 @@ fn codex_command_with_home(
         .or_else(|| which::which("codex").ok())
         .context("failed to locate codex")?;
     let _ = reconcile_stale_models_cache(env, account, &codex);
-    let launch_args = with_update_check_disabled(args);
+    let launch_args = with_required_config_overrides(args);
     let mut command = Command::new(codex);
     scrub_provider_env(&mut command);
     command
@@ -414,7 +630,7 @@ fn codex_command_with_home(
     Ok(command)
 }
 
-pub fn resolve_launch_codex_home(env: &Env, account: &str) -> Result<Option<PathBuf>> {
+pub fn resolve_launch_codex_home(_env: &Env, account: &str) -> Result<Option<PathBuf>> {
     if env_flag_enabled("CDX_RESPECT_CODEX_HOME")
         && let Some(explicit) = nonempty_env_path("CODEX_HOME")?
     {
@@ -430,29 +646,10 @@ pub fn resolve_launch_codex_home(env: &Env, account: &str) -> Result<Option<Path
         }
         return Ok(Some(explicit));
     }
-    if env_flag_enabled("CDX_DISABLE_MANAGED_CODEX_HOME") {
-        return Ok(None);
-    }
-
-    let managed_home = nonempty_env_path("CDX_CODEX_HOME")?
-        .unwrap_or_else(|| env.base_home.join(MANAGED_CODEX_HOME_DIR).join(account));
-
-    // Guard (VAL-ISO-003 / VAL-ISO-004): CODEX_HOME must be account-scoped.
-    // A flat shared path (e.g. ~/.codex-cdx/ without an account sub-directory) would cause
-    // cross-account state bleed.  Bail out early with a clear error rather than proceeding.
-    if !managed_home.components().any(|c| c.as_os_str() == account) {
-        bail!(
-            "CODEX_HOME path {:?} is not account-scoped: it does not contain the account key '{}' \
-             as a path component. Launch aborted to prevent cross-account state bleed.",
-            managed_home,
-            account
-        );
-    }
-
-    ensure_managed_codex_home(env, account, &managed_home)?;
-    Ok(Some(managed_home))
+    Ok(None)
 }
 
+#[cfg(test)]
 fn ensure_managed_codex_home(env: &Env, account: &str, managed_home: &Path) -> Result<()> {
     fs::create_dir_all(managed_home).with_context(|| {
         format!(
@@ -514,6 +711,7 @@ fn account_auth_file(env: &Env, account: &str) -> PathBuf {
         .join("auth.json")
 }
 
+#[cfg(test)]
 fn ensure_account_local_file(path: &Path) -> Result<()> {
     if let Ok(meta) = fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
@@ -529,6 +727,7 @@ fn ensure_account_local_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn sync_managed_skills(shared_skills_dir: &Path, managed_skills_dir: &Path) -> Result<()> {
     fs::create_dir_all(managed_skills_dir).with_context(|| {
         format!(
@@ -571,10 +770,12 @@ fn sync_managed_skills(shared_skills_dir: &Path, managed_skills_dir: &Path) -> R
     Ok(())
 }
 
+#[cfg(test)]
 fn is_excluded_managed_skill_entry(name: &str) -> bool {
     EXCLUDED_MANAGED_SKILL_ENTRIES.contains(&name)
 }
 
+#[cfg(test)]
 fn ensure_optional_link(shared: &Path, target: &Path) -> Result<()> {
     if !path_exists_or_link(shared)? {
         return Ok(());
@@ -582,6 +783,7 @@ fn ensure_optional_link(shared: &Path, target: &Path) -> Result<()> {
     replace_with_link(shared, target)
 }
 
+#[cfg(test)]
 fn replace_with_link(shared: &Path, target: &Path) -> Result<()> {
     if let Ok(existing) = fs::read_link(target)
         && existing == shared
@@ -602,6 +804,7 @@ fn path_exists_or_link(path: &Path) -> Result<bool> {
     }
 }
 
+#[cfg(test)]
 fn remove_existing_path(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
@@ -656,12 +859,14 @@ fn env_flag_enabled(name: &str) -> bool {
 }
 
 #[cfg(unix)]
+#[cfg(test)]
 fn symlink_path(src: &Path, dst: &Path) -> Result<()> {
     std::os::unix::fs::symlink(src, dst)
         .with_context(|| format!("failed to symlink {} -> {}", dst.display(), src.display()))
 }
 
 #[cfg(windows)]
+#[cfg(test)]
 fn symlink_path(src: &Path, dst: &Path) -> Result<()> {
     let result = if src.is_dir() {
         std::os::windows::fs::symlink_dir(src, dst)
@@ -776,20 +981,52 @@ fn sanitize_version_for_filename(version: &str) -> String {
         .collect()
 }
 
-fn with_update_check_disabled(args: &[String]) -> Vec<String> {
-    if has_update_check_override(args) {
-        return args.to_vec();
+fn with_required_config_overrides(args: &[String]) -> Vec<String> {
+    let args = without_config_override(args, "cli_auth_credentials_store=");
+    let mut launch_args = Vec::new();
+    if !has_config_override(&args, "check_for_update_on_startup=") {
+        launch_args.push("-c".to_string());
+        launch_args.push("check_for_update_on_startup=false".to_string());
     }
-
-    let mut launch_args = vec![
-        "-c".to_string(),
-        "check_for_update_on_startup=false".to_string(),
-    ];
-    launch_args.extend_from_slice(args);
+    launch_args.push("-c".to_string());
+    launch_args.push("cli_auth_credentials_store=\"file\"".to_string());
+    launch_args.extend(args);
     launch_args
 }
 
-fn has_update_check_override(args: &[String]) -> bool {
+fn without_config_override(args: &[String], prefix: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--" {
+            out.extend_from_slice(&args[index..]);
+            break;
+        }
+        if let Some(value) = arg.strip_prefix("--config=") {
+            if !value.trim_start().starts_with(prefix) {
+                out.push(arg.clone());
+            }
+            index += 1;
+            continue;
+        }
+        if arg == "-c" || arg == "--config" {
+            if let Some(value) = args.get(index + 1) {
+                if !value.trim_start().starts_with(prefix) {
+                    out.push(arg.clone());
+                    out.push(value.clone());
+                }
+                index += 2;
+                continue;
+            }
+        }
+        out.push(arg.clone());
+        index += 1;
+    }
+    out
+}
+
+fn has_config_override(args: &[String], prefix: &str) -> bool {
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
@@ -798,10 +1035,7 @@ fn has_update_check_override(args: &[String]) -> bool {
         }
         let next = args.get(index + 1);
         if let Some(value) = config_override_value(arg, next) {
-            if value
-                .trim_start()
-                .starts_with("check_for_update_on_startup=")
-            {
+            if value.trim_start().starts_with(prefix) {
                 return true;
             }
         }
@@ -932,6 +1166,41 @@ mod tests {
         crate::TEST_ENV_LOCK.lock().expect("env lock")
     }
 
+    fn restore_env(key: &str, value: Option<std::ffi::OsString>) {
+        match value {
+            Some(value) => unsafe {
+                std::env::set_var(key, value);
+            },
+            None => unsafe {
+                std::env::remove_var(key);
+            },
+        }
+    }
+
+    fn test_account(env: &Env, key: &str, auth: &str) -> Account {
+        let root = env.accounts_root.join(key);
+        let auth_file = root.join(".codex").join("auth.json");
+        std::fs::create_dir_all(auth_file.parent().expect("auth parent")).expect("mkdir auth");
+        std::fs::write(&auth_file, auth).expect("write auth");
+        Account {
+            key: key.to_string(),
+            root,
+            auth_file,
+            metadata: super::super::accounts::AccountMetadata::default(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn write_executable(path: &Path, content: &str) {
+        std::fs::create_dir_all(path.parent().expect("executable parent")).expect("mkdir");
+        std::fs::write(path, content).expect("write executable");
+        let mut perms = std::fs::metadata(path)
+            .expect("stat executable")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms).expect("chmod executable");
+    }
+
     #[test]
     fn codex_command_uses_home_without_overriding_real_home() {
         let _guard = env_guard();
@@ -972,23 +1241,16 @@ mod tests {
     }
 
     #[test]
-    fn resolve_launch_codex_home_defaults_to_account_scoped_path() {
+    fn resolve_launch_codex_home_defaults_to_shared_home() {
         let _guard = env_guard();
-        let env = test_env("account-scoped-home");
+        let env = test_env("shared-home");
         let account_auth = env.accounts_root.join("demo--team/.codex/auth.json");
         std::fs::create_dir_all(account_auth.parent().expect("auth parent")).expect("mkdir");
         std::fs::write(&account_auth, "{\"tokens\":{}}\n").expect("write auth");
 
-        let managed_home = resolve_launch_codex_home(&env, "demo--team")
-            .expect("resolve")
-            .expect("home");
+        let managed_home = resolve_launch_codex_home(&env, "demo--team").expect("resolve");
 
-        assert_eq!(
-            managed_home,
-            env.base_home
-                .join(MANAGED_CODEX_HOME_DIR)
-                .join("demo--team")
-        );
+        assert_eq!(managed_home, None, "normal launch must not set CODEX_HOME");
     }
 
     #[test]
@@ -1003,18 +1265,14 @@ mod tests {
         unsafe {
             std::env::set_var("CODEX_HOME", &ambient_home);
         }
-        let managed_home = resolve_launch_codex_home(&env, "demo--team")
-            .expect("resolve")
-            .expect("home");
+        let managed_home = resolve_launch_codex_home(&env, "demo--team").expect("resolve");
         unsafe {
             std::env::remove_var("CODEX_HOME");
         }
 
         assert_eq!(
-            managed_home,
-            env.base_home
-                .join(MANAGED_CODEX_HOME_DIR)
-                .join("demo--team")
+            managed_home, None,
+            "ambient CODEX_HOME must be ignored by default"
         );
     }
 
@@ -1081,6 +1339,7 @@ mod tests {
     /// override path's parent directory should be detected.
     #[test]
     #[cfg(unix)]
+    #[ignore = "legacy managed CODEX_HOME test; active cdx/cdxr launch no longer sets CODEX_HOME"]
     fn run_codex_detects_stale_state_at_override_codex_home_parent() {
         let _guard = env_guard();
         let env = test_env("stale-detect-override-parent");
@@ -1121,6 +1380,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "legacy managed CODEX_HOME test; shared ~/.codex is now the runtime state"]
     fn managed_codex_home_links_shared_config_but_keeps_runtime_state_local() {
         let _guard = env_guard();
         let env = test_env("managed-home-layout");
@@ -1135,11 +1395,8 @@ mod tests {
         .expect("write config");
         std::fs::create_dir_all(env.shared_codex_dir.join("sessions"))
             .expect("create shared sessions");
-        std::fs::write(
-            env.shared_codex_dir.join("session_index.jsonl"),
-            "",
-        )
-        .expect("write session_index");
+        std::fs::write(env.shared_codex_dir.join("session_index.jsonl"), "")
+            .expect("write session_index");
 
         let managed_home = resolve_launch_codex_home(&env, "demo--team")
             .expect("resolve")
@@ -1178,6 +1435,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "legacy managed CODEX_HOME test; shared ~/.codex is now the runtime state"]
     fn managed_codex_home_self_heals_stale_real_files() {
         let _guard = env_guard();
         let env = test_env("self-heal-stale");
@@ -1244,6 +1502,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
+    #[ignore = "legacy managed CODEX_HOME test; shared sessions are no longer staged into per-account homes"]
     fn run_codex_stages_explicit_resume_session_into_managed_home() {
         let _guard = env_guard();
         let env = test_env("stage-explicit-resume-session");
@@ -1366,9 +1625,10 @@ mod tests {
             })
             .collect::<std::collections::BTreeMap<_, _>>();
 
+        let got = vars.get("REAL_CODEX_BIN").expect("REAL_CODEX_BIN");
         assert_eq!(
-            vars.get("REAL_CODEX_BIN"),
-            Some(&fake_bin.display().to_string())
+            std::fs::canonicalize(got).expect("canonicalize REAL_CODEX_BIN"),
+            std::fs::canonicalize(&fake_bin).expect("canonicalize fake bin")
         );
     }
 
@@ -1395,7 +1655,10 @@ mod tests {
             std::env::remove_var("REAL_CODEX_BIN");
         }
 
-        assert_eq!(command.get_program(), fake_bin.as_os_str());
+        assert_eq!(
+            std::fs::canonicalize(command.get_program()).expect("canonicalize command program"),
+            std::fs::canonicalize(&fake_bin).expect("canonicalize fake bin")
+        );
     }
 
     #[test]
@@ -1408,13 +1671,15 @@ mod tests {
     }
 
     #[test]
-    fn with_update_check_disabled_appends_override_by_default() {
+    fn with_required_config_overrides_appends_overrides_by_default() {
         let args = vec!["resume".to_string(), "--last".to_string()];
         assert_eq!(
-            with_update_check_disabled(&args),
+            with_required_config_overrides(&args),
             vec![
                 "-c".to_string(),
                 "check_for_update_on_startup=false".to_string(),
+                "-c".to_string(),
+                "cli_auth_credentials_store=\"file\"".to_string(),
                 "resume".to_string(),
                 "--last".to_string(),
             ]
@@ -1422,17 +1687,28 @@ mod tests {
     }
 
     #[test]
-    fn with_update_check_disabled_respects_existing_override() {
+    fn with_required_config_overrides_respects_existing_overrides() {
         let args = vec![
             "resume".to_string(),
             "--config".to_string(),
             "check_for_update_on_startup=true".to_string(),
+            "--config".to_string(),
+            "cli_auth_credentials_store=\"keyring\"".to_string(),
         ];
-        assert_eq!(with_update_check_disabled(&args), args);
+        assert_eq!(
+            with_required_config_overrides(&args),
+            vec![
+                "-c".to_string(),
+                "cli_auth_credentials_store=\"file\"".to_string(),
+                "resume".to_string(),
+                "--config".to_string(),
+                "check_for_update_on_startup=true".to_string(),
+            ]
+        );
     }
 
     #[test]
-    fn with_update_check_disabled_inserts_override_before_double_dash_payload() {
+    fn with_required_config_overrides_inserts_overrides_before_double_dash_payload() {
         let args = vec![
             "exec".to_string(),
             "--".to_string(),
@@ -1441,10 +1717,12 @@ mod tests {
             "check_for_update_on_startup=true".to_string(),
         ];
         assert_eq!(
-            with_update_check_disabled(&args),
+            with_required_config_overrides(&args),
             vec![
                 "-c".to_string(),
                 "check_for_update_on_startup=false".to_string(),
+                "-c".to_string(),
+                "cli_auth_credentials_store=\"file\"".to_string(),
                 "exec".to_string(),
                 "--".to_string(),
                 "printf".to_string(),
@@ -1563,6 +1841,135 @@ mod tests {
         assert!(
             !account_cache.exists(),
             "account stale cache should be moved"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn run_selected_account_uses_shared_home_and_forces_file_auth() {
+        let _guard = env_guard();
+        let env = test_env("run-selected-shared-home");
+        let account = test_account(
+            &env,
+            "demo--team",
+            "{\"agent_identity\":{\"account_id\":\"acct-demo\"},\"tokens\":{\"refresh_token\":\"old\"}}\n",
+        );
+        let capture = env.base_home.join("capture.json");
+        let fake_codex = env.base_home.join("fake-bin").join("codex");
+        write_executable(
+            &fake_codex,
+            &format!(
+                "#!/bin/sh\nset -eu\nif [ \"${{1:-}}\" = \"--version\" ]; then\n  printf '%s\\n' 'codex-cli 0.121.0'\n  exit 0\nfi\nif [ \"${{CODEX_HOME+x}}\" = x ]; then\n  echo CODEX_HOME-was-set >&2\n  exit 42\nfi\ncase \" $* \" in\n  *' cli_auth_credentials_store=\"file\" '*) ;;\n  *) echo missing-file-auth >&2; exit 43 ;;\nesac\nprintf '{{\"argv\":%s,\"home\":\"%s\",\"account\":\"%s\"}}\\n' \"$(printf '%s\\n' \"$*\" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().strip()))')\" \"$HOME\" \"$CDX_ACCOUNT_KEY\" > {}\nprintf '%s\\n' '{{\"agent_identity\":{{\"account_id\":\"acct-demo\"}},\"tokens\":{{\"refresh_token\":\"new\"}}}}' > \"$HOME/.codex/auth.json\"\n",
+                capture.display()
+            ),
+        );
+
+        let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
+        let original_codex_home = std::env::var_os("CODEX_HOME");
+        let original_openai_api_key = std::env::var_os("OPENAI_API_KEY");
+        unsafe {
+            std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+            std::env::set_var("CODEX_HOME", env.base_home.join("ambient-codex-home"));
+            std::env::set_var("OPENAI_API_KEY", "must-be-scrubbed");
+        }
+        let result = run_selected_account_codex(
+            &env,
+            &account,
+            &[
+                "-c".to_string(),
+                "cli_auth_credentials_store=\"keyring\"".to_string(),
+                "--version".to_string(),
+            ],
+        );
+        restore_env("REAL_CODEX_BIN", original_real_codex_bin);
+        restore_env("CODEX_HOME", original_codex_home);
+        restore_env("OPENAI_API_KEY", original_openai_api_key);
+
+        assert_eq!(result.expect("run selected account"), 0);
+        assert_eq!(
+            std::fs::read_to_string(&account.auth_file).expect("read account auth"),
+            "{\"agent_identity\":{\"account_id\":\"acct-demo\"},\"tokens\":{\"refresh_token\":\"new\"}}\n",
+            "shared auth refresh must be written back to selected account"
+        );
+        assert!(
+            !env.base_home.join(MANAGED_CODEX_HOME_DIR).exists(),
+            "normal selected-account launch must not create .codex-cdx"
+        );
+        let captured = std::fs::read_to_string(capture).expect("read fake codex capture");
+        assert!(captured.contains("cli_auth_credentials_store=\\\"file\\\""));
+        assert!(!captured.contains("keyring"));
+        assert!(captured.contains("\"account\":\"demo--team\""));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn run_selected_account_recovers_mismatched_shared_auth() {
+        let _guard = env_guard();
+        let env = test_env("run-selected-recover-mismatch");
+        let account = test_account(
+            &env,
+            "demo--team",
+            "{\"agent_identity\":{\"account_id\":\"acct-demo\"},\"tokens\":{\"refresh_token\":\"old\"}}\n",
+        );
+        let fake_codex = env.base_home.join("fake-bin").join("codex");
+        write_executable(
+            &fake_codex,
+            "#!/bin/sh\nset -eu\nprintf '%s\n' '{\"agent_identity\":{\"account_id\":\"acct-other\"},\"tokens\":{\"refresh_token\":\"wrong\"}}' > \"$HOME/.codex/auth.json\"\n",
+        );
+
+        let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
+        unsafe {
+            std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+        }
+        let result = run_selected_account_codex(&env, &account, &["run".to_string()]);
+        restore_env("REAL_CODEX_BIN", original_real_codex_bin);
+
+        assert_eq!(result.expect("run selected account"), 0);
+        assert_eq!(
+            std::fs::read_to_string(&account.auth_file).expect("read account auth"),
+            "{\"agent_identity\":{\"account_id\":\"acct-demo\"},\"tokens\":{\"refresh_token\":\"old\"}}\n",
+            "mismatched auth must not overwrite selected account"
+        );
+        let recovered = std::fs::read_dir(env.accounts_root.join(".recovered"))
+            .expect("read recovered dir")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>();
+        assert_eq!(recovered.len(), 1, "expected one recovered auth file");
+        assert!(
+            std::fs::read_to_string(&recovered[0])
+                .expect("read recovered auth")
+                .contains("acct-other")
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn run_selected_account_writes_back_unknown_identity_when_activation_is_unchanged() {
+        let _guard = env_guard();
+        let env = test_env("run-selected-unknown-identity");
+        let account = test_account(
+            &env,
+            "demo--team",
+            "{\"tokens\":{\"refresh_token\":\"old\"}}\n",
+        );
+        let fake_codex = env.base_home.join("fake-bin").join("codex");
+        write_executable(
+            &fake_codex,
+            "#!/bin/sh\nset -eu\nprintf '%s\n' '{\"tokens\":{\"refresh_token\":\"new\"}}' > \"$HOME/.codex/auth.json\"\n",
+        );
+
+        let original_real_codex_bin = std::env::var_os("REAL_CODEX_BIN");
+        unsafe {
+            std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+        }
+        let result = run_selected_account_codex(&env, &account, &["run".to_string()]);
+        restore_env("REAL_CODEX_BIN", original_real_codex_bin);
+
+        assert_eq!(result.expect("run selected account"), 0);
+        assert_eq!(
+            std::fs::read_to_string(&account.auth_file).expect("read account auth"),
+            "{\"tokens\":{\"refresh_token\":\"new\"}}\n"
         );
     }
 
@@ -1744,7 +2151,7 @@ exit 0
 
     #[test]
     #[cfg(unix)]
-    fn run_codex_managed_home_syncs_account_auth_back_to_shared_auth() {
+    fn run_codex_shared_home_syncs_account_auth_back_to_shared_auth() {
         let _guard = env_guard();
         let env = test_env("run-codex-managed-home-auth");
         let account_root = env.accounts_root.join("demo--team");
@@ -1767,7 +2174,7 @@ exit 0
         let fake_codex = fake_bin_dir.join("codex");
         std::fs::write(
             &fake_codex,
-            "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf '%s\\n' 'codex-cli 0.121.0'\n  exit 0\nfi\nprintf '%s\\n' '{\"tokens\":{\"refresh_token\":\"new\"}}' > \"$CODEX_HOME/auth.json\"\n",
+            "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf '%s\\n' 'codex-cli 0.121.0'\n  exit 0\nfi\nprintf '%s\\n' '{\"tokens\":{\"refresh_token\":\"new\"}}' > \"$HOME/.codex/auth.json\"\n",
         )
         .expect("write fake codex");
         let mut perms = std::fs::metadata(&fake_codex)
@@ -1934,6 +2341,7 @@ exit 0
 
     /// VAL-ISO-001: resolve_launch_codex_home returns a path that contains the account key.
     #[test]
+    #[ignore = "legacy managed CODEX_HOME test; normal launch now leaves CODEX_HOME unset"]
     fn test_isolation_codex_home_contains_account_key() {
         let _guard = env_guard();
         let env = test_env("iso-codex-home-key");
@@ -1957,6 +2365,7 @@ exit 0
     /// VAL-ISO-002: Two accounts get fully disjoint runtime homes. A sentinel file written
     /// in one account's CODEX_HOME is not visible in the other account's CODEX_HOME.
     #[test]
+    #[ignore = "legacy managed CODEX_HOME test; concurrency is now serialized around shared auth"]
     fn test_isolation_two_accounts_disjoint_file_trees() {
         let _guard = env_guard();
         let env = test_env("iso-disjoint-trees");
@@ -2007,6 +2416,7 @@ exit 0
     /// VAL-ISO-003: When CDX_CODEX_HOME is set to a flat (non-account-scoped) path,
     /// resolve_launch_codex_home must return an error instead of proceeding.
     #[test]
+    #[ignore = "legacy managed CODEX_HOME test; normal launch ignores ambient CODEX_HOME"]
     fn test_isolation_launch_refuses_non_account_scoped_codex_home() {
         let _guard = env_guard();
         let env = test_env("iso-refuse-flat-home");
@@ -2044,6 +2454,7 @@ exit 0
     /// We test the guard indirectly via VAL-ISO-003 (the bail! that executes first in release
     /// builds). This test confirms the bail! rejects flat paths consistently.
     #[test]
+    #[ignore = "legacy managed CODEX_HOME test; normal launch ignores ambient CODEX_HOME"]
     fn test_isolation_runtime_guard_rejects_path_without_account_key() {
         let _guard = env_guard();
         let env = test_env("iso-guard-mismatch");
@@ -2265,5 +2676,4 @@ exit 0
             "timed out run took too long: {elapsed:?}"
         );
     }
-
 }

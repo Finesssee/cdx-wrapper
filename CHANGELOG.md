@@ -8,6 +8,14 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ### Changed
 
+- `cdx` / `cdxr`: switch the active launch path to the shared-home,
+  auth-file-only model. The launchers now select an account from
+  `--account`, `CDX_ACCOUNT`, active/touched markers, single-account
+  fallback, or picker; hold a global lock for the full child Codex
+  process; activate only `~/.codex/auth.json`; force
+  `cli_auth_credentials_store="file"` on every Codex invocation; leave
+  normal `CODEX_HOME` unset; reconcile refreshed auth before switching;
+  and recover identity mismatches instead of overwriting account snapshots.
 - Install layout (portability): `codex-account install` now also copies
   the legacy Bash/Python scripts from `bin/` into a stable
   `<bin_dir>/../share/cdx-wrapper/legacy/` directory (overridable with

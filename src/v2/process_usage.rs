@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::Command;
 
@@ -116,76 +117,77 @@ fn process_is_alive(pid: u32) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn merge_discovered_processes(usage: &mut BTreeMap<String, ProcessUsage>) {
-    #[cfg(target_os = "linux")]
-    {
-        let proc_root = Path::new("/proc");
-        let Ok(entries) = fs::read_dir(proc_root) else {
-            return;
+    let proc_root = Path::new("/proc");
+    let Ok(entries) = fs::read_dir(proc_root) else {
+        return;
+    };
+    let mut discovered = BTreeMap::<String, ProcessUsage>::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid_text) = name.to_str() else {
+            continue;
         };
-        let mut discovered = BTreeMap::<String, ProcessUsage>::new();
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(pid_text) = name.to_str() else {
-                continue;
-            };
-            let Ok(_pid) = pid_text.parse::<u32>() else {
-                continue;
-            };
-            let cmdline_path = entry.path().join("cmdline");
-            let Ok(cmdline_raw) = fs::read(&cmdline_path) else {
-                continue;
-            };
-            let argv = cmdline_raw
-                .split(|byte| *byte == 0)
-                .filter(|segment| !segment.is_empty())
-                .map(|segment| String::from_utf8_lossy(segment).into_owned())
-                .collect::<Vec<_>>();
-            let Some(argv0) = argv.first() else {
-                continue;
-            };
-            let executable = Path::new(argv0)
-                .file_name()
-                .and_then(|value| value.to_str())
-                .unwrap_or(argv0);
-            if executable != "codex" {
+        let Ok(_pid) = pid_text.parse::<u32>() else {
+            continue;
+        };
+        let cmdline_path = entry.path().join("cmdline");
+        let Ok(cmdline_raw) = fs::read(&cmdline_path) else {
+            continue;
+        };
+        let argv = cmdline_raw
+            .split(|byte| *byte == 0)
+            .filter(|segment| !segment.is_empty())
+            .map(|segment| String::from_utf8_lossy(segment).into_owned())
+            .collect::<Vec<_>>();
+        let Some(argv0) = argv.first() else {
+            continue;
+        };
+        let executable = Path::new(argv0)
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or(argv0);
+        if executable != "codex" {
+            continue;
+        }
+        let environ_path = entry.path().join("environ");
+        let Ok(raw) = fs::read(&environ_path) else {
+            continue;
+        };
+        let mut account = None::<String>;
+        let mut started_at = None::<i64>;
+        for item in raw.split(|byte| *byte == 0) {
+            if item.is_empty() {
                 continue;
             }
-            let environ_path = entry.path().join("environ");
-            let Ok(raw) = fs::read(&environ_path) else {
-                continue;
-            };
-            let mut account = None::<String>;
-            let mut started_at = None::<i64>;
-            for item in raw.split(|byte| *byte == 0) {
-                if item.is_empty() {
-                    continue;
-                }
-                let text = String::from_utf8_lossy(item);
-                if let Some(value) = text.strip_prefix("CDX_ACCOUNT_KEY=")
-                    && !value.trim().is_empty()
-                {
-                    account = Some(value.to_string());
-                } else if let Some(value) = text.strip_prefix("CDX_LAUNCHED_AT=") {
-                    started_at = chrono::DateTime::parse_from_rfc3339(value)
-                        .ok()
-                        .map(|stamp| stamp.timestamp());
-                }
+            let text = String::from_utf8_lossy(item);
+            if let Some(value) = text.strip_prefix("CDX_ACCOUNT_KEY=")
+                && !value.trim().is_empty()
+            {
+                account = Some(value.to_string());
+            } else if let Some(value) = text.strip_prefix("CDX_LAUNCHED_AT=") {
+                started_at = chrono::DateTime::parse_from_rfc3339(value)
+                    .ok()
+                    .map(|stamp| stamp.timestamp());
             }
-            let Some(account) = account else {
-                continue;
-            };
-            let item = discovered.entry(account).or_default();
-            item.live_processes += 1;
-            item.latest_seen_at = item.latest_seen_at.max(started_at.unwrap_or_default());
         }
-        for (account, discovered_usage) in discovered {
-            let item = usage.entry(account).or_default();
-            item.live_processes = item.live_processes.max(discovered_usage.live_processes);
-            item.latest_seen_at = item.latest_seen_at.max(discovered_usage.latest_seen_at);
-        }
+        let Some(account) = account else {
+            continue;
+        };
+        let item = discovered.entry(account).or_default();
+        item.live_processes += 1;
+        item.latest_seen_at = item.latest_seen_at.max(started_at.unwrap_or_default());
+    }
+    for (account, discovered_usage) in discovered {
+        let item = usage.entry(account).or_default();
+        item.live_processes = item.live_processes.max(discovered_usage.live_processes);
+        item.latest_seen_at = item.latest_seen_at.max(discovered_usage.latest_seen_at);
     }
 }
+
+#[cfg(not(target_os = "linux"))]
+fn merge_discovered_processes(_usage: &mut BTreeMap<String, ProcessUsage>) {}
 
 #[cfg(test)]
 mod tests {
@@ -219,7 +221,10 @@ mod tests {
     #[test]
     fn tracks_live_processes_per_account() {
         let env = test_env("tracks-processes");
-        let mut command = Command::new("bash");
+        #[cfg(unix)]
+        let mut command = Command::new("/bin/sh");
+        #[cfg(not(unix))]
+        let mut command = Command::new("sh");
         command
             .arg("-lc")
             .arg("sleep 0.2")

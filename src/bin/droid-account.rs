@@ -968,7 +968,7 @@ fn resolve_resume_target(env: &Env, target: &str) -> Result<Option<String>> {
         }
         Ok(())
     })?;
-    rows.sort_by(|left, right| right.3.cmp(&left.3));
+    rows.sort_by_key(|row| std::cmp::Reverse(row.3));
     if let Some(exact) = rows.iter().find(|row| row.0 == target) {
         return Ok(Some(exact.0.clone()));
     }
@@ -988,7 +988,7 @@ fn resolve_resume_target(env: &Env, target: &str) -> Result<Option<String>> {
         return Ok(Some(title_matches[0].0.clone()));
     }
     if !title_matches.is_empty() {
-        title_matches.sort_by(|a, b| b.3.cmp(&a.3));
+        title_matches.sort_by_key(|row| std::cmp::Reverse(row.3));
         return Ok(Some(title_matches[0].0.clone()));
     }
     Ok(None)

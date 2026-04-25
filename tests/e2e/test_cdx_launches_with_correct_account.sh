@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# E2E: Verify cdx launches with the correct account key and CODEX_HOME.
+# E2E: Verify cdx launches with the correct account key, shared home, and file-auth override.
 set -euo pipefail
 
 TEST_NAME="cdx-launches-with-correct-account"
@@ -38,8 +38,14 @@ if [ -z "$ACCOUNT_KEY" ] || [ "$ACCOUNT_KEY" = "<unset>" ]; then
   exit 1
 fi
 
-if ! echo "$SNAP" | grep -q "CODEX_HOME=.*${ACCOUNT_KEY}"; then
-  printf 'FAIL %s — CODEX_HOME does not contain account key %s\n' "$TEST_NAME" "$ACCOUNT_KEY"
+if ! echo "$SNAP" | grep -q "CODEX_HOME=<unset>"; then
+  printf 'FAIL %s — CODEX_HOME should be unset for shared-home launch\n' "$TEST_NAME"
+  printf '%s\n' "$SNAP"
+  exit 1
+fi
+
+if ! echo "$SNAP" | grep -q 'cli_auth_credentials_store="file"'; then
+  printf 'FAIL %s — missing forced file auth override\n' "$TEST_NAME"
   printf '%s\n' "$SNAP"
   exit 1
 fi
