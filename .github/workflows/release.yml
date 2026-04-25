@@ -53,7 +53,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bins=(codex-account codex-auth codex-session cdx-panel droid-account cdx cdxr)
+          bins=(cdx cdxr cdxlogin cdxusage codex-account)
           if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
             for b in "${bins[@]}"; do cross build --release --target ${{ matrix.target }} --bin "$b"; done
           else
@@ -70,7 +70,7 @@ jobs:
           mkdir -p "$staging"
           ext=""
           if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
-          for b in codex-account codex-auth codex-session cdx-panel droid-account cdx cdxr; do
+          for b in cdx cdxr cdxlogin cdxusage codex-account; do
             cp "target/${{ matrix.target }}/release/${b}${ext}" "$staging/"
           done
           cp README.md LICENSE CHANGELOG.md "$staging/"

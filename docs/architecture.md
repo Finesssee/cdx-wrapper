@@ -16,7 +16,7 @@ shell ──► cdx/cdxr ──► shared ~/.codex-cli auth swap ──► real 
           │
           ├─ cdxlogin       (temporary-home login capture)
           ├─ cdxusage       (active-account structured usage probe)
-          └─ codex-account  (install, metadata, migration, compatibility)
+          └─ codex-account  (internal install/migration/admin helper)
 ```
 
 ## Binaries (`src/bin/`)
@@ -26,14 +26,12 @@ shell ──► cdx/cdxr ──► shared ~/.codex-cli auth swap ──► real 
 | `cdx` / `cdxr`   | Active Rust launchers. Select an account, serialize auth switching, force file auth, and spawn real Codex. |
 | `cdxlogin`       | Temporary `CODEX_HOME` login capture. Stores only `auth.json` per account. |
 | `cdxusage`       | Active-account app-server rate-limit snapshot with per-account cache. |
-| `codex-account`  | Control-plane front door for install/uninstall, account metadata, migration, and compatibility commands. |
+| `codex-account`  | Internal helper for install/uninstall, migration, shell-init, and admin compatibility while those internals are still being ported. |
 
 ## Library (`src/`)
 
 - `lib.rs` — shell-init template generation, `default_base_home`, auth path
   resolution, `ensure_owner_only_file`.
-- `runtime_health.rs` — stale Codex runtime detection.
-- `session.rs` — shared session-index sync used by `cdxr` target resolution.
 - `v2/` — the account selection subsystem:
   - `accounts.rs` — identity/lane model, dedup, canonical lane ranking.
   - `launch.rs` — shared CLI-home auth activation, process locking, writeback, and env scrubbing.
@@ -59,10 +57,11 @@ Two wrapper resume shapes exist on purpose:
 2. `cdxr [target]` — select an account, then run native `codex resume`.
 
 Native `codex resume ...` is left untouched by shell init. Use `cdxr` when the
-resume needs account activation.
+resume needs account activation. `cdxr` resolves human targets from the shared
+session index and then delegates to native Codex.
 
 ## Legacy Layer
 
-The Bash/Python `bin/*` scripts are retained in source as migration/archive
-material. They are not built as Rust binaries and are not part of the normal
-`cdx` / `cdxr` launch path.
+The Bash/Python `bin/*` scripts and old shell snippets have been removed. The
+Rust code no longer embeds or executes them as a fallback. Hidden legacy helper
+commands now fail with guidance to use the supported `cdx` surface.

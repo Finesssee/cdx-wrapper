@@ -1,9 +1,7 @@
 //! Thin CLI-surface tests for the `codex-account` binary.
 //!
 //! These only exercise surfaces that don't require a real `codex` binary or a
-//! populated account store: `--help`, `shell-init <shell>`, and version flags.
-//! They catch breakage of the public CLI surface (renamed flags, removed
-//! subcommands, broken clap definitions) without spinning up real state.
+//! populated account store: `--help` and `shell-init <shell>`.
 
 use assert_cmd::Command;
 use predicates::prelude::PredicateBooleanExt;
@@ -22,8 +20,6 @@ fn help_lists_core_subcommands() {
         .stdout(contains("shell-init"))
         .stdout(contains("install"))
         .stdout(contains("uninstall"))
-        .stdout(contains("active"))
-        .stdout(contains("doctor"))
         .stdout(contains("migrate"));
 }
 
@@ -40,6 +36,12 @@ fn help_hides_legacy_control_plane_subcommands() {
         "login",
         "app-server-usage",
         "import-cliproxy",
+        "active",
+        "doctor",
+        "rename",
+        "clone",
+        "export",
+        "remove",
     ];
     let mut assertion = bin().arg("--help").assert().success();
     for command in hidden {

@@ -4,8 +4,6 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-use super::Env;
-
 pub(super) fn current_binary() -> Result<PathBuf> {
     std::env::current_exe().context("failed to resolve current executable")
 }
@@ -36,114 +34,6 @@ pub(super) fn detect_repo_root() -> Result<Option<PathBuf>> {
         return Ok(Some(cwd));
     }
     Ok(None)
-}
-
-pub(super) fn share_dir_candidates(base_home: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Ok(value) = env::var("CDX_WRAPPER_SHARE_DIR")
-        && !value.trim().is_empty()
-    {
-        out.push(PathBuf::from(value));
-    }
-    if let Ok(exe) = current_binary()
-        && let Some(parent) = exe.parent()
-    {
-        let exe_dir = parent
-            .canonicalize()
-            .unwrap_or_else(|_| parent.to_path_buf());
-        if let Some(up) = exe_dir.parent() {
-            out.push(up.join("share").join("cdx-wrapper"));
-        }
-        out.push(exe_dir.join("share").join("cdx-wrapper"));
-    }
-    if let Ok(value) = env::var("CDX_WRAPPER_BIN_DIR")
-        && !value.trim().is_empty()
-    {
-        let bin_dir = PathBuf::from(value);
-        if let Some(up) = bin_dir.parent() {
-            out.push(up.join("share").join("cdx-wrapper"));
-        }
-    }
-    out.push(base_home.join(".local").join("share").join("cdx-wrapper"));
-    let mut seen = std::collections::HashSet::new();
-    out.retain(|p| seen.insert(p.clone()));
-    out
-}
-
-pub(super) fn legacy_wrapper_path() -> Result<Option<PathBuf>> {
-    if let Ok(value) = env::var("CDX_WRAPPER_LEGACY_BIN")
-        && !value.trim().is_empty()
-    {
-        let path = PathBuf::from(value);
-        if path.exists() {
-            return Ok(Some(path));
-        }
-    }
-    if let Ok(value) = env::var("CDX_WRAPPER_LEGACY_DIR")
-        && !value.trim().is_empty()
-    {
-        let path = PathBuf::from(value).join("codex-account");
-        if path.exists() {
-            return Ok(Some(path));
-        }
-    }
-    let base_home = env::var_os("REAL_HOME")
-        .or_else(|| env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"));
-    for share in share_dir_candidates(&base_home) {
-        let path = share.join("legacy").join("codex-account");
-        if path.exists() {
-            return Ok(Some(path));
-        }
-    }
-    if let Some(repo_root) = detect_repo_root()? {
-        let path = repo_root.join("bin").join("codex-account");
-        if path.exists() {
-            return Ok(Some(path));
-        }
-    }
-    // Final fallback: extract the embedded legacy bundle into a user cache dir.
-    // This is what keeps the wrapper working when the binary has been copied
-    // away from its sibling `share/cdx-wrapper/legacy/` directory.
-    match super::legacy_bundle::extract_embedded_legacy() {
-        Ok(path) => Ok(Some(path)),
-        Err(err) => {
-            eprintln!("warning: failed to materialize embedded legacy bundle: {err:#}");
-            Ok(None)
-        }
-    }
-}
-
-pub(super) fn find_rust_binary(_env: &Env, name: &str) -> Result<PathBuf> {
-    let file = binary_name(name);
-    if let Ok(exe) = current_binary()
-        && let Some(parent) = exe.parent()
-    {
-        let candidate = parent.join(&file);
-        if candidate.exists() && candidate != exe {
-            return Ok(candidate);
-        }
-    }
-    if let Ok(value) = env::var("CDX_WRAPPER_BIN_DIR")
-        && !value.trim().is_empty()
-    {
-        let candidate = PathBuf::from(value).join(&file);
-        if candidate.exists() {
-            return Ok(candidate);
-        }
-    }
-    if let Some(repo_root) = detect_repo_root()? {
-        for candidate in [
-            repo_root.join("target").join("release").join(&file),
-            repo_root.join("target").join("debug").join(&file),
-        ] {
-            if candidate.exists() {
-                return Ok(candidate);
-            }
-        }
-    }
-    which::which(name).with_context(|| format!("failed to locate {name}"))
 }
 
 pub(super) fn build_release_binaries(repo_root: &Path) -> Result<()> {
@@ -199,26 +89,6 @@ pub(super) fn binary_name(name: &str) -> String {
     name.to_string()
 }
 
-pub(super) fn codex_session_binary(env: &Env) -> Result<PathBuf> {
-    if let Ok(value) = env::var("CODEX_SESSION_BIN") {
-        let path = PathBuf::from(value);
-        if path.exists() {
-            return Ok(path);
-        }
-    }
-    find_rust_binary(env, "codex-session")
-}
-
-pub(super) fn codex_auth_binary(env: &Env) -> Result<PathBuf> {
-    if let Ok(value) = env::var("CODEX_AUTH_BIN") {
-        let path = PathBuf::from(value);
-        if path.exists() {
-            return Ok(path);
-        }
-    }
-    find_rust_binary(env, "codex-auth")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,14 +103,14 @@ mod tests {
     #[cfg(windows)]
     fn binary_name_adds_exe_on_windows() {
         assert_eq!(binary_name("codex"), "codex.exe");
-        assert_eq!(binary_name("cdx-panel"), "cdx-panel.exe");
+        assert_eq!(binary_name("cdxusage"), "cdxusage.exe");
     }
 
     #[test]
     #[cfg(not(windows))]
     fn binary_name_is_bare_on_unix() {
         assert_eq!(binary_name("codex"), "codex");
-        assert_eq!(binary_name("cdx-panel"), "cdx-panel");
+        assert_eq!(binary_name("cdxusage"), "cdxusage");
     }
 
     #[test]

@@ -316,7 +316,7 @@ pub(super) fn render_posix_launcher(
     }
 }
 
-#[cfg(any(test, windows))]
+#[cfg(windows)]
 pub(super) fn render_cmd_launcher(
     name: &str,
     cdx_bin: &Path,
@@ -350,7 +350,7 @@ pub(super) fn render_cmd_launcher(
     }
 }
 
-#[cfg(any(test, windows))]
+#[cfg(windows)]
 pub(super) fn render_powershell_launcher(
     name: &str,
     cdx_bin: &Path,
@@ -415,7 +415,7 @@ pub(super) fn render_simple_posix_launcher(
     )
 }
 
-#[cfg(any(test, windows))]
+#[cfg(windows)]
 pub(super) fn render_simple_cmd_launcher(spec: &SimpleFrontdoorShim, binary_path: &Path) -> String {
     let env_var = frontdoor_binary_env_var(spec.binary);
     let default_bin = binary_path.display();
@@ -425,7 +425,7 @@ pub(super) fn render_simple_cmd_launcher(spec: &SimpleFrontdoorShim, binary_path
     )
 }
 
-#[cfg(any(test, windows))]
+#[cfg(windows)]
 pub(super) fn render_simple_powershell_launcher(
     spec: &SimpleFrontdoorShim,
     binary_path: &Path,
@@ -448,7 +448,7 @@ pub(super) fn render_posix_static_args(args: &[&str]) -> String {
         .collect::<String>()
 }
 
-#[cfg(any(test, windows))]
+#[cfg(windows)]
 pub(super) fn render_cmd_static_args(args: &[&str]) -> String {
     if args.is_empty() {
         String::new()
@@ -457,7 +457,7 @@ pub(super) fn render_cmd_static_args(args: &[&str]) -> String {
     }
 }
 
-#[cfg(any(test, windows))]
+#[cfg(windows)]
 pub(super) fn render_powershell_static_args(args: &[&str]) -> String {
     if args.is_empty() {
         String::new()
@@ -636,39 +636,6 @@ pub(super) fn remove_path_if_exists(path: &Path) -> Result<()> {
         fs::remove_dir_all(path)?;
     } else {
         fs::remove_file(path)?;
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-pub(super) fn symlink_path(src: &Path, dst: &Path) -> Result<()> {
-    use std::os::unix::fs::symlink;
-
-    if dst.is_symlink() || dst.exists() {
-        if dst.is_dir() && !dst.is_symlink() {
-            fs::remove_dir_all(dst)?;
-        } else {
-            fs::remove_file(dst)?;
-        }
-    }
-    symlink(src, dst)
-        .with_context(|| format!("failed to symlink {} -> {}", dst.display(), src.display()))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-pub(super) fn symlink_path(src: &Path, dst: &Path) -> Result<()> {
-    if dst.exists() {
-        if dst.is_dir() {
-            fs::remove_dir_all(dst)?;
-        } else {
-            fs::remove_file(dst)?;
-        }
-    }
-    if src.is_dir() {
-        fs::create_dir_all(dst)?;
-    } else {
-        fs::copy(src, dst)?;
     }
     Ok(())
 }

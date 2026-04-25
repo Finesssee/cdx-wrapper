@@ -1,36 +1,32 @@
-# Legacy Bash/Python layer
+# Pruned legacy layer
 
-`cdx-wrapper` has moved the normal Codex path to Rust. The scripts under
-`bin/` are retained as source archive and migration reference material; they are
-not part of the normal installed `cdx` surface.
+`cdx-wrapper` has moved the normal Codex path to Rust. The old Bash/Python
+script bundle under `bin/` and the old shell helper snippets under `shell/`
+have been removed from the repo. They are not installed, embedded, or used as a
+fallback path.
 
 ## Parity matrix
 
 | Legacy script       | Rust successor                                 | Status            |
 | ------------------- | ---------------------------------------------- | ----------------- |
-| `bin/codex-account` | `src/bin/codex-account.rs`                     | Internal Rust helper remains; Bash script is archive material. |
+| `bin/codex-account` | `src/bin/codex-account.rs`                     | Bash script removed; internal Rust helper remains for install/migration/admin. |
 | `bin/codex-auth`    | none                                           | Pruned from compiled Rust surface. |
-| `bin/codex-session` | `src/session.rs` for shared index sync only    | Standalone Rust binary pruned. |
+| `bin/codex-session` | none                                           | Standalone Rust binary and shared sync layer pruned. |
 | `bin/cdx-panel`     | none                                           | Pruned from compiled Rust surface. |
 | `bin/droid-account` | none                                           | Pruned from compiled Rust surface. |
 | `bin/cdx`           | `src/bin/cdx.rs`                               | Fully ported.     |
 | `bin/cdxr`          | `src/bin/cdxr.rs`                              | Fully ported.     |
 
-## Removal plan
+## Current cleanup state
 
-The legacy scripts will be removed in stages:
+- Installer exposes only `cdx`, `cdxr`, `cdxlogin`, and `cdxusage`.
+- `cdx` keeps only the supported user commands: `login`, `usage`, `list`,
+  `active`, `use`, `explain`, `migrate`, `doctor`, `install`, and `uninstall`.
+- Old public words like `quota`, `panel`, `rename`, `clone`, `export`, `import`,
+  `sessions`, and `smart-resume` fail explicitly instead of launching Codex as
+  if they were prompts.
+- The internal `codex-account` binary remains only so existing install,
+  uninstall, migration, and admin tests have a stable helper.
 
-1. **Now:** Installer exposes only `cdx`, `cdxr`, `cdxlogin`, and `cdxusage`.
-   The `codex-account` binary is built only as an internal helper for `cdx`.
-2. **Next:** Port the remaining `codex-account` install/account-management
-   internals directly into `cdx` subcommands.
-3. **Cleanup:** Delete the archived Bash/Python scripts once the internal
-   `codex-account` helper is no longer needed.
-
-No release numbers are committed here — this is an ordering, not a schedule.
-
-## Why keep the fallback at all?
-
-Only as reference material. The supported user workflow is `cdx`, and the
-compiled Rust surface no longer includes the old diagnostic/panel/Droid
-binaries.
+The next possible cleanup is to port the last installer/admin internals from
+`src/bin/codex-account.rs` into `cdx` itself, then remove the internal helper.

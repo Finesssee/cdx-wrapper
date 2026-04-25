@@ -54,9 +54,7 @@ pub fn resolve_target(env: &Env, target: &str) -> Result<String> {
 }
 
 fn load_rows_with_sync(env: &Env, sync_if_needed: bool) -> Result<Vec<SessionIndexRow>> {
-    if sync_if_needed {
-        let _ = crate::session::sync_global_session_names_if_needed_for_base_home(&env.base_home);
-    }
+    let _ = sync_if_needed;
     if !env.session_index_file.exists() {
         return Ok(Vec::new());
     }

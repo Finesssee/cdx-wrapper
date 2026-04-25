@@ -32,25 +32,12 @@ are shared globally under `~/.codex`, and `cdxr <target>` launches native
 
 ## Session name backfill
 
-Wrapper-launched Codex sessions get backfilled automatically after Codex
-exits. `codex-account sessions` and resume target resolution also backfill
-missing names from your real Codex history.
+Native Codex owns session naming and resume listing. `cdxr` activates the
+selected account, then delegates to native `codex resume ...`; it does not run
+the old `codex-account sessions`, panel, or sync-name control plane.
 
-Stable human-readable names are written into
-`~/.codex/session_index.jsonl`, so native `codex resume --all` benefits
-too. `codex-account sessions` layers dynamic badges like `active`, `stale`,
-`old`, and `greeting-only` on top for display; the saved thread name stays
-clean.
-
-Labels use a cleaner custom scheme instead of raw `hi`/`hello` garbage.
-`codex-account sync-session-names --refresh-bad` is intentionally
-conservative: it rewrites only explicit junk or fallback labels such as
-`hi`, `ok`, `greeting-only · session ...`, `session ...`,
-`<turn_aborted> ...`, or loader-noise placeholders, and leaves rough or
-manual human labels alone.
-
-Session history is still shared globally in the current design, so the
-panel calls that out as `sessions: shared`.
+Session history is still shared globally in the wrapper CLI home, so use
+native `codex resume --all` for browsing sessions.
 
 ## Post-run queue
 
@@ -65,19 +52,9 @@ Wrapped `cdx` / `cdxr` launches use the wrapper CLI home as the runtime home,
 so session rollouts land under the shared CLI root:
 `~/.codex-cli/sessions/...`.
 
-## Stale helper cleanup
+## Removed cleanup layer
 
-Wrapped Codex launches also scan for stale shared `arg0` helper runtimes
-before spawning a fresh `codex` process. This catches the recurring
-`Failed to apply patch` / `os error 2` failure mode where an older still-
-running session kept `PATH` entries pointing at deleted helper targets from
-an old Codex install under `/usr/lib/node_modules/@openai/codex/...`.
-
-`codex-account cleanup` also kills stale Codex runtime trees whose `PATH`
-still references broken shared `~/.codex-cli/tmp/arg0/codex-arg0*` helper dirs
-or the deleted legacy `/usr/lib/node_modules/@openai/codex` install path,
-then prunes broken helper dirs that are no longer referenced by any live
-process.
-
-See [`docs/runtime.md`](runtime.md) for the full runtime-health model and
-MCP janitor.
+The old stale-helper cleanup and session-name sync subsystem has been removed
+from the active code. Runtime-health behavior that remains relevant should be
+wired into `cdx doctor` or normal launch paths instead of carried as a legacy
+command.

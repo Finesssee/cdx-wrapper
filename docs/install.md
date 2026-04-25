@@ -69,7 +69,8 @@ edges:
 | `CDX_USAGE_TIMEOUT_SECONDS` | timeout for `cdxusage` app-server and fallback status probes |
 
 `cdx`, `cdxr`, `cdxlogin`, and `cdxusage` are installed as real binaries. The
-old quota/panel alias surface is not installed by default.
+old quota/panel/session/clone/export alias surface is not installed and no
+longer has a Bash fallback in the repo.
 
 ## Machine paths
 
@@ -84,7 +85,10 @@ desktop app's `~/.codex/auth.json`.
 ## Shared env layer for wrapped shells
 
 Account sessions use a shared dev-environment layer from the real home.
-Interactive account shells (`cdxaccount shell <acct>`) use a tiny wrapper
+The old account-local interactive shell helper is no longer part of the
+supported `cdx` surface. Historical account-local shell/config files may still
+exist on disk, but they are not the active launch path.
+Interactive account shells in the internal helper use a tiny wrapper
 around the host shell (`zsh` on macOS, `bash` fallback elsewhere) so they
 still source the real shell config but restore account-local history.
 `XDG_CONFIG_HOME` and `GH_CONFIG_DIR` point at the real `~/.config`, and
@@ -103,9 +107,9 @@ machine-global `/etc/environment` or shell export cannot silently hijack
 intentionally want `cdx` to honor those variables for a custom
 proxy/provider setup, launch with `CDX_PRESERVE_PROVIDER_ENV=1`.
 
-Old account-local shell/config files are intentionally left in place as
-backups when the wrapper switches a path over to the shared model. They are
-no longer the active source of truth.
+Old account-local shell/config files are intentionally left in place as backups
+when the wrapper switches a path over to the shared model. They are no longer
+the active source of truth.
 
 ## Move it to a VPS
 
@@ -117,7 +121,7 @@ ssh user@your-vps
 chmod +x ~/cdx-wrapper/scripts/install.sh
 ~/cdx-wrapper/scripts/install.sh
 source ~/.zshrc
-cdxdoctor && cdxaudit && cdx
+cdx doctor && cdx
 ```
 
 If copied auth tokens are rejected on the VPS, just re-run `cdxlogin` there

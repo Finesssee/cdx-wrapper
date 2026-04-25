@@ -37,6 +37,7 @@ The shared-auth runtime no longer builds or uses the old selector stack:
 - no v2 cliproxy quota snapshot reader
 - no v2 activity/process ledgers
 - no session-account pin map for `cdxr`
+- no stale runtime cleanup/session-name sync subsystem
 - no compiled `codex-auth`, `codex-session`, `cdx-panel`, or `droid-account`
   Rust binaries
 
@@ -45,3 +46,7 @@ helper for install, migration, and account mutation commands exposed through
 `cdx`. `cdx list`, `cdx active`, and `cdx use` are native so normal account
 inspection and activation report the current shared-CLI model directly instead
 of old quota/proxy wording.
+
+The archived Bash/Python fallback bundle has been removed. Hidden legacy
+commands now fail with a clear message instead of extracting or executing old
+scripts.

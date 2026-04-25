@@ -53,6 +53,15 @@ fn run_cdx_subcommand(args: &[String]) -> Result<Option<i32>> {
             "`cdx account ...` has been removed; use `cdx list`, `cdx active`, or `cdx use <account>`"
         );
     }
+    if binary == "cdx-removed-legacy-subcommand" {
+        let command = forwarded
+            .first()
+            .map(String::as_str)
+            .unwrap_or("legacy command");
+        bail!(
+            "`cdx {command}` is not part of the supported cdx surface anymore; use `cdx list`, `cdx active`, `cdx use <account>`, `cdx explain <account>`, `cdx login`, `cdx usage`, `cdx doctor`, or `cdxr`"
+        );
+    }
     if binary == "cdx-list" {
         let options = parse_list_args(&forwarded)?;
         let env = Env::load();
@@ -133,9 +142,11 @@ fn cdx_subcommand_helper(args: &[String]) -> Option<(&'static str, Vec<String>)>
         "active" => Some(("cdx-active", args[1..].to_vec())),
         "use" => Some(("cdx-use", args[1..].to_vec())),
         "explain" => Some(("cdx-explain", args[1..].to_vec())),
-        "migrate" | "install" | "uninstall" | "resolve" | "touched" | "last" | "rename" => {
-            Some(("codex-account", args.to_vec()))
-        }
+        "migrate" | "install" | "uninstall" => Some(("codex-account", args.to_vec())),
+        "resolve" | "touched" | "last" | "rename" | "panel" | "quota" | "favorite" | "clone"
+        | "export" | "import" | "remove" | "logout" | "shell" | "sessions" | "smart-resume"
+        | "repick-resume" | "pick" | "audit" | "cleanup" | "mcp-status" | "sync-session-names"
+        | "import-cliproxy" => Some(("cdx-removed-legacy-subcommand", args.to_vec())),
         _ => None,
     }
 }
@@ -865,6 +876,10 @@ mod tests {
             cdx_subcommand_helper(&args(&["migrate"])),
             Some(("codex-account", args(&["migrate"])))
         );
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["install"])),
+            Some(("codex-account", args(&["install"])))
+        );
     }
 
     #[test]
@@ -950,6 +965,17 @@ mod tests {
         assert_eq!(
             cdx_subcommand_helper(&args(&["accounts"])),
             Some(("cdx-removed-account-alias", args(&["accounts"])))
+        );
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["rename", "alice", "work"])),
+            Some((
+                "cdx-removed-legacy-subcommand",
+                args(&["rename", "alice", "work"])
+            ))
+        );
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["quota"])),
+            Some(("cdx-removed-legacy-subcommand", args(&["quota"])))
         );
     }
 

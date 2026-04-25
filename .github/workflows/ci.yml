@@ -96,7 +96,7 @@ jobs:
 
       - name: Build release binaries
         shell: bash
-        run: cargo build --release --bin codex-account --bin codex-auth --bin codex-session --bin cdx-panel --bin droid-account --bin cdx --bin cdxr
+        run: cargo build --release --bin cdx --bin cdxr --bin cdxlogin --bin cdxusage --bin codex-account
 
       - name: Installer PATH probe (Unix)
         if: runner.os != 'Windows'
@@ -107,7 +107,8 @@ jobs:
           ./scripts/install.sh --shell bash --bin-dir "$tmpdir/bin" --profile "$tmpdir/.bashrc"
           test -x "$tmpdir/bin/cdx"
           test -x "$tmpdir/bin/cdxr"
-          test -x "$tmpdir/bin/codex-account"
+          test -x "$tmpdir/bin/cdxlogin"
+          test -x "$tmpdir/bin/cdxusage"
           grep -q 'cdx-wrapper' "$tmpdir/.bashrc"
 
       - name: Installer PATH probe (Windows)
@@ -122,5 +123,6 @@ jobs:
           ./scripts/install.ps1 --shell powershell --bin-dir $binDir --profile $profilePath
           if (-not (Test-Path (Join-Path $binDir "cdx.cmd"))) { throw "missing cdx.cmd" }
           if (-not (Test-Path (Join-Path $binDir "cdxr.cmd"))) { throw "missing cdxr.cmd" }
-          if (-not (Test-Path (Join-Path $binDir "codex-account.exe"))) { throw "missing codex-account.exe" }
+          if (-not (Test-Path (Join-Path $binDir "cdxlogin.cmd"))) { throw "missing cdxlogin.cmd" }
+          if (-not (Test-Path (Join-Path $binDir "cdxusage.cmd"))) { throw "missing cdxusage.cmd" }
           if (-not (Select-String -Path $profilePath -Pattern 'cdx-wrapper' -Quiet)) { throw "missing profile block" }

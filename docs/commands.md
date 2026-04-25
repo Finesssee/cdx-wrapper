@@ -67,8 +67,9 @@ running Codex session.
 `cdx migrate` is the supported migration path. It imports only `auth.json`
 files from older wrapper storage, reconciles the current shared
 `~/.codex-cli/auth.json`, and leaves legacy sessions/config/cache/log/sqlite state
-untouched. Old archive and cliproxy scripts are retained only as source archive
-material, not as normal workflow commands.
+untouched. The old Bash/Python script bundle has been removed from the repo;
+hidden compatibility commands now fail instead of falling back to archived
+scripts.
 
 See [`docs/accounts.md`](accounts.md) for identity and auth-file storage
 semantics.
@@ -88,7 +89,6 @@ semantics.
 ## Repo layout
 
 ```
-bin/                      legacy scripts retained in source only
 scripts/install.sh        Unix bootstrap wrapper around the internal installer
 scripts/install.ps1       native PowerShell bootstrap
 scripts/launch-agent-helper.sh   macOS LaunchAgent helper
@@ -96,5 +96,5 @@ src/bin/cdx.rs            serialized shared-CLI-home launcher and account front 
 src/bin/cdxr.rs           serialized shared-CLI-home Codex resume launcher
 src/bin/cdxlogin.rs       temporary-home login capture
 src/bin/cdxusage.rs       active-account structured usage probe
-src/bin/codex-account.rs  internal compatibility/admin implementation
+src/bin/codex-account.rs  internal install/migration/admin helper
 ```

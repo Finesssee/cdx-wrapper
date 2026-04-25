@@ -112,14 +112,14 @@ Topic-level docs live in [`docs/`](docs/):
 - [`docs/commands.md`](docs/commands.md) — `cdx` command reference + repo
   layout
 - [`docs/accounts.md`](docs/accounts.md) — identity resolution, lane
-  dedup, legacy cli-proxy imports, auth metadata
+  dedup, explicit legacy cli-proxy import notes, auth metadata
 - [`docs/quota.md`](docs/quota.md) — active-account usage snapshot behavior
 - [`docs/sessions.md`](docs/sessions.md) — resume shapes, account selection,
   name backfill, post-run queue, rollout storage
-- [`docs/runtime.md`](docs/runtime.md) — shared-auth runtime and pruned legacy notes
+- [`docs/runtime.md`](docs/runtime.md) — shared CLI-home runtime and pruned legacy notes
 - [`docs/architecture.md`](docs/architecture.md) — how the Rust binaries
-  and legacy Bash fallback fit together
-- [`docs/legacy.md`](docs/legacy.md) — legacy `bin/*` scripts and their
+  fit together
+- [`docs/legacy.md`](docs/legacy.md) — pruned legacy script history and
   Rust replacements
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — dev setup, testing, PR checklist
 - [`CHANGELOG.md`](CHANGELOG.md) — user-facing change history

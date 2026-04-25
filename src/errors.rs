@@ -47,7 +47,7 @@ pub enum AppError {
     #[error("account `{name}` is not recognized")]
     UnknownAccount { name: String },
 
-    /// A required external binary (codex, codex-session, cdx-panel, …) was not found.
+    /// A required external binary, usually native Codex, was not found.
     #[error("required binary `{name}` was not found")]
     MissingBinary { name: String },
 
