@@ -16,7 +16,7 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx login --browser\|--device` | skip the menu and use the explicit native login mode |
 | `cdx login --manual-callback` | fallback browser flow: print auth URL, let you paste the final callback URL, then save/activate `auth.json`; alias: `--fallback-url` |
 | `cdx login --account <account>` | override the auto-derived account label |
-| `cdx status [--json]` | non-mutating snapshot of CLI active account, Desktop active account, account counts, lock state, and key paths |
+| `cdx status [--json]` | non-mutating snapshot of CLI active account, Desktop active account, Codex config, account counts, lock state, and key paths |
 | `cdx usage [--json]` | lock-protected active-account structured usage snapshot with per-account cache |
 | `cdx usage --all [--json]` | check every usable account, print 5h/7d limits in local time, and restore the original active account |
 | `cdx explain <account> [--json]` | show one account's identity/workspace metadata and live 5h/7d usage when launchable |
@@ -68,6 +68,9 @@ account into `~/.codex/auth.json`. It does not change the active CLI account in
 - Start automation with `cdx status --json` when an agent needs one quick,
   non-mutating snapshot before deciding whether to switch accounts, refresh
   usage, or restart Codex.app.
+- `cdx` and `cdxr` force `service_tier="flex"` and `features.fast_mode=false`
+  on wrapper-managed Codex launches. `cdx status` reports the shared config
+  values so agents can spot a Desktop-side fast-mode config before testing.
 - Every primary entry point supports `--help`: `cdx`, `cdx login`,
   `cdx status`, `cdx usage`, and `cdxr`.
 - Help output is layered and includes examples instead of dumping the whole

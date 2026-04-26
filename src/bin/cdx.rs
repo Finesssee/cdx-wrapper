@@ -1,3 +1,4 @@
+use std::fs;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::path::PathBuf;
@@ -343,6 +344,7 @@ struct StatusReport {
     ok: bool,
     cli: CliStatus,
     desktop: DesktopStatusBrief,
+    config: ConfigStatus,
     accounts: AccountCounts,
     lock: LockStatus,
     paths: StatusPaths,
@@ -368,6 +370,17 @@ struct DesktopStatusBrief {
     app_running: Option<bool>,
     app_server_running: Option<bool>,
     control_socket: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct ConfigStatus {
+    file: String,
+    model: Option<String>,
+    service_tier: Option<String>,
+    model_reasoning_effort: Option<String>,
+    plan_mode_reasoning_effort: Option<String>,
+    fast_mode: Option<bool>,
+    fast_default_opt_out: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -404,6 +417,19 @@ fn run_status(env: &Env, options: &StatusOptions) -> Result<i32> {
 
 fn build_status_report(env: &Env) -> StatusReport {
     let mut warnings = Vec::new();
+    let config = load_config_status(env);
+    if config.service_tier.as_deref() == Some("fast") {
+        warnings.push(
+            "Codex config uses service_tier=\"fast\"; cdx/cdxr override launches to flex, but Codex.app may need config/restart"
+                .to_string(),
+        );
+    }
+    if config.fast_mode == Some(true) {
+        warnings.push(
+            "Codex config has features.fast_mode=true; cdx/cdxr override launches to false, but Codex.app may need config/restart"
+                .to_string(),
+        );
+    }
     let all_accounts = discover_all(env).unwrap_or_else(|err| {
         warnings.push(format!("account discovery failed: {err}"));
         Vec::new()
@@ -484,6 +510,7 @@ fn build_status_report(env: &Env) -> StatusReport {
                 .as_ref()
                 .map(|status| status.desktop_control_socket_exists),
         },
+        config,
         accounts: AccountCounts {
             total: all_accounts.len(),
             usable: usable_accounts.len(),
@@ -523,6 +550,16 @@ fn print_status_report(report: &StatusReport) {
         report.desktop.seven_day_left.as_deref().unwrap_or("?")
     );
     println!(
+        "Config: model {} / tier {} / fast_mode {}",
+        report.config.model.as_deref().unwrap_or("?"),
+        report.config.service_tier.as_deref().unwrap_or("?"),
+        report
+            .config
+            .fast_mode
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "?".to_string())
+    );
+    println!(
         "Lock: {}",
         if report.lock.active {
             format!(
@@ -541,6 +578,50 @@ fn print_status_report(report: &StatusReport) {
     for warning in &report.warnings {
         println!("WARN: {warning}");
     }
+}
+
+fn load_config_status(env: &Env) -> ConfigStatus {
+    let config_file = env.shared_codex_dir.join("config.toml");
+    let parsed = fs::read_to_string(&config_file)
+        .ok()
+        .and_then(|contents| contents.parse::<toml::Value>().ok());
+    ConfigStatus {
+        file: config_file.display().to_string(),
+        model: parsed
+            .as_ref()
+            .and_then(|value| toml_string(value, &["model"])),
+        service_tier: parsed
+            .as_ref()
+            .and_then(|value| toml_string(value, &["service_tier"])),
+        model_reasoning_effort: parsed
+            .as_ref()
+            .and_then(|value| toml_string(value, &["model_reasoning_effort"])),
+        plan_mode_reasoning_effort: parsed
+            .as_ref()
+            .and_then(|value| toml_string(value, &["plan_mode_reasoning_effort"])),
+        fast_mode: parsed
+            .as_ref()
+            .and_then(|value| toml_bool(value, &["features", "fast_mode"])),
+        fast_default_opt_out: parsed
+            .as_ref()
+            .and_then(|value| toml_bool(value, &["notice", "fast_default_opt_out"])),
+    }
+}
+
+fn toml_string(value: &toml::Value, path: &[&str]) -> Option<String> {
+    let mut current = value;
+    for segment in path {
+        current = current.get(*segment)?;
+    }
+    current.as_str().map(str::to_string)
+}
+
+fn toml_bool(value: &toml::Value, path: &[&str]) -> Option<bool> {
+    let mut current = value;
+    for segment in path {
+        current = current.get(*segment)?;
+    }
+    current.as_bool()
 }
 
 #[derive(Debug, PartialEq, Eq)]

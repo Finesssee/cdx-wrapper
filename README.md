@@ -63,6 +63,8 @@ Every wrapper-managed Codex invocation adds:
 
 ```bash
 -c 'cli_auth_credentials_store="file"'
+-c 'service_tier="flex"'
+-c 'features.fast_mode=false'
 ```
 
 The wrapper holds a global lock for the full child Codex process. A second
@@ -87,7 +89,7 @@ The shared CLI-home auth migration has landed for the core Codex surfaces:
 
 - `cdx` — serialized shared-`~/.codex-cli` Codex launch
 - `cdx login` — temporary-home login capture that stores only `auth.json`
-- `cdx status` — one non-mutating CLI/Desktop/account/lock snapshot for agents
+- `cdx status` — one non-mutating CLI/Desktop/config/account/lock snapshot for agents
 - `cdx usage` — active-account structured app-server usage snapshot
 - `cdx usage --all` — all usable accounts with local-time 5h/7d limits
 - `cdx app status` / `cdx app usage` — Codex.app diagnostics from a temporary

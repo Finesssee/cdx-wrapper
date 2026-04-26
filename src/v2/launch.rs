@@ -698,11 +698,17 @@ fn sanitize_version_for_filename(version: &str) -> String {
 
 fn with_required_config_overrides(args: &[String]) -> Vec<String> {
     let args = without_config_override(args, "cli_auth_credentials_store=");
+    let args = without_config_override(&args, "service_tier=");
+    let args = without_config_override(&args, "features.fast_mode=");
     let mut launch_args = Vec::new();
     if !has_config_override(&args, "check_for_update_on_startup=") {
         launch_args.push("-c".to_string());
         launch_args.push("check_for_update_on_startup=false".to_string());
     }
+    launch_args.push("-c".to_string());
+    launch_args.push("service_tier=\"flex\"".to_string());
+    launch_args.push("-c".to_string());
+    launch_args.push("features.fast_mode=false".to_string());
     launch_args.push("-c".to_string());
     launch_args.push("cli_auth_credentials_store=\"file\"".to_string());
     launch_args.extend(args);
@@ -1083,6 +1089,9 @@ fi
             &[
                 "-c".to_string(),
                 "cli_auth_credentials_store=\"keyring\"".to_string(),
+                "--config=service_tier=\"fast\"".to_string(),
+                "--config".to_string(),
+                "features.fast_mode=true".to_string(),
                 "resume".to_string(),
             ],
         )
@@ -1096,7 +1105,11 @@ fi
             .collect::<Vec<_>>();
 
         assert!(args.contains(&"cli_auth_credentials_store=\"file\"".to_string()));
+        assert!(args.contains(&"service_tier=\"flex\"".to_string()));
+        assert!(args.contains(&"features.fast_mode=false".to_string()));
         assert!(!args.contains(&"cli_auth_credentials_store=\"keyring\"".to_string()));
+        assert!(!args.contains(&"service_tier=\"fast\"".to_string()));
+        assert!(!args.contains(&"features.fast_mode=true".to_string()));
     }
 
     #[test]
