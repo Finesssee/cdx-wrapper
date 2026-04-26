@@ -21,6 +21,7 @@ final class SwitcherModel: ObservableObject {
         }
     }
     @Published private(set) var lastNotificationSummary: String?
+    @Published private(set) var lastUsageUpdatedAt: Date?
 
     private let client = CdxClient()
     private var notifiedUsageKeys: Set<String>
@@ -40,9 +41,7 @@ final class SwitcherModel: ObservableObject {
     }
 
     func refreshForOpen() async {
-        await refresh()
-        guard state.usageRows.isEmpty else { return }
-        await refreshUsage()
+        await refreshFull()
     }
 
     func refresh() async {
@@ -70,6 +69,7 @@ final class SwitcherModel: ObservableObject {
         errorMessage = nil
         do {
             state = try await client.loadState()
+            lastUsageUpdatedAt = Date()
             message = "Updated \(Date().formatted(date: .omitted, time: .shortened))"
             notifyUsageChanges()
         } catch {
@@ -92,6 +92,7 @@ final class SwitcherModel: ObservableObject {
                 desktopUsage: state.desktopUsage,
                 desktopStatus: state.desktopStatus
             )
+            lastUsageUpdatedAt = Date()
             message = "Usage updated \(Date().formatted(date: .omitted, time: .shortened))"
             notifyUsageChanges()
         } catch {
@@ -129,7 +130,8 @@ final class SwitcherModel: ObservableObject {
         let desktop = state.desktopUsage?.desktopAccount
             ?? state.desktopUsage?.accountIdentity?.email
             ?? "unknown"
-        return "cli=\(cli) desktop=\(desktop) accounts=\(state.accounts.count)"
+        let usageErrors = state.usageRows.filter { $0.error != nil }.count
+        return "cli=\(cli) desktop=\(desktop) accounts=\(state.accounts.count) usage_rows=\(state.usageRows.count) usage_errors=\(usageErrors)"
     }
 
     func testNotification() {
@@ -225,7 +227,15 @@ final class SwitcherModel: ObservableObject {
         do {
             try await operation()
             message = success
-            state = try await client.loadBaseState()
+            let base = try await client.loadBaseState()
+            state = SwitcherState(
+                accounts: base.accounts,
+                usageRows: state.usageRows,
+                activeCliAccount: base.activeCliAccount,
+                desktopUsage: base.desktopUsage,
+                desktopStatus: base.desktopStatus
+            )
+            await refreshUsage()
         } catch {
             show(error)
         }

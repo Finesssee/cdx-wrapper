@@ -8,15 +8,6 @@ final class CDXSwitcherApp: NSObject, NSApplicationDelegate {
     private var monitorTask: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if CommandLine.arguments.contains("--once") {
-            Task {
-                await model.refreshFull()
-                print(model.diagnosticSummary())
-                NSApp.terminate(nil)
-            }
-            return
-        }
-
         NSApp.setActivationPolicy(.accessory)
         LocalNotifier.configure()
         configurePopover()

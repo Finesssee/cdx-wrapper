@@ -28,9 +28,9 @@ struct SwitcherView: View {
                 }
                 Spacer()
                 Button {
-                    Task { await model.refresh() }
+                    Task { await model.refreshFull() }
                 } label: {
-                    if model.isLoading {
+                    if model.isLoading || model.isRefreshingUsage {
                         ProgressView()
                             .controlSize(.small)
                     } else {
@@ -38,7 +38,7 @@ struct SwitcherView: View {
                     }
                 }
                 .buttonStyle(.bordered)
-                .help("Refresh accounts and active account state")
+                .help("Refresh accounts, active state, and usage")
             }
 
             HStack(spacing: 12) {
@@ -52,6 +52,21 @@ struct SwitcherView: View {
                     value: desktopDisplay,
                     systemImage: "macwindow"
                 )
+            }
+
+            if let desktop = model.state.desktopUsage {
+                HStack(spacing: 8) {
+                    Label("Desktop usage", systemImage: "gauge.with.dots.needle.67percent")
+                        .foregroundStyle(.blue)
+                    Text("5h \(desktop.fiveHourLeft ?? "?") · 7d \(desktop.sevenDayLeft ?? "?")")
+                        .fontWeight(.medium)
+                    if let reset = desktop.fiveHourResetLocal {
+                        Text("resets \(reset)")
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .font(.caption)
             }
 
             if let status = model.state.desktopStatus {
@@ -100,6 +115,15 @@ struct SwitcherView: View {
                 }
                 .font(.caption)
             }
+
+            if !model.state.usageRows.isEmpty {
+                HStack(spacing: 8) {
+                    Label(usageStatusText, systemImage: "clock.arrow.circlepath")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .font(.caption)
+            }
         }
         .padding(16)
     }
@@ -109,6 +133,20 @@ struct SwitcherView: View {
             return account
         }
         return model.state.desktopUsage?.accountIdentity?.email ?? "unknown"
+    }
+
+    private var usageStatusText: String {
+        let errorCount = model.state.usageRows.filter { $0.error != nil }.count
+        let base: String
+        if let updated = model.lastUsageUpdatedAt {
+            base = "Usage updated \(updated.formatted(date: .omitted, time: .shortened))"
+        } else {
+            base = "Usage loaded"
+        }
+        if errorCount == 0 {
+            return "\(base) · \(model.state.usageRows.count) accounts"
+        }
+        return "\(base) · \(model.state.usageRows.count) accounts · \(errorCount) token issue"
     }
 
     private var accountList: some View {
@@ -281,6 +319,13 @@ private struct AccountRowView: View {
                 }
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+                if let error = item.usage?.error {
+                    Text(shortError(error))
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 6) {
@@ -317,5 +362,12 @@ private struct AccountRowView: View {
         default:
             return .secondary
         }
+    }
+
+    private func shortError(_ error: String) -> String {
+        if error.contains("token_invalidated") || error.contains("authentication token has been invalidated") {
+            return "token invalidated, re-login needed"
+        }
+        return error
     }
 }
