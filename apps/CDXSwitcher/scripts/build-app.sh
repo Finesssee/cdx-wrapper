@@ -13,6 +13,8 @@ if [[ -e "$APP_DIR" ]]; then
 fi
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$EXECUTABLE" "$APP_DIR/Contents/MacOS/CDXSwitcher"
+cp "Resources/CDXSwitcher.icns" "$APP_DIR/Contents/Resources/CDXSwitcher.icns"
+cp "Resources/CDXSwitcherLogo.png" "$APP_DIR/Contents/Resources/CDXSwitcherLogo.png"
 
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -28,6 +30,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
   <string>CDX Switcher</string>
   <key>CFBundleDisplayName</key>
   <string>CDX Switcher</string>
+  <key>CFBundleIconFile</key>
+  <string>CDXSwitcher</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

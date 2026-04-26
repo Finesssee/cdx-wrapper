@@ -61,6 +61,8 @@ swift run CDXSwitcher
 ```
 
 The app appears as `CDX` in the macOS menu bar.
+The bundled app icon and menu-bar mark are generated raster assets stored in
+`Resources/CDXSwitcher.icns` and `Resources/CDXSwitcherLogo.png`.
 
 Opening the menu refreshes account and active-state data, then loads the slower
 all-account 5h/7d sweep in the background. Use `Refresh Usage` to retry it.

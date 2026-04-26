@@ -42,7 +42,13 @@ final class CDXSwitcherApp: NSObject, NSApplicationDelegate {
 
     private func configureStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.title = "CDX"
+        if let image = Bundle.main.image(forResource: "CDXSwitcherLogo") {
+            image.size = NSSize(width: 18, height: 18)
+            image.isTemplate = false
+            item.button?.image = image
+        } else {
+            item.button?.title = "CDX"
+        }
         item.button?.target = self
         item.button?.action = #selector(togglePopover(_:))
         statusItem = item
