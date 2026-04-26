@@ -15,7 +15,7 @@ enum CdxClientError: LocalizedError {
 }
 
 struct CdxClient {
-    var cdxPath: String = "cdx"
+    var cdxPath: String = "\(NSHomeDirectory())/.local/bin/cdx"
 
     func loadState() async throws -> SwitcherState {
         let base = try await loadBaseState()
@@ -32,13 +32,15 @@ struct CdxClient {
     func loadBaseState() async throws -> SwitcherState {
         async let accounts = listAccounts()
         async let cli = activeCliAccount()
-        async let desktop = desktopUsage()
-        async let status = desktopStatus()
+        let loadedAccounts = try await accounts
+        let loadedCli = try await cli
+        let desktop = try await desktopUsage()
+        let status = try await desktopStatus()
 
-        return try await SwitcherState(
-            accounts: accounts,
+        return SwitcherState(
+            accounts: loadedAccounts,
             usageRows: [],
-            activeCliAccount: cli?.account,
+            activeCliAccount: loadedCli?.account,
             desktopUsage: desktop,
             desktopStatus: status
         )
@@ -159,8 +161,8 @@ struct CdxClient {
     private func commandEnvironment() -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
         let extraPath = [
-            "\(NSHomeDirectory())/.cargo/bin",
             "\(NSHomeDirectory())/.local/bin",
+            "\(NSHomeDirectory())/.cargo/bin",
             "/opt/homebrew/bin",
             "/usr/local/bin",
             "/usr/bin",

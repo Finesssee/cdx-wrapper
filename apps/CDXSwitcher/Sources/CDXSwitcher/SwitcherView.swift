@@ -47,7 +47,7 @@ struct SwitcherView: View {
                 )
                 StatusPill(
                     title: "Desktop",
-                    value: model.state.desktopUsage?.accountIdentity?.email ?? "unknown",
+                    value: desktopDisplay,
                     systemImage: "macwindow"
                 )
             }
@@ -72,6 +72,13 @@ struct SwitcherView: View {
         .padding(16)
     }
 
+    private var desktopDisplay: String {
+        if let account = model.state.desktopUsage?.desktopAccount {
+            return account
+        }
+        return model.state.desktopUsage?.accountIdentity?.email ?? "unknown"
+    }
+
     private var accountList: some View {
         ScrollView {
             LazyVStack(spacing: 8) {
@@ -79,7 +86,7 @@ struct SwitcherView: View {
                     AccountRowView(
                         item: item,
                         activeCliAccount: model.state.activeCliAccount,
-                        desktopEmail: model.state.desktopUsage?.accountIdentity?.email,
+                        desktopAccount: model.state.desktopUsage?.desktopAccount,
                         isLoading: model.isLoading,
                         useCli: {
                             Task { await model.useCli(item.account.account) }
@@ -174,7 +181,7 @@ private struct StatusPill: View {
 private struct AccountRowView: View {
     let item: AccountDisplay
     let activeCliAccount: String?
-    let desktopEmail: String?
+    let desktopAccount: String?
     let isLoading: Bool
     let useCli: () -> Void
     let useDesktop: () -> Void
@@ -184,8 +191,7 @@ private struct AccountRowView: View {
     }
 
     private var isDesktopActive: Bool {
-        guard let desktopEmail else { return false }
-        return desktopEmail.caseInsensitiveCompare(item.account.email) == .orderedSame
+        desktopAccount == item.account.account
     }
 
     var body: some View {

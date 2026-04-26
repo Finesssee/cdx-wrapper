@@ -18,6 +18,10 @@ auth in already-open windows. If the Desktop header updates in CDX Switcher but
 the visible Codex.app window still shows the old account, use `Restart
 Codex.app`.
 
+The Desktop header uses `cdx app active --json`'s `desktop_account` field when
+available. That field matches `~/.codex/auth.json` back to an exact saved cdx
+account key, so same-email workspaces do not get marked active by accident.
+
 ## Build
 
 ```bash

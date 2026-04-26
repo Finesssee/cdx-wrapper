@@ -96,6 +96,8 @@ struct UsageRow: Codable {
 struct DesktopUsage: Codable {
     let source: String
     let desktopHome: String
+    let desktopAccount: String?
+    let desktopAccountMatch: String?
     let accountIdentity: UsageAccountIdentity?
     let plan: String?
     let fiveHourLeft: String?
@@ -106,6 +108,8 @@ struct DesktopUsage: Codable {
     enum CodingKeys: String, CodingKey {
         case source
         case desktopHome = "desktop_home"
+        case desktopAccount = "desktop_account"
+        case desktopAccountMatch = "desktop_account_match"
         case accountIdentity = "account_identity"
         case plan
         case fiveHourLeft = "five_hour_left"

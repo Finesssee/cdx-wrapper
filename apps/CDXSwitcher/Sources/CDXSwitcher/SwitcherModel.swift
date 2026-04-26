@@ -101,7 +101,9 @@ final class SwitcherModel: ObservableObject {
 
     func diagnosticSummary() -> String {
         let cli = state.activeCliAccount ?? "unknown"
-        let desktop = state.desktopUsage?.accountIdentity?.email ?? "unknown"
+        let desktop = state.desktopUsage?.desktopAccount
+            ?? state.desktopUsage?.accountIdentity?.email
+            ?? "unknown"
         return "cli=\(cli) desktop=\(desktop) accounts=\(state.accounts.count)"
     }
 

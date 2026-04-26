@@ -5,6 +5,7 @@ use std::process::Command;
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
 use serde::Serialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
@@ -44,6 +45,8 @@ pub struct DesktopUsageSnapshot {
     pub source: String,
     pub captured_at: String,
     pub desktop_home: String,
+    pub desktop_account: Option<String>,
+    pub desktop_account_match: String,
     pub account_identity: Option<UsageAccountIdentity>,
     pub plan: Option<String>,
     pub rate_limits: Vec<UsageRateLimit>,
@@ -254,6 +257,9 @@ fn desktop_usage(env: &Env) -> Result<DesktopUsageSnapshot> {
             auth.display()
         );
     }
+    let auth_bytes =
+        fs::read(&auth).with_context(|| format!("failed to read {}", auth.display()))?;
+    let account_match = match_desktop_account(env, &auth_bytes)?;
     let codex = bundled_codex()
         .filter(|path| path.exists())
         .ok_or_else(|| anyhow!("Codex.app bundled codex binary not found"))?;
@@ -277,6 +283,8 @@ fn desktop_usage(env: &Env) -> Result<DesktopUsageSnapshot> {
             source: "desktop_auth_snapshot_app_server_rpc".to_string(),
             captured_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             desktop_home: desktop_home.display().to_string(),
+            desktop_account: account_match.account,
+            desktop_account_match: account_match.match_kind,
             account_identity: report.account_identity.clone(),
             plan: report_plan_type(&report),
             five_hour_left: primary.and_then(|window| window.remaining_percent.map(format_percent)),
@@ -399,6 +407,9 @@ fn print_desktop_use(result: &DesktopUseResult) {
 }
 
 fn print_desktop_usage(snapshot: &DesktopUsageSnapshot) {
+    if let Some(account) = &snapshot.desktop_account {
+        println!("cdx account: {account}");
+    }
     if let Some(identity) = &snapshot.account_identity {
         if let Some(email) = &identity.email {
             println!("Account: {email}");
@@ -418,6 +429,141 @@ fn print_desktop_usage(snapshot: &DesktopUsageSnapshot) {
         snapshot.seven_day_reset_local.as_deref().unwrap_or("?")
     );
     println!("source: {}", snapshot.source);
+}
+
+#[derive(Debug, Default)]
+struct DesktopAccountMatch {
+    account: Option<String>,
+    match_kind: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct DesktopAuthIdentity {
+    email: Option<String>,
+    account_id: Option<String>,
+    chatgpt_user_id: Option<String>,
+    workspace_key: Option<String>,
+    fingerprint: String,
+}
+
+fn match_desktop_account(env: &Env, desktop_auth: &[u8]) -> Result<DesktopAccountMatch> {
+    let Some(desktop_identity) = desktop_auth_identity(desktop_auth) else {
+        return Ok(DesktopAccountMatch {
+            account: None,
+            match_kind: "unreadable".to_string(),
+        });
+    };
+    let accounts = discover_all(env)?;
+    let mut exact = Vec::new();
+    let mut identity = Vec::new();
+
+    for account in accounts {
+        let Ok(bytes) = fs::read(&account.auth_file) else {
+            continue;
+        };
+        let Some(account_identity) = desktop_auth_identity(&bytes) else {
+            continue;
+        };
+        if account_identity.fingerprint == desktop_identity.fingerprint {
+            exact.push(account.key.clone());
+        } else if strong_identity_match(&desktop_identity, &account_identity) {
+            identity.push(account.key.clone());
+        }
+    }
+
+    exact.sort();
+    exact.dedup();
+    if exact.len() == 1 {
+        return Ok(DesktopAccountMatch {
+            account: exact.into_iter().next(),
+            match_kind: "exact".to_string(),
+        });
+    }
+    if exact.len() > 1 {
+        return Ok(DesktopAccountMatch {
+            account: None,
+            match_kind: "ambiguous_exact".to_string(),
+        });
+    }
+
+    identity.sort();
+    identity.dedup();
+    if identity.len() == 1 {
+        Ok(DesktopAccountMatch {
+            account: identity.into_iter().next(),
+            match_kind: "identity".to_string(),
+        })
+    } else if identity.len() > 1 {
+        Ok(DesktopAccountMatch {
+            account: None,
+            match_kind: "ambiguous_identity".to_string(),
+        })
+    } else {
+        Ok(DesktopAccountMatch {
+            account: None,
+            match_kind: "unmatched".to_string(),
+        })
+    }
+}
+
+fn strong_identity_match(left: &DesktopAuthIdentity, right: &DesktopAuthIdentity) -> bool {
+    if let (Some(left_workspace), Some(right_workspace)) =
+        (&left.workspace_key, &right.workspace_key)
+        && left_workspace != right_workspace
+    {
+        return false;
+    }
+    if let (Some(left_account), Some(right_account)) = (&left.account_id, &right.account_id)
+        && left_account == right_account
+    {
+        return true;
+    }
+    if let (Some(left_user), Some(right_user), Some(left_workspace), Some(right_workspace)) = (
+        &left.chatgpt_user_id,
+        &right.chatgpt_user_id,
+        &left.workspace_key,
+        &right.workspace_key,
+    ) {
+        return left_user == right_user && left_workspace == right_workspace;
+    }
+    false
+}
+
+fn desktop_auth_identity(bytes: &[u8]) -> Option<DesktopAuthIdentity> {
+    let auth = serde_json::from_slice::<Value>(bytes).ok()?;
+    let agent_identity = auth.get("agent_identity").and_then(Value::as_object);
+    Some(DesktopAuthIdentity {
+        email: agent_identity
+            .and_then(|identity| identity.get("email"))
+            .and_then(Value::as_str)
+            .map(|value| value.to_ascii_lowercase()),
+        account_id: agent_identity
+            .and_then(|identity| identity.get("account_id"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        chatgpt_user_id: agent_identity
+            .and_then(|identity| identity.get("chatgpt_user_id"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        workspace_key: agent_identity
+            .and_then(|identity| {
+                identity
+                    .get("workspace_key")
+                    .or_else(|| identity.get("workspace_id"))
+            })
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        fingerprint: auth_fingerprint(bytes),
+    })
+}
+
+fn auth_fingerprint(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("fnv64:{hash:016x}")
 }
 
 fn backup_desktop_auth(path: &Path) -> Result<Option<PathBuf>> {
@@ -508,5 +654,35 @@ fn format_percent(value: f64) -> String {
         format!("{}%", value as i64)
     } else {
         format!("{value:.1}%")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DesktopAuthIdentity, strong_identity_match};
+
+    fn identity(account_id: &str, user_id: &str, workspace: &str) -> DesktopAuthIdentity {
+        DesktopAuthIdentity {
+            account_id: Some(account_id.to_string()),
+            chatgpt_user_id: Some(user_id.to_string()),
+            workspace_key: Some(workspace.to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn strong_identity_match_rejects_different_known_workspaces() {
+        let left = identity("acct-1", "user-1", "org:alpha");
+        let right = identity("acct-1", "user-1", "org:beta");
+
+        assert!(!strong_identity_match(&left, &right));
+    }
+
+    #[test]
+    fn strong_identity_match_accepts_same_workspace_account() {
+        let left = identity("acct-1", "user-1", "org:alpha");
+        let right = identity("acct-1", "user-1", "org:alpha");
+
+        assert!(strong_identity_match(&left, &right));
     }
 }
