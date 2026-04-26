@@ -62,7 +62,9 @@ struct SwitcherView: View {
                     Spacer(minLength: 8)
                     UsagePair(
                         fiveHour: suggestion.usage?.fiveHourLeft,
-                        sevenDay: suggestion.usage?.sevenDayLeft
+                        sevenDay: suggestion.usage?.sevenDayLeft,
+                        fiveHourReset: suggestion.usage?.fiveHourResetLocal,
+                        sevenDayReset: suggestion.usage?.sevenDayResetLocal
                     )
                 }
                 .font(.caption)
@@ -311,9 +313,11 @@ private struct AccountRowView: View {
 
             UsagePair(
                 fiveHour: item.usage?.fiveHourLeft,
-                sevenDay: item.usage?.sevenDayLeft
+                sevenDay: item.usage?.sevenDayLeft,
+                fiveHourReset: item.usage?.fiveHourResetLocal,
+                sevenDayReset: item.usage?.sevenDayResetLocal
             )
-            .frame(width: 92, alignment: .trailing)
+            .frame(width: 128, alignment: .trailing)
 
             HStack(spacing: 6) {
                 AccountActionButton(
@@ -361,12 +365,37 @@ private struct AccountRowView: View {
 private struct UsagePair: View {
     let fiveHour: String?
     let sevenDay: String?
+    let fiveHourReset: String?
+    let sevenDayReset: String?
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 2) {
             UsageValue(label: "5h", value: fiveHour)
             UsageValue(label: "7d", value: sevenDay)
+            if let resetText {
+                Text(resetText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .monospacedDigit()
+            }
         }
+    }
+
+    private var resetText: String? {
+        if fiveHour == "0%", let fiveHourReset {
+            return "5h \(fiveHourReset)"
+        }
+        if sevenDay == "0%", let sevenDayReset {
+            return "7d \(sevenDayReset)"
+        }
+        if let fiveHourReset {
+            return "5h \(fiveHourReset)"
+        }
+        if let sevenDayReset {
+            return "7d \(sevenDayReset)"
+        }
+        return nil
     }
 }
 
