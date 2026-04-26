@@ -12,6 +12,12 @@ installed `cdx` command:
 - `cdx use <account>`
 - `cdx app use <account>`
 
+`Use Desktop` replaces `~/.codex/auth.json` through `cdx app use`. Current
+Codex.app builds keep their app-server in stdio mode and may cache the previous
+auth in already-open windows. If the Desktop header updates in CDX Switcher but
+the visible Codex.app window still shows the old account, use `Restart
+Codex.app`.
+
 ## Build
 
 ```bash
@@ -45,8 +51,8 @@ swift run CDXSwitcher
 
 The app appears as `CDX` in the macOS menu bar.
 
-Opening the menu refreshes account and active-state data only. Use the
-`Refresh Usage` button when you want the slower all-account 5h/7d sweep.
+Opening the menu refreshes account and active-state data, then loads the slower
+all-account 5h/7d sweep in the background. Use `Refresh Usage` to retry it.
 
 Or open the bundle:
 

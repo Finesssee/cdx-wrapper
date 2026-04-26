@@ -95,6 +95,18 @@ struct CdxClient {
         try? process.run()
     }
 
+    func restartCodexApp() {
+        let script = """
+        tell application "Codex" to quit
+        delay 1
+        tell application "Codex" to activate
+        """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", script]
+        try? process.run()
+    }
+
     func addAccounts() {
         let script = """
         tell application "Terminal"

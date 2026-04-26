@@ -82,13 +82,17 @@ final class SwitcherModel: ObservableObject {
     }
 
     func useDesktop(_ account: String) async {
-        await perform("Desktop account set to \(account)") {
+        await perform("Desktop auth set to \(account). Restart Codex.app if the open window still shows the old account.") {
             try await self.client.useDesktopAccount(account)
         }
     }
 
     func openCodexApp() {
         client.openCodexApp()
+    }
+
+    func restartCodexApp() {
+        client.restartCodexApp()
     }
 
     func addAccounts() {

@@ -119,6 +119,9 @@ struct SwitcherView: View {
                 Button("Open Codex.app") {
                     model.openCodexApp()
                 }
+                Button("Restart Codex.app") {
+                    model.restartCodexApp()
+                }
                 Button("Add Accounts") {
                     model.addAccounts()
                 }
