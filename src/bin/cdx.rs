@@ -1,11 +1,13 @@
 use std::fs;
 use std::io::IsTerminal;
 use std::io::Write;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
+use serde_json::Value;
 
 use cdx_wrapper::atomic_write::atomic_write_bytes;
 use cdx_wrapper::ensure_owner_only_file;
@@ -395,11 +397,14 @@ struct DesktopStatusBrief {
 struct ConfigStatus {
     file: String,
     model: Option<String>,
+    model_is_fast: bool,
     service_tier: Option<String>,
     model_reasoning_effort: Option<String>,
     plan_mode_reasoning_effort: Option<String>,
     fast_mode: Option<bool>,
     fast_default_opt_out: Option<bool>,
+    desktop_default_service_tier: Option<String>,
+    desktop_user_changed_service_tier: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -443,9 +448,21 @@ fn build_status_report(env: &Env) -> StatusReport {
                 .to_string(),
         );
     }
+    if config.model_is_fast {
+        warnings.push(
+            "Codex config model ends with -fast; cdx/cdxr override launches to gpt-5.5, but Codex.app may need config/restart"
+                .to_string(),
+        );
+    }
     if config.fast_mode == Some(true) {
         warnings.push(
             "Codex config has features.fast_mode=true; cdx/cdxr override launches to false, but Codex.app may need config/restart"
+                .to_string(),
+        );
+    }
+    if config.desktop_default_service_tier.as_deref() == Some("fast") {
+        warnings.push(
+            "Codex.app persisted default-service-tier is fast; run `cdx config guard` and restart Codex.app"
                 .to_string(),
         );
     }
@@ -609,6 +626,11 @@ fn load_config_status(env: &Env) -> ConfigStatus {
         model: parsed
             .as_ref()
             .and_then(|value| toml_string(value, &["model"])),
+        model_is_fast: parsed
+            .as_ref()
+            .and_then(|value| toml_string(value, &["model"]))
+            .as_deref()
+            .is_some_and(is_fast_model_value),
         service_tier: parsed
             .as_ref()
             .and_then(|value| toml_string(value, &["service_tier"])),
@@ -624,7 +646,19 @@ fn load_config_status(env: &Env) -> ConfigStatus {
         fast_default_opt_out: parsed
             .as_ref()
             .and_then(|value| toml_bool(value, &["notice", "fast_default_opt_out"])),
+        desktop_default_service_tier: desktop_fast_state(env)
+            .and_then(|state| state.default_service_tier),
+        desktop_user_changed_service_tier: desktop_fast_state(env)
+            .and_then(|state| state.user_changed_service_tier),
     }
+}
+
+fn is_fast_model_value(value: &str) -> bool {
+    value
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .ends_with("-fast")
 }
 
 fn codex_config_file(env: &Env) -> PathBuf {
@@ -719,6 +753,7 @@ fn run_config(env: &Env, options: &ConfigOptions) -> Result<i32> {
     let config_file = codex_config_file(env);
     let mut contents = fs::read_to_string(&config_file).unwrap_or_default();
     let mut changes = Vec::new();
+    ensure_toml_assignment(&mut contents, None, "model", r#""gpt-5.5""#, &mut changes);
     ensure_toml_assignment(
         &mut contents,
         None,
@@ -765,11 +800,14 @@ fn run_config(env: &Env, options: &ConfigOptions) -> Result<i32> {
     }
     if !options.check {
         repair_cli_config_link(env, &config_file)?;
+        repair_desktop_fast_state(env, &mut changes)?;
+    } else {
+        report_desktop_fast_state_changes(env, &mut changes)?;
     }
     let report = ConfigGuardReport {
-        ok: !changed || !options.check,
+        ok: changes.is_empty() || !options.check,
         checked_file: config_file.display().to_string(),
-        changed,
+        changed: !changes.is_empty(),
         check_only: options.check,
         changes,
         config: load_config_status(env),
@@ -794,6 +832,120 @@ fn run_config(env: &Env, options: &ConfigOptions) -> Result<i32> {
     } else {
         0
     })
+}
+
+#[derive(Debug)]
+struct DesktopFastState {
+    default_service_tier: Option<String>,
+    user_changed_service_tier: Option<bool>,
+}
+
+fn desktop_global_state_file(env: &Env) -> PathBuf {
+    env.base_home
+        .join(".codex")
+        .join(".codex-global-state.json")
+}
+
+fn desktop_fast_state(env: &Env) -> Option<DesktopFastState> {
+    let path = desktop_global_state_file(env);
+    let value = fs::read_to_string(path)
+        .ok()
+        .and_then(|contents| serde_json::from_str::<Value>(&contents).ok())?;
+    let atom = value.get("electron-persisted-atom-state")?;
+    Some(DesktopFastState {
+        default_service_tier: atom
+            .get("default-service-tier")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        user_changed_service_tier: atom
+            .get("has-user-changed-service-tier")
+            .and_then(Value::as_bool),
+    })
+}
+
+fn report_desktop_fast_state_changes(env: &Env, changes: &mut Vec<String>) -> Result<()> {
+    let path = desktop_global_state_file(env);
+    if !path.exists() {
+        return Ok(());
+    }
+    let Some(state) = desktop_fast_state(env) else {
+        return Ok(());
+    };
+    if state.default_service_tier.as_deref() != Some("flex") {
+        changes.push("Codex.app state default-service-tier = flex".to_string());
+    }
+    if state.user_changed_service_tier != Some(true) {
+        changes.push("Codex.app state has-user-changed-service-tier = true".to_string());
+    }
+    Ok(())
+}
+
+fn repair_desktop_fast_state(env: &Env, changes: &mut Vec<String>) -> Result<()> {
+    let path = desktop_global_state_file(env);
+    if !path.exists() {
+        return Ok(());
+    }
+    let contents = fs::read_to_string(&path)?;
+    let mut value: Value = serde_json::from_str(&contents)?;
+    let Some(object) = value.as_object_mut() else {
+        return Ok(());
+    };
+    let atom = object
+        .entry("electron-persisted-atom-state")
+        .or_insert_with(|| Value::Object(Default::default()));
+    let Some(atom_object) = atom.as_object_mut() else {
+        return Ok(());
+    };
+
+    let mut changed = false;
+    if atom_object
+        .get("default-service-tier")
+        .and_then(Value::as_str)
+        != Some("flex")
+    {
+        atom_object.insert(
+            "default-service-tier".to_string(),
+            Value::String("flex".to_string()),
+        );
+        changes.push("Codex.app state default-service-tier = flex".to_string());
+        changed = true;
+    }
+    if atom_object
+        .get("has-user-changed-service-tier")
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        atom_object.insert(
+            "has-user-changed-service-tier".to_string(),
+            Value::Bool(true),
+        );
+        changes.push("Codex.app state has-user-changed-service-tier = true".to_string());
+        changed = true;
+    }
+    if atom_object
+        .get("has-seen-fast-mode-announcement")
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        atom_object.insert(
+            "has-seen-fast-mode-announcement".to_string(),
+            Value::Bool(true),
+        );
+        changes.push("Codex.app state has-seen-fast-mode-announcement = true".to_string());
+        changed = true;
+    }
+    if changed {
+        atomic_write_json(&path, &value)?;
+    }
+    Ok(())
+}
+
+fn atomic_write_json(path: &Path, value: &Value) -> Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    atomic_write_bytes(path, &bytes)?;
+    ensure_owner_only_file(path)?;
+    Ok(())
 }
 
 #[cfg(unix)]

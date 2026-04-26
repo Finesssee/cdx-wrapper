@@ -700,15 +700,25 @@ fn with_required_config_overrides(args: &[String]) -> Vec<String> {
     let args = without_config_override(args, "cli_auth_credentials_store=");
     let args = without_config_override(&args, "service_tier=");
     let args = without_config_override(&args, "features.fast_mode=");
+    let args = without_config_override(&args, "notice.fast_default_opt_out=");
+    let args = without_config_override(&args, "model=");
+    let args = without_config_override(&args, "model_reasoning_effort=");
+    let args = without_fast_model_args(&args);
     let mut launch_args = Vec::new();
     if !has_config_override(&args, "check_for_update_on_startup=") {
         launch_args.push("-c".to_string());
         launch_args.push("check_for_update_on_startup=false".to_string());
     }
     launch_args.push("-c".to_string());
+    launch_args.push("model=\"gpt-5.5\"".to_string());
+    launch_args.push("-c".to_string());
+    launch_args.push("model_reasoning_effort=\"medium\"".to_string());
+    launch_args.push("-c".to_string());
     launch_args.push("service_tier=\"flex\"".to_string());
     launch_args.push("-c".to_string());
     launch_args.push("features.fast_mode=false".to_string());
+    launch_args.push("-c".to_string());
+    launch_args.push("notice.fast_default_opt_out=true".to_string());
     launch_args.push("-c".to_string());
     launch_args.push("cli_auth_credentials_store=\"file\"".to_string());
     launch_args.extend(args);
@@ -745,6 +755,47 @@ fn without_config_override(args: &[String], prefix: &str) -> Vec<String> {
         index += 1;
     }
     out
+}
+
+fn without_fast_model_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--" {
+            out.extend_from_slice(&args[index..]);
+            break;
+        }
+        if let Some(value) = arg.strip_prefix("--model=") {
+            if !is_fast_model_value(value) {
+                out.push(arg.clone());
+            }
+            index += 1;
+            continue;
+        }
+        if arg == "--model" || arg == "-m" {
+            if let Some(value) = args.get(index + 1) {
+                if !is_fast_model_value(value) {
+                    out.push(arg.clone());
+                    out.push(value.clone());
+                }
+                index += 2;
+                continue;
+            }
+        }
+        out.push(arg.clone());
+        index += 1;
+    }
+    out
+}
+
+fn is_fast_model_value(value: &str) -> bool {
+    let normalized = value.trim().trim_matches('"').trim_matches('\'');
+    normalized
+        .rsplit('/')
+        .next()
+        .unwrap_or(normalized)
+        .ends_with("-fast")
 }
 
 fn has_config_override(args: &[String], prefix: &str) -> bool {
@@ -1089,9 +1140,15 @@ fi
             &[
                 "-c".to_string(),
                 "cli_auth_credentials_store=\"keyring\"".to_string(),
+                "-c".to_string(),
+                "model=\"gpt-5.5-fast\"".to_string(),
                 "--config=service_tier=\"fast\"".to_string(),
                 "--config".to_string(),
                 "features.fast_mode=true".to_string(),
+                "--config".to_string(),
+                "notice.fast_default_opt_out=false".to_string(),
+                "--model".to_string(),
+                "gpt-5.5-fast".to_string(),
                 "resume".to_string(),
             ],
         )
@@ -1105,11 +1162,17 @@ fi
             .collect::<Vec<_>>();
 
         assert!(args.contains(&"cli_auth_credentials_store=\"file\"".to_string()));
+        assert!(args.contains(&"model=\"gpt-5.5\"".to_string()));
+        assert!(args.contains(&"model_reasoning_effort=\"medium\"".to_string()));
         assert!(args.contains(&"service_tier=\"flex\"".to_string()));
         assert!(args.contains(&"features.fast_mode=false".to_string()));
+        assert!(args.contains(&"notice.fast_default_opt_out=true".to_string()));
         assert!(!args.contains(&"cli_auth_credentials_store=\"keyring\"".to_string()));
+        assert!(!args.contains(&"model=\"gpt-5.5-fast\"".to_string()));
+        assert!(!args.contains(&"gpt-5.5-fast".to_string()));
         assert!(!args.contains(&"service_tier=\"fast\"".to_string()));
         assert!(!args.contains(&"features.fast_mode=true".to_string()));
+        assert!(!args.contains(&"notice.fast_default_opt_out=false".to_string()));
     }
 
     #[test]

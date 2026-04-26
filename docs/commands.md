@@ -17,7 +17,7 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx login --manual-callback` | fallback browser flow: print auth URL, let you paste the final callback URL, then save/activate `auth.json`; alias: `--fallback-url` |
 | `cdx login --account <account>` | override the auto-derived account label |
 | `cdx status [--json]` | non-mutating snapshot of CLI active account, Desktop active account, Codex config, account counts, lock state, and key paths |
-| `cdx config guard [--json] [--check]` | enforce file auth, flex service tier, medium reasoning, fast mode off, and fast opt-out in the shared config |
+| `cdx config guard [--json] [--check]` | enforce file auth, `gpt-5.5`, flex service tier, medium reasoning, fast mode off, fast opt-out, and Desktop persisted flex tier |
 | `cdx usage [--json]` | lock-protected active-account structured usage snapshot with per-account cache |
 | `cdx usage --all [--json]` | check every usable account, print 5h/7d limits in local time, and restore the original active account |
 | `cdx health --all [--json]` | check every usable account, flag exhausted/error accounts, and suggest the best next account |
@@ -71,11 +71,13 @@ account into `~/.codex/auth.json`. It does not change the active CLI account in
 - Start automation with `cdx status --json` when an agent needs one quick,
   non-mutating snapshot before deciding whether to switch accounts, refresh
   usage, or restart Codex.app.
-- `cdx` and `cdxr` force `service_tier="flex"` and `features.fast_mode=false`
-  on wrapper-managed Codex launches. `cdx status` reports the shared config
-  values so agents can spot a Desktop-side fast-mode config before testing.
+- `cdx` and `cdxr` force `model="gpt-5.5"`, `service_tier="flex"`,
+  `features.fast_mode=false`, and `notice.fast_default_opt_out=true` on
+  wrapper-managed Codex launches. Fast model arguments such as
+  `gpt-5.5-fast` are stripped before launch.
 - Run `cdx config guard` after Codex updates or config edits. It repairs the
-  shared config used by both wrapper CLI and Codex.app.
+  shared config used by both wrapper CLI and Codex.app, plus Codex.app's
+  persisted Desktop service-tier atom.
 - Use `cdx health --all --json` when automation needs the next account
   suggestion or wants to warn about exhausted 5h/7d windows.
 - Every primary entry point supports `--help`: `cdx`, `cdx login`,
