@@ -22,15 +22,47 @@ func writeTestResult(_ text: String, to outputPath: String?) {
     try? "\(text)\n".write(toFile: outputPath, atomically: true, encoding: .utf8)
 }
 
+final class NotificationTestResult: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedResult: Result<Void, Error> = .success(())
+
+    func store(_ result: Result<Void, Error>) {
+        lock.lock()
+        storedResult = result
+        lock.unlock()
+    }
+
+    func load() -> Result<Void, Error> {
+        lock.lock()
+        let result = storedResult
+        lock.unlock()
+        return result
+    }
+}
+
 func runNotificationTest(outputPath: String?) -> Int32 {
     LocalNotifier.configure()
+    let semaphore = DispatchSemaphore(value: 0)
+    let resultBox = NotificationTestResult()
     LocalNotifier.send(
         title: "CDX notification test",
         body: "Sound and macOS notification path are working."
-    )
-    print("notification=sent")
-    writeTestResult("notification=sent", to: outputPath)
-    return 0
+    ) { notificationResult in
+        resultBox.store(notificationResult)
+        semaphore.signal()
+    }
+    _ = semaphore.wait(timeout: .now() + 10)
+    switch resultBox.load() {
+    case .success:
+        print("notification=sent")
+        writeTestResult("notification=sent", to: outputPath)
+        return 0
+    case .failure(let error):
+        let message = "notification=failed \(error.localizedDescription)"
+        fputs("\(message)\n", stderr)
+        writeTestResult(message, to: outputPath)
+        return 1
+    }
 }
 
 if CommandLine.arguments.contains("--once") {
