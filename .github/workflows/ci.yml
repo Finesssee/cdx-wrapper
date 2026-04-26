@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -72,14 +73,46 @@ jobs:
           exit "$failed"
 
   test:
-    name: test (${{ matrix.os }})
+    name: test (ubuntu-latest)
+    needs: [fmt, clippy]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test
+        shell: bash
+        run: cargo test --all-features
+
+      - name: Build release binaries
+        shell: bash
+        run: cargo build --release --bin cdx --bin cdxr --bin cdxlogin --bin cdxusage --bin codex-account
+
+      - name: Installer PATH probe (Unix)
+        shell: bash
+        run: |
+          tmpdir="$(mktemp -d)"
+          chmod +x ./scripts/install.sh
+          ./scripts/install.sh --shell bash --bin-dir "$tmpdir/bin" --profile "$tmpdir/.bashrc"
+          test -x "$tmpdir/bin/cdx"
+          test -x "$tmpdir/bin/cdxr"
+          test -x "$tmpdir/bin/cdxlogin"
+          test -x "$tmpdir/bin/cdxusage"
+          grep -q 'cdx-wrapper' "$tmpdir/.bashrc"
+
+  cross-platform-smoke:
+    name: manual smoke (${{ matrix.os }})
+    if: github.event_name == 'workflow_dispatch'
     needs: [fmt, clippy]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os:
-          - ubuntu-latest
           - macos-latest
           - windows-latest
     steps:
