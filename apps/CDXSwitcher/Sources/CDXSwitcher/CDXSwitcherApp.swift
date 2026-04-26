@@ -26,7 +26,7 @@ final class CDXSwitcherApp: NSObject, NSApplicationDelegate {
 
     private func configurePopover() {
         popover.behavior = .transient
-        popover.contentSize = NSSize(width: 620, height: 640)
+        popover.contentSize = NSSize(width: 560, height: 620)
         popover.contentViewController = NSHostingController(
             rootView: SwitcherView(model: model)
         )

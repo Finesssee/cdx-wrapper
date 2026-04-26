@@ -7,24 +7,25 @@ struct SwitcherView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            sortBar
+            controls
             Divider()
             accountList
             Divider()
             footer
         }
-        .frame(minWidth: 620, minHeight: 640)
+        .frame(minWidth: 560, minHeight: 620)
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("CDX Switcher")
-                        .font(.system(size: 18, weight: .semibold))
-                    Text("One active CLI account, one active Codex.app account.")
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("CDX")
+                        .font(.system(size: 20, weight: .semibold))
+                    Text(statusLine)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer()
                 Button {
@@ -33,125 +34,76 @@ struct SwitcherView: View {
                     if model.isLoading || model.isRefreshingUsage {
                         ProgressView()
                             .controlSize(.small)
+                            .frame(width: 16, height: 16)
                     } else {
                         Image(systemName: "arrow.clockwise")
                     }
                 }
                 .buttonStyle(.bordered)
-                .help("Refresh accounts, active state, and usage")
+                .controlSize(.small)
+                .help("Refresh")
             }
 
-            HStack(spacing: 12) {
-                StatusPill(
-                    title: "CLI",
-                    value: model.state.activeCliAccount ?? "unknown",
-                    systemImage: "terminal"
-                )
-                StatusPill(
-                    title: "Desktop",
-                    value: desktopDisplay,
-                    systemImage: "macwindow"
-                )
-            }
-
-            if let desktop = model.state.desktopUsage {
-                HStack(spacing: 8) {
-                    Label("Desktop usage", systemImage: "gauge.with.dots.needle.67percent")
-                        .foregroundStyle(.blue)
-                    Text("5h \(desktop.fiveHourLeft ?? "?") · 7d \(desktop.sevenDayLeft ?? "?")")
-                        .fontWeight(.medium)
-                    if let reset = desktop.fiveHourResetLocal {
-                        Text("resets \(reset)")
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                .font(.caption)
-            }
-
-            if let status = model.state.desktopStatus {
-                HStack(spacing: 8) {
-                    Label(
-                        status.desktopAppRunning ? "Codex.app running" : "Codex.app not running",
-                        systemImage: status.desktopAppRunning ? "checkmark.circle.fill" : "circle"
-                    )
-                    .foregroundStyle(status.desktopAppRunning ? .green : .secondary)
-                    Label(
-                        status.desktopControlSocketExists ? "control socket" : "stdio app-server",
-                        systemImage: status.desktopControlSocketExists ? "link.circle.fill" : "lock.fill"
-                    )
-                    .foregroundStyle(status.desktopControlSocketExists ? .green : .orange)
-                    Spacer()
-                }
-                .font(.caption)
+            HStack(spacing: 8) {
+                ActiveAccountPill(title: "CLI", value: model.state.activeCliAccount ?? "unknown")
+                ActiveAccountPill(title: "Desktop", value: desktopDisplay)
             }
 
             if let suggestion = model.state.suggestedAccount {
                 HStack(spacing: 8) {
-                    Label("Suggested next", systemImage: "sparkle.magnifyingglass")
+                    Image(systemName: "sparkle.magnifyingglass")
                         .foregroundStyle(.green)
-                    Text("\(suggestion.account.account) · 5h \(suggestion.usage?.fiveHourLeft ?? "?") · 7d \(suggestion.usage?.sevenDayLeft ?? "?")")
+                    Text("Use next")
+                        .foregroundStyle(.secondary)
+                    Text(suggestion.account.account)
+                        .fontWeight(.medium)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Spacer()
-                }
-                .font(.caption)
-            }
-
-            if !model.state.exhaustedAccounts.isEmpty {
-                HStack(spacing: 8) {
-                    Label(
-                        "\(model.state.exhaustedAccounts.count) account(s) out of usage",
-                        systemImage: "bell.badge.fill"
+                    Spacer(minLength: 8)
+                    UsagePair(
+                        fiveHour: suggestion.usage?.fiveHourLeft,
+                        sevenDay: suggestion.usage?.sevenDayLeft
                     )
-                    .foregroundStyle(.orange)
-                    if let last = model.lastNotificationSummary {
-                        Text(last)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Spacer()
                 }
                 .font(.caption)
+                .padding(.vertical, 2)
             }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 12)
+    }
 
-            if !model.state.usageRows.isEmpty {
-                HStack(spacing: 8) {
-                    Label(usageStatusText, systemImage: "clock.arrow.circlepath")
-                        .foregroundStyle(.secondary)
-                    Spacer()
+    private var controls: some View {
+        HStack(spacing: 10) {
+            Picker("Sort", selection: $model.sortMode) {
+                ForEach(AccountSortMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
                 }
-                .font(.caption)
             }
-        }
-        .padding(16)
-    }
+            .pickerStyle(.menu)
+            .frame(width: 150)
+            .labelsHidden()
 
-    private var desktopDisplay: String {
-        if let account = model.state.desktopUsage?.desktopAccount {
-            return account
-        }
-        return model.state.desktopUsage?.accountIdentity?.email ?? "unknown"
-    }
+            Text(usageStatusText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
 
-    private var usageStatusText: String {
-        let errorCount = model.state.usageRows.filter { $0.error != nil }.count
-        let base: String
-        if let updated = model.lastUsageUpdatedAt {
-            base = "Usage updated \(updated.formatted(date: .omitted, time: .shortened))"
-        } else {
-            base = "Usage loaded"
+            Spacer(minLength: 8)
+
+            Toggle("Alerts", isOn: $model.notificationsEnabled)
+                .toggleStyle(.checkbox)
+                .font(.caption)
         }
-        if errorCount == 0 {
-            return "\(base) · \(model.state.usageRows.count) accounts"
-        }
-        return "\(base) · \(model.state.usageRows.count) accounts · \(errorCount) token issue"
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     private var accountList: some View {
         ScrollView {
-            LazyVStack(spacing: 8) {
+            LazyVStack(spacing: 0) {
                 ForEach(model.sortedAccounts) { item in
                     AccountRowView(
                         item: item,
@@ -165,108 +117,141 @@ struct SwitcherView: View {
                             Task { await model.useDesktop(item.account.account) }
                         }
                     )
+                    if item.id != model.sortedAccounts.last?.id {
+                        Divider()
+                            .padding(.leading, 16)
+                    }
                 }
             }
+            .background(Color(nsColor: .textBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color(nsColor: .separatorColor), lineWidth: 0.5)
+            )
             .padding(12)
         }
     }
 
-    private var sortBar: some View {
-        HStack(spacing: 8) {
-            Label("Sort", systemImage: "arrow.up.arrow.down")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Picker("Sort", selection: $model.sortMode) {
-                ForEach(AccountSortMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
+    private var footer: some View {
+        HStack(spacing: 10) {
+            footerMessage
+            Spacer(minLength: 10)
+
+            Button {
+                Task { await model.refreshUsage() }
+            } label: {
+                if model.isRefreshingUsage {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 16, height: 16)
+                } else {
+                    Label("Usage", systemImage: "gauge.with.dots.needle.67percent")
                 }
             }
-            .pickerStyle(.segmented)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-    }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Refresh usage")
 
-    private var footer: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let error = model.errorMessage {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(error.contains("Usage refresh is busy") ? .orange : .red)
-                    .lineLimit(4)
-            } else if let message = model.message {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else if model.isRefreshingUsage {
-                Text("Loading usage in the background...")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else if model.state.usageRows.isEmpty {
-                Text("Usage loads automatically when the lock is free. Refresh Usage retries it.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack {
+            Menu {
                 Button("Open Codex.app") {
                     model.openCodexApp()
                 }
                 Button("Restart Codex.app") {
                     model.restartCodexApp()
                 }
+                Divider()
                 Button("Add Accounts") {
                     model.addAccounts()
                 }
-                Toggle("Alerts", isOn: $model.notificationsEnabled)
-                    .toggleStyle(.checkbox)
                 Button("Test Alert") {
                     model.testNotification()
                 }
-                Button {
-                    Task { await model.refreshUsage() }
-                } label: {
-                    if model.isRefreshingUsage {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Text("Refresh Usage")
-                    }
-                }
-                Spacer()
+                Divider()
                 Button("Quit") {
                     NSApp.terminate(nil)
                 }
+            } label: {
+                Image(systemName: "ellipsis.circle")
             }
+            .menuStyle(.button)
+            .controlSize(.small)
+            .help("More actions")
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder
+    private var footerMessage: some View {
+        if let error = model.errorMessage {
+            Text(error)
+                .font(.caption)
+                .foregroundStyle(error.contains("Usage refresh is busy") ? .orange : .red)
+                .lineLimit(2)
+        } else if let message = model.message {
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        } else {
+            Text("Ready")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var desktopDisplay: String {
+        if let account = model.state.desktopUsage?.desktopAccount {
+            return account
+        }
+        return model.state.desktopUsage?.accountIdentity?.email ?? "unknown"
+    }
+
+    private var statusLine: String {
+        let usable = model.state.accounts.filter { $0.state == "usable" }.count
+        let total = model.state.accounts.count
+        let desktop = model.state.desktopStatus?.desktopAppRunning == true ? "Desktop on" : "Desktop off"
+        return "\(usable)/\(total) usable · \(desktop)"
+    }
+
+    private var usageStatusText: String {
+        let errorCount = model.state.usageRows.filter { $0.error != nil }.count
+        let updated = model.lastUsageUpdatedAt?.formatted(date: .omitted, time: .shortened)
+        let prefix = updated.map { "Usage \($0)" } ?? "Usage"
+        if model.isRefreshingUsage {
+            return "Refreshing usage..."
+        }
+        if model.state.usageRows.isEmpty {
+            return "Usage not loaded"
+        }
+        if errorCount == 0 {
+            return "\(prefix) · \(model.state.usageRows.count) accounts"
+        }
+        return "\(prefix) · \(errorCount) token issue"
     }
 }
 
-private struct StatusPill: View {
+private struct ActiveAccountPill: View {
     let title: String
     let value: String
-    let systemImage: String
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: systemImage)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Text(value)
-                    .font(.caption)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.caption)
+                .fontWeight(.medium)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
-        .padding(10)
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
     }
 }
 
@@ -288,37 +273,31 @@ private struct AccountRowView: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(item.account.account)
                         .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
                     Text(item.account.plan)
                         .font(.caption2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(planColor.opacity(0.16))
                         .foregroundStyle(planColor)
-                        .clipShape(Capsule())
+
                     if !item.isUsable {
                         Text(item.account.state)
                             .font(.caption2)
                             .foregroundStyle(.orange)
+                            .lineLimit(1)
                     }
                 }
+
                 Text(item.account.email.isEmpty ? "-" : item.account.email)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                HStack(spacing: 10) {
-                    Text("5h \(item.usage?.fiveHourLeft ?? "?")")
-                    Text("7d \(item.usage?.sevenDayLeft ?? "?")")
-                    if let reset = item.usage?.fiveHourResetLocal {
-                        Text("reset \(reset)")
-                    }
-                }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+
                 if let error = item.usage?.error {
                     Text(shortError(error))
                         .font(.caption2)
@@ -327,28 +306,35 @@ private struct AccountRowView: View {
                         .truncationMode(.tail)
                 }
             }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 6) {
-                Button(isCliActive ? "CLI Active" : "Use CLI") {
-                    useCli()
-                }
-                .disabled(isLoading || isCliActive || !item.isUsable)
-                .buttonStyle(.bordered)
-                Button(isDesktopActive ? "Desktop Active" : "Use Desktop") {
-                    useDesktop()
-                }
-                .disabled(isLoading || isDesktopActive || !item.isUsable)
-                .buttonStyle(.borderedProminent)
+
+            Spacer(minLength: 8)
+
+            UsagePair(
+                fiveHour: item.usage?.fiveHourLeft,
+                sevenDay: item.usage?.sevenDayLeft
+            )
+            .frame(width: 92, alignment: .trailing)
+
+            HStack(spacing: 6) {
+                AccountActionButton(
+                    title: "CLI",
+                    systemImage: "terminal",
+                    isActive: isCliActive,
+                    isDisabled: isLoading || isCliActive || !item.isUsable,
+                    action: useCli
+                )
+                AccountActionButton(
+                    title: "App",
+                    systemImage: "macwindow",
+                    isActive: isDesktopActive,
+                    isDisabled: isLoading || isDesktopActive || !item.isUsable,
+                    action: useDesktop
+                )
             }
-            .frame(width: 116)
         }
-        .padding(12)
-        .background(Color(nsColor: .textBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color(nsColor: .separatorColor), lineWidth: 0.5)
-        )
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .opacity(item.isUsable ? 1 : 0.55)
     }
 
     private var planColor: Color {
@@ -369,5 +355,72 @@ private struct AccountRowView: View {
             return "token invalidated, re-login needed"
         }
         return error
+    }
+}
+
+private struct UsagePair: View {
+    let fiveHour: String?
+    let sevenDay: String?
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            UsageValue(label: "5h", value: fiveHour)
+            UsageValue(label: "7d", value: sevenDay)
+        }
+    }
+}
+
+private struct UsageValue: View {
+    let label: String
+    let value: String?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .foregroundStyle(.secondary)
+            Text(value ?? "?")
+                .fontWeight(.medium)
+                .foregroundStyle(color)
+                .monospacedDigit()
+        }
+        .font(.caption2)
+    }
+
+    private var color: Color {
+        guard let parsed = UsagePercent.parse(value) else { return .secondary }
+        if parsed <= 0 { return .red }
+        if parsed <= 10 { return .orange }
+        return .primary
+    }
+}
+
+private struct AccountActionButton: View {
+    let title: String
+    let systemImage: String
+    let isActive: Bool
+    let isDisabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Group {
+            if isActive {
+                button
+                    .buttonStyle(.borderedProminent)
+            } else {
+                button
+                    .buttonStyle(.bordered)
+            }
+        }
+        .controlSize(.small)
+        .disabled(isDisabled)
+        .help(isActive ? "\(title) active" : "Use \(title)")
+    }
+
+    private var button: some View {
+        Button(action: action) {
+            Label(isActive ? "On" : title, systemImage: isActive ? "checkmark" : systemImage)
+                .labelStyle(.iconOnly)
+                .frame(width: 24, height: 22)
+        }
     }
 }
