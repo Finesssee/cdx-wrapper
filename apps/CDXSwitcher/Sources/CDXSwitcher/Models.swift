@@ -7,20 +7,17 @@ struct SwitcherState {
     var desktopUsage: DesktopUsage?
     var desktopStatus: DesktopStatus?
 
-    var usableAccounts: [AccountDisplay] {
+    var accountDisplays: [AccountDisplay] {
         let usageByAccount = Dictionary(uniqueKeysWithValues: usageRows.map { ($0.account, $0) })
-        return accounts
-            .map { AccountDisplay(account: $0, usage: usageByAccount[$0.account]) }
-            .sorted { left, right in
-                if left.isUsable != right.isUsable {
-                    return left.isUsable && !right.isUsable
-                }
-                return left.account.account.localizedCaseInsensitiveCompare(right.account.account) == .orderedAscending
-            }
+        return accounts.map { AccountDisplay(account: $0, usage: usageByAccount[$0.account]) }
+    }
+
+    var usableAccounts: [AccountDisplay] {
+        accountDisplays.sorted(by: AccountSortMode.recommended.compare)
     }
 
     var suggestedAccount: AccountDisplay? {
-        usableAccounts
+        accountDisplays
             .filter { $0.isUsable && $0.usage?.error == nil }
             .max { left, right in
                 left.usageScore < right.usageScore
@@ -28,11 +25,70 @@ struct SwitcherState {
     }
 
     var exhaustedAccounts: [AccountDisplay] {
-        usableAccounts.filter { display in
+        accountDisplays.filter { display in
             guard display.isUsable else { return false }
             if display.usage?.error != nil { return true }
             return display.fiveHourRemaining <= 0 || display.sevenDayRemaining <= 0
         }
+    }
+}
+
+enum AccountSortMode: String, CaseIterable, Identifiable {
+    case recommended
+    case fiveHourLow
+    case fiveHourHigh
+    case sevenDayLow
+    case sevenDayHigh
+    case name
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .recommended: "Recommended"
+        case .fiveHourLow: "5h Low"
+        case .fiveHourHigh: "5h High"
+        case .sevenDayLow: "7d Low"
+        case .sevenDayHigh: "7d High"
+        case .name: "Name"
+        }
+    }
+
+    func sorted(_ accounts: [AccountDisplay]) -> [AccountDisplay] {
+        accounts.sorted(by: compare)
+    }
+
+    func compare(_ left: AccountDisplay, _ right: AccountDisplay) -> Bool {
+        if left.isUsable != right.isUsable {
+            return left.isUsable && !right.isUsable
+        }
+        switch self {
+        case .recommended:
+            if left.usage?.error == nil, right.usage?.error != nil { return true }
+            if left.usage?.error != nil, right.usage?.error == nil { return false }
+            if left.usageScore != right.usageScore {
+                return left.usageScore > right.usageScore
+            }
+        case .fiveHourLow:
+            if left.fiveHourRemaining != right.fiveHourRemaining {
+                return left.fiveHourRemaining < right.fiveHourRemaining
+            }
+        case .fiveHourHigh:
+            if left.fiveHourRemaining != right.fiveHourRemaining {
+                return left.fiveHourRemaining > right.fiveHourRemaining
+            }
+        case .sevenDayLow:
+            if left.sevenDayRemaining != right.sevenDayRemaining {
+                return left.sevenDayRemaining < right.sevenDayRemaining
+            }
+        case .sevenDayHigh:
+            if left.sevenDayRemaining != right.sevenDayRemaining {
+                return left.sevenDayRemaining > right.sevenDayRemaining
+            }
+        case .name:
+            break
+        }
+        return left.account.account.localizedCaseInsensitiveCompare(right.account.account) == .orderedAscending
     }
 }
 

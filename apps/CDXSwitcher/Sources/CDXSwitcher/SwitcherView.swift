@@ -7,6 +7,8 @@ struct SwitcherView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            sortBar
+            Divider()
             accountList
             Divider()
             footer
@@ -106,7 +108,7 @@ struct SwitcherView: View {
     private var accountList: some View {
         ScrollView {
             LazyVStack(spacing: 8) {
-                ForEach(model.state.usableAccounts) { item in
+                ForEach(model.sortedAccounts) { item in
                     AccountRowView(
                         item: item,
                         activeCliAccount: model.state.activeCliAccount,
@@ -123,6 +125,23 @@ struct SwitcherView: View {
             }
             .padding(12)
         }
+    }
+
+    private var sortBar: some View {
+        HStack(spacing: 8) {
+            Label("Sort", systemImage: "arrow.up.arrow.down")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Picker("Sort", selection: $model.sortMode) {
+                ForEach(AccountSortMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
     }
 
     private var footer: some View {

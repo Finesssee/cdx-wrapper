@@ -14,9 +14,14 @@ final class SwitcherModel: ObservableObject {
     @Published private(set) var isRefreshingUsage = false
     @Published var message: String?
     @Published var errorMessage: String?
+    @Published var sortMode: AccountSortMode = .recommended
 
     private let client = CdxClient()
     private var notifiedUsageKeys = Set<String>()
+
+    var sortedAccounts: [AccountDisplay] {
+        sortMode.sorted(state.accountDisplays)
+    }
 
     func refreshForOpen() async {
         await refresh()
