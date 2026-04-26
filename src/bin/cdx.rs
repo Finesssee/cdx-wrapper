@@ -4,13 +4,15 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+use serde::Serialize;
 
 use cdx_wrapper::v2::{
     Env,
     accounts::{Account, discover, discover_all},
-    doctor,
+    desktop, doctor,
     launch::{
-        activate_account, ensure_shared_codex, native_codex_exists, run_selected_account_codex,
+        activate_account, active_lock_metadata, ensure_shared_codex, native_codex_exists,
+        run_selected_account_codex,
     },
     usage::{codex_rate_limit, local_reset_time, probe_account_usage_live},
 };
@@ -87,6 +89,11 @@ fn run_cdx_subcommand(args: &[String]) -> Result<Option<i32>> {
         let env = Env::load();
         return doctor::run_doctor(&env, json).map(Some);
     }
+    if binary == "cdx-status" {
+        let options = parse_status_args(&forwarded)?;
+        let env = Env::load();
+        return run_status(&env, &options).map(Some);
+    }
     if binary == "cdx-app" {
         return cdx_wrapper::v2::desktop::run_app(&forwarded).map(Some);
     }
@@ -103,6 +110,7 @@ Usage:
   cdx [--account <account>] [--] [codex args...]
   cdx login [--bulk] [--account <account>] [--browser|--device|--manual-callback]
   cdx usage [--all] [--json]
+  cdx status [--json]
   cdx list
   cdx active
   cdx use <account>
@@ -120,6 +128,7 @@ Examples:
   cdx --account personal
   cdx --account work -- --help
   cdx usage --json
+  cdx status --json
   cdx usage --all
   cdx explain personal
   cdx app usage
@@ -142,7 +151,8 @@ fn cdx_subcommand_helper(args: &[String]) -> Option<(&'static str, Vec<String>)>
     match first {
         "account" | "accounts" => Some(("cdx-removed-account-alias", args.to_vec())),
         "login" => Some(("cdxlogin", args[1..].to_vec())),
-        "usage" | "status" => Some(("cdxusage", args[1..].to_vec())),
+        "usage" => Some(("cdxusage", args[1..].to_vec())),
+        "status" => Some(("cdx-status", args[1..].to_vec())),
         "app" => Some(("cdx-app", args[1..].to_vec())),
         "doctor" => Some(("cdx-doctor", args[1..].to_vec())),
         "list" => Some(("cdx-list", args[1..].to_vec())),
@@ -283,6 +293,254 @@ fn run_active(env: &Env, options: &ActiveOptions) -> Result<i32> {
         println!("{active}");
     }
     Ok(0)
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct StatusOptions {
+    json: bool,
+}
+
+fn parse_status_args(args: &[String]) -> Result<StatusOptions> {
+    let mut options = StatusOptions::default();
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" | "help" => {
+                print_status_help();
+                std::process::exit(0);
+            }
+            "--json" => options.json = true,
+            value => bail!(
+                "unknown argument: {value}\n  example: cdx status --json\n  help: cdx status --help"
+            ),
+        }
+    }
+    Ok(options)
+}
+
+fn print_status_help() {
+    println!(
+        "\
+cdx status - print one non-mutating cdx state snapshot
+
+Usage:
+  cdx status [--json]
+
+Options:
+  --json  Output machine-readable status for agents
+
+Examples:
+  cdx status
+  cdx status --json
+  cdx status --json | jq '.cli.active_account, .desktop.account'
+
+Notes:
+  Does not switch accounts, launch Codex, or restart Codex.app."
+    );
+}
+
+#[derive(Debug, Serialize)]
+struct StatusReport {
+    ok: bool,
+    cli: CliStatus,
+    desktop: DesktopStatusBrief,
+    accounts: AccountCounts,
+    lock: LockStatus,
+    paths: StatusPaths,
+    warnings: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct CliStatus {
+    active_account: Option<String>,
+    active_email: Option<String>,
+    active_plan: Option<String>,
+    active_state: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct DesktopStatusBrief {
+    account: Option<String>,
+    account_match: Option<String>,
+    email: Option<String>,
+    plan: Option<String>,
+    five_hour_left: Option<String>,
+    seven_day_left: Option<String>,
+    app_running: Option<bool>,
+    app_server_running: Option<bool>,
+    control_socket: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct AccountCounts {
+    total: usize,
+    usable: usize,
+    quarantined_or_nonusable: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct LockStatus {
+    active: bool,
+    account: Option<String>,
+    command: Option<String>,
+    pid: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+struct StatusPaths {
+    accounts_root: String,
+    cli_home: String,
+    desktop_home: String,
+}
+
+fn run_status(env: &Env, options: &StatusOptions) -> Result<i32> {
+    let report = build_status_report(env);
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_status_report(&report);
+    }
+    Ok(if report.ok { 0 } else { 1 })
+}
+
+fn build_status_report(env: &Env) -> StatusReport {
+    let mut warnings = Vec::new();
+    let all_accounts = discover_all(env).unwrap_or_else(|err| {
+        warnings.push(format!("account discovery failed: {err}"));
+        Vec::new()
+    });
+    let usable_accounts = discover(env).unwrap_or_else(|err| {
+        warnings.push(format!("usable account discovery failed: {err}"));
+        Vec::new()
+    });
+    let active = read_marker(env, ".active_account");
+    let active_row = active
+        .as_deref()
+        .and_then(|key| all_accounts.iter().find(|account| account.key == key))
+        .map(|account| {
+            list_row(
+                account,
+                active.as_deref(),
+                read_marker(env, ".touched_account").as_deref(),
+            )
+        });
+
+    let lock = active_lock_metadata(env)
+        .map(|metadata| LockStatus {
+            active: true,
+            account: metadata.account,
+            command: metadata.command,
+            pid: metadata.pid,
+        })
+        .unwrap_or(LockStatus {
+            active: false,
+            account: None,
+            command: None,
+            pid: None,
+        });
+
+    let desktop_runtime = desktop::desktop_status(env).ok();
+    let desktop_usage = match desktop::desktop_usage(env) {
+        Ok(usage) => Some(usage),
+        Err(err) => {
+            warnings.push(format!("desktop usage unavailable: {err}"));
+            None
+        }
+    };
+
+    let quarantined_or_nonusable = all_accounts.len().saturating_sub(usable_accounts.len());
+    StatusReport {
+        ok: warnings.is_empty(),
+        cli: CliStatus {
+            active_account: active,
+            active_email: active_row.as_ref().map(|row| row.email.clone()),
+            active_plan: active_row.as_ref().map(|row| row.plan.clone()),
+            active_state: active_row.as_ref().map(|row| row.state.clone()),
+        },
+        desktop: DesktopStatusBrief {
+            account: desktop_usage
+                .as_ref()
+                .and_then(|usage| usage.desktop_account.clone()),
+            account_match: desktop_usage
+                .as_ref()
+                .map(|usage| usage.desktop_account_match.clone()),
+            email: desktop_usage
+                .as_ref()
+                .and_then(|usage| usage.account_identity.as_ref())
+                .and_then(|identity| identity.email.clone()),
+            plan: desktop_usage.as_ref().and_then(|usage| usage.plan.clone()),
+            five_hour_left: desktop_usage
+                .as_ref()
+                .and_then(|usage| usage.five_hour_left.clone()),
+            seven_day_left: desktop_usage
+                .as_ref()
+                .and_then(|usage| usage.seven_day_left.clone()),
+            app_running: desktop_runtime
+                .as_ref()
+                .map(|status| status.desktop_app_running),
+            app_server_running: desktop_runtime
+                .as_ref()
+                .map(|status| status.desktop_app_server_running),
+            control_socket: desktop_runtime
+                .as_ref()
+                .map(|status| status.desktop_control_socket_exists),
+        },
+        accounts: AccountCounts {
+            total: all_accounts.len(),
+            usable: usable_accounts.len(),
+            quarantined_or_nonusable,
+        },
+        lock,
+        paths: StatusPaths {
+            accounts_root: env.accounts_root.display().to_string(),
+            cli_home: env.shared_codex_dir.display().to_string(),
+            desktop_home: env.base_home.join(".codex").display().to_string(),
+        },
+        warnings,
+    }
+}
+
+fn print_status_report(report: &StatusReport) {
+    println!(
+        "CLI: {}",
+        report.cli.active_account.as_deref().unwrap_or("unknown")
+    );
+    println!(
+        "Desktop: {}",
+        report
+            .desktop
+            .account
+            .as_deref()
+            .or(report.desktop.email.as_deref())
+            .unwrap_or("unknown")
+    );
+    println!(
+        "Accounts: {} usable / {} total ({} nonusable)",
+        report.accounts.usable, report.accounts.total, report.accounts.quarantined_or_nonusable
+    );
+    println!(
+        "Usage: 5h {} / 7d {}",
+        report.desktop.five_hour_left.as_deref().unwrap_or("?"),
+        report.desktop.seven_day_left.as_deref().unwrap_or("?")
+    );
+    println!(
+        "Lock: {}",
+        if report.lock.active {
+            format!(
+                "{} pid {}",
+                report.lock.command.as_deref().unwrap_or("unknown"),
+                report
+                    .lock
+                    .pid
+                    .map(|pid| pid.to_string())
+                    .unwrap_or_else(|| "?".to_string())
+            )
+        } else {
+            "free".to_string()
+        }
+    );
+    for warning in &report.warnings {
+        println!("WARN: {warning}");
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -957,6 +1215,10 @@ mod tests {
         assert_eq!(
             cdx_subcommand_helper(&args(&["usage", "--all", "--json"])),
             Some(("cdxusage", args(&["--all", "--json"])))
+        );
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["status", "--json"])),
+            Some(("cdx-status", args(&["--json"])))
         );
         assert_eq!(
             cdx_subcommand_helper(&args(&["app", "status", "--json"])),

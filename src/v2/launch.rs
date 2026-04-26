@@ -32,7 +32,7 @@ pub(crate) struct LaunchLock {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct LaunchLockMetadata {
+pub struct LaunchLockMetadata {
     pub pid: Option<u32>,
     pub account: Option<String>,
     pub command: Option<String>,
@@ -66,7 +66,7 @@ impl LaunchLock {
     }
 }
 
-pub(crate) fn active_lock_metadata(env: &Env) -> Option<LaunchLockMetadata> {
+pub fn active_lock_metadata(env: &Env) -> Option<LaunchLockMetadata> {
     let path = env.accounts_root.join(".lock");
     let text = fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()

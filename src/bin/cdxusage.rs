@@ -60,6 +60,7 @@ Examples:
   cdx usage --all
   cdx usage --all --json
   cdx use personal && cdx usage --json
+  cdx status --json
 
 Notes:
   Uses the active cdx account. Run `cdx use <account>` or

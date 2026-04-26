@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
@@ -174,7 +176,7 @@ fn run_use(env: &Env, account_key: &str, json: bool) -> Result<i32> {
     Ok(0)
 }
 
-fn desktop_status(env: &Env) -> Result<DesktopStatus> {
+pub fn desktop_status(env: &Env) -> Result<DesktopStatus> {
     let desktop_home = desktop_home(env);
     let auth = desktop_home.join("auth.json");
     let socket = desktop_control_socket(&desktop_home);
@@ -248,7 +250,7 @@ fn desktop_use(env: &Env, account_key: &str) -> Result<DesktopUseResult> {
     })
 }
 
-fn desktop_usage(env: &Env) -> Result<DesktopUsageSnapshot> {
+pub fn desktop_usage(env: &Env) -> Result<DesktopUsageSnapshot> {
     let desktop_home = desktop_home(env);
     let auth = desktop_home.join("auth.json");
     if !auth.exists() {
@@ -295,7 +297,7 @@ fn desktop_usage(env: &Env) -> Result<DesktopUsageSnapshot> {
             rate_limits: report.rate_limits,
         })
     })();
-    let cleanup = fs::remove_dir_all(&temp_home);
+    let cleanup = cleanup_temp_desktop_probe_home(&temp_home);
     match (result, cleanup) {
         (Ok(snapshot), Ok(())) => Ok(snapshot),
         (Ok(snapshot), Err(err)) => {
@@ -340,7 +342,7 @@ fn verify_saved_account_plan_for_desktop(env: &Env, account: &Account) -> Result
         update_account_plan(env, &account.key, &plan_type, &lane_key)?;
         Ok(())
     })();
-    let cleanup = fs::remove_dir_all(&temp_home);
+    let cleanup = cleanup_temp_desktop_probe_home(&temp_home);
     match (result, cleanup) {
         (Ok(()), Ok(())) => Ok(()),
         (Ok(()), Err(err)) => {
@@ -603,6 +605,16 @@ fn create_temp_desktop_probe_home(env: &Env) -> Result<PathBuf> {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     }
     Ok(dir)
+}
+
+fn cleanup_temp_desktop_probe_home(path: &Path) -> std::io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            thread::sleep(Duration::from_millis(250));
+            fs::remove_dir_all(path).map_err(|_| first)
+        }
+    }
 }
 
 fn matching_pids(needle: &str) -> Result<Vec<u32>> {

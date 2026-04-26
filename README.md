@@ -20,6 +20,7 @@ source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
 cdx login                     # choose browser/device/manual login method
 cdx login --bulk              # keep adding accounts in one interactive run
 cdx login --manual-callback   # paste callback URL fallback
+cdx status --json             # one non-mutating state snapshot for agents
 cdx usage                     # active account structured usage snapshot
 cdx usage --all               # all usable accounts, 5h/7d, local reset times
 cdx list                      # list saved accounts
@@ -86,6 +87,7 @@ The shared CLI-home auth migration has landed for the core Codex surfaces:
 
 - `cdx` — serialized shared-`~/.codex-cli` Codex launch
 - `cdx login` — temporary-home login capture that stores only `auth.json`
+- `cdx status` — one non-mutating CLI/Desktop/account/lock snapshot for agents
 - `cdx usage` — active-account structured app-server usage snapshot
 - `cdx usage --all` — all usable accounts with local-time 5h/7d limits
 - `cdx app status` / `cdx app usage` — Codex.app diagnostics from a temporary
