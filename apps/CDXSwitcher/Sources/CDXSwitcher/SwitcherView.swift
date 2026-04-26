@@ -372,30 +372,21 @@ private struct UsagePair: View {
         VStack(alignment: .trailing, spacing: 2) {
             UsageValue(label: "5h", value: fiveHour)
             UsageValue(label: "7d", value: sevenDay)
-            if let resetText {
-                Text(resetText)
+            if let fiveHourReset {
+                Text("5h reset \(fiveHourReset)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .monospacedDigit()
+            }
+            if let sevenDayReset {
+                Text("7d reset \(sevenDayReset)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .monospacedDigit()
             }
         }
-    }
-
-    private var resetText: String? {
-        if fiveHour == "0%", let fiveHourReset {
-            return "5h \(fiveHourReset)"
-        }
-        if sevenDay == "0%", let sevenDayReset {
-            return "7d \(sevenDayReset)"
-        }
-        if let fiveHourReset {
-            return "5h \(fiveHourReset)"
-        }
-        if let sevenDayReset {
-            return "7d \(sevenDayReset)"
-        }
-        return nil
     }
 }
 
