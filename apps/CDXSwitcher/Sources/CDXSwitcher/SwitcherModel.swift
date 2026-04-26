@@ -1,6 +1,5 @@
 import Foundation
 import AppKit
-import UserNotifications
 
 @MainActor
 final class SwitcherModel: ObservableObject {
@@ -18,10 +17,6 @@ final class SwitcherModel: ObservableObject {
 
     private let client = CdxClient()
     private var notifiedUsageKeys = Set<String>()
-
-    init() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-    }
 
     func refreshForOpen() async {
         await refresh()
@@ -133,17 +128,7 @@ final class SwitcherModel: ObservableObject {
     }
 
     private func sendNotification(title: String, body: String) {
-        NSSound(named: "Glass")?.play()
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        let request = UNNotificationRequest(
-            identifier: "cdx-usage-\(UUID().uuidString)",
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(request)
+        LocalNotifier.send(title: title, body: body)
     }
 
     private func exhaustedResetText(for item: AccountDisplay) -> String {

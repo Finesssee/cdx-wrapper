@@ -48,6 +48,12 @@ apps/CDXSwitcher/.build/CDXSwitcher.app
 swift run CDXSwitcher --once
 ```
 
+Test the local notification and sound path:
+
+```bash
+open -n .build/CDXSwitcher.app --args --test-notification
+```
+
 ## Run
 
 ```bash
