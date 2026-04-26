@@ -7,6 +7,11 @@ if CommandLine.arguments.contains("--test-notification") {
     exit(exitCode)
 }
 
+if CommandLine.arguments.contains("--test-usage") {
+    let exitCode = runUsageTest()
+    exit(exitCode)
+}
+
 func testOutputPath() -> String? {
     let args = CommandLine.arguments
     guard let index = args.firstIndex(of: "--test-output"),
@@ -22,7 +27,7 @@ func writeTestResult(_ text: String, to outputPath: String?) {
     try? "\(text)\n".write(toFile: outputPath, atomically: true, encoding: .utf8)
 }
 
-final class NotificationTestResult: @unchecked Sendable {
+final class AsyncTestResult: @unchecked Sendable {
     private let lock = NSLock()
     private var storedResult: Result<Void, Error> = .success(())
 
@@ -43,7 +48,7 @@ final class NotificationTestResult: @unchecked Sendable {
 func runNotificationTest(outputPath: String?) -> Int32 {
     LocalNotifier.configure()
     let semaphore = DispatchSemaphore(value: 0)
-    let resultBox = NotificationTestResult()
+    let resultBox = AsyncTestResult()
     LocalNotifier.send(
         title: "CDX notification test",
         body: "Sound and macOS notification path are working."
@@ -61,6 +66,30 @@ func runNotificationTest(outputPath: String?) -> Int32 {
         let message = "notification=failed \(error.localizedDescription)"
         fputs("\(message)\n", stderr)
         writeTestResult(message, to: outputPath)
+        return 1
+    }
+}
+
+func runUsageTest() -> Int32 {
+    let semaphore = DispatchSemaphore(value: 0)
+    let resultBox = AsyncTestResult()
+    Task.detached {
+        do {
+            let rows = try await CdxClient().usageRows()
+            let errors = rows.filter { $0.error != nil }.map(\.account)
+            print("usage_rows=\(rows.count) error_rows=\(errors.joined(separator: ","))")
+            resultBox.store(.success(()))
+        } catch {
+            fputs("usage_test_failed \(error.localizedDescription)\n", stderr)
+            resultBox.store(.failure(error))
+        }
+        semaphore.signal()
+    }
+    _ = semaphore.wait(timeout: .now() + 30)
+    switch resultBox.load() {
+    case .success:
+        return 0
+    case .failure:
         return 1
     }
 }

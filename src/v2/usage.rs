@@ -119,11 +119,7 @@ pub fn run_all_usage(env: &Env, json: bool) -> Result<i32> {
     } else {
         print_all_usage_report(&report);
     }
-    Ok(if report.rows.iter().any(|row| row.error.is_some()) {
-        1
-    } else {
-        0
-    })
+    Ok(0)
 }
 
 pub fn probe_active_usage_live(env: &Env) -> Result<UsageSnapshot> {

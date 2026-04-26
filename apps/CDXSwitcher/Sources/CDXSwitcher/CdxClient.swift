@@ -123,12 +123,12 @@ struct CdxClient {
     }
 
     private func decode<T: Decodable>(_ type: T.Type, args: [String]) async throws -> T {
-        let data = try await run(args: args)
+        let data = try await run(args: args, allowJsonOnFailure: args.contains("--json"))
         return try JSONDecoder().decode(T.self, from: data)
     }
 
     @discardableResult
-    private func run(args: [String]) async throws -> Data {
+    private func run(args: [String], allowJsonOnFailure: Bool = false) async throws -> Data {
         try await Task.detached(priority: .userInitiated) {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -143,8 +143,15 @@ struct CdxClient {
             process.waitUntilExit()
 
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let output = String(data: data, encoding: .utf8) ?? ""
+            let trimmedOutput = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if process.terminationStatus != 0,
+               allowJsonOnFailure,
+               trimmedOutput.first == "{" || trimmedOutput.first == "["
+            {
+                return data
+            }
             guard process.terminationStatus == 0 else {
-                let output = String(data: data, encoding: .utf8) ?? ""
                 throw CdxClientError.commandFailed(
                     command: ([cdxPath] + args).joined(separator: " "),
                     status: process.terminationStatus,
