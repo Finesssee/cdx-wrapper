@@ -18,6 +18,7 @@ final class CDXSwitcherApp: NSObject, NSApplicationDelegate {
         }
 
         NSApp.setActivationPolicy(.accessory)
+        LocalNotifier.configure()
         configurePopover()
         configureStatusItem()
 

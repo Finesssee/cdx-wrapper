@@ -23,6 +23,7 @@ func writeTestResult(_ text: String, to outputPath: String?) {
 }
 
 func runNotificationTest(outputPath: String?) -> Int32 {
+    LocalNotifier.configure()
     LocalNotifier.send(
         title: "CDX notification test",
         body: "Sound and macOS notification path are working."

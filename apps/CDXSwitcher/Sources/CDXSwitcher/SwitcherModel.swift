@@ -15,9 +15,25 @@ final class SwitcherModel: ObservableObject {
     @Published var message: String?
     @Published var errorMessage: String?
     @Published var sortMode: AccountSortMode = .recommended
+    @Published var notificationsEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(notificationsEnabled, forKey: Self.notificationsEnabledKey)
+        }
+    }
+    @Published private(set) var lastNotificationSummary: String?
 
     private let client = CdxClient()
-    private var notifiedUsageKeys = Set<String>()
+    private var notifiedUsageKeys: Set<String>
+    private static let notificationsEnabledKey = "cdx.notifications.enabled"
+    private static let notifiedUsageKeysKey = "cdx.notifications.sentKeys"
+    private static let lowUsageThreshold = 10.0
+
+    init() {
+        notificationsEnabled = UserDefaults.standard.object(forKey: Self.notificationsEnabledKey) as? Bool ?? true
+        let storedKeys = UserDefaults.standard.stringArray(forKey: Self.notifiedUsageKeysKey) ?? []
+        notifiedUsageKeys = Set(storedKeys)
+        LocalNotifier.configure()
+    }
 
     var sortedAccounts: [AccountDisplay] {
         sortMode.sorted(state.accountDisplays)
@@ -116,36 +132,91 @@ final class SwitcherModel: ObservableObject {
         return "cli=\(cli) desktop=\(desktop) accounts=\(state.accounts.count)"
     }
 
+    func testNotification() {
+        LocalNotifier.send(
+            title: "CDX alert test",
+            body: "Notifications and sound are working. Suggested account alerts will use this path."
+        )
+        lastNotificationSummary = "Sent test alert \(Date().formatted(date: .omitted, time: .shortened))"
+    }
+
     private func notifyUsageChanges() {
-        let exhausted = state.exhaustedAccounts
-        guard !exhausted.isEmpty else { return }
+        guard notificationsEnabled else { return }
+        let alerts = usageAlerts()
+        guard !alerts.isEmpty else { return }
+        for alert in alerts {
+            guard !notifiedUsageKeys.contains(alert.id) else { continue }
+            notifiedUsageKeys.insert(alert.id)
+            LocalNotifier.send(title: alert.title, body: alert.body)
+            lastNotificationSummary = "\(alert.account.account.account): \(alert.window) \(alert.remaining), reset \(alert.reset)"
+        }
+        persistNotifiedKeys()
+    }
+
+    private func usageAlerts() -> [UsageAlert] {
         let suggested = state.suggestedAccount?.account.account ?? "none"
-        for item in exhausted {
-            let reset = exhaustedResetText(for: item)
-            let key = "\(item.account.account):\(item.usage?.fiveHourLeft ?? "?"):\(item.usage?.sevenDayLeft ?? "?")"
-            guard !notifiedUsageKeys.contains(key) else { continue }
-            notifiedUsageKeys.insert(key)
-            sendNotification(
-                title: "CDX usage exhausted: \(item.account.account)",
-                body: "5h \(item.usage?.fiveHourLeft ?? "?"), 7d \(item.usage?.sevenDayLeft ?? "?"). Reset \(reset). Suggested next: \(suggested)."
-            )
-        }
+        return state.accountDisplays
+            .filter { $0.isUsable && $0.usage?.error == nil }
+            .flatMap { item in
+                usageAlerts(for: item, suggested: suggested)
+            }
     }
 
-    private func sendNotification(title: String, body: String) {
-        LocalNotifier.send(title: title, body: body)
+    private func usageAlerts(for item: AccountDisplay, suggested: String) -> [UsageAlert] {
+        var alerts = [UsageAlert]()
+        if let alert = usageAlert(
+            item: item,
+            window: "5h",
+            remainingValue: item.fiveHourRemaining,
+            remainingLabel: item.usage?.fiveHourLeft,
+            reset: item.usage?.fiveHourResetLocal,
+            suggested: suggested
+        ) {
+            alerts.append(alert)
+        }
+        if let alert = usageAlert(
+            item: item,
+            window: "7d",
+            remainingValue: item.sevenDayRemaining,
+            remainingLabel: item.usage?.sevenDayLeft,
+            reset: item.usage?.sevenDayResetLocal,
+            suggested: suggested
+        ) {
+            alerts.append(alert)
+        }
+        return alerts
     }
 
-    private func exhaustedResetText(for item: AccountDisplay) -> String {
-        if item.fiveHourRemaining <= 0 {
-            return item.usage?.fiveHourResetLocal ?? "unknown"
+    private func usageAlert(
+        item: AccountDisplay,
+        window: String,
+        remainingValue: Double,
+        remainingLabel: String?,
+        reset: String?,
+        suggested: String
+    ) -> UsageAlert? {
+        guard let remainingLabel else { return nil }
+        let severity: UsageAlertSeverity
+        if remainingValue <= 0 {
+            severity = .exhausted
+        } else if remainingValue <= Self.lowUsageThreshold {
+            severity = .low
+        } else {
+            return nil
         }
-        if item.sevenDayRemaining <= 0 {
-            return item.usage?.sevenDayResetLocal ?? "unknown"
-        }
-        return item.usage?.fiveHourResetLocal
-            ?? item.usage?.sevenDayResetLocal
-            ?? "unknown"
+        return UsageAlert(
+            account: item,
+            severity: severity,
+            window: window,
+            remaining: remainingLabel,
+            reset: reset ?? "unknown",
+            suggestedAccount: suggested
+        )
+    }
+
+    private func persistNotifiedKeys() {
+        let keys = Array(notifiedUsageKeys).suffix(200)
+        UserDefaults.standard.set(Array(keys), forKey: Self.notifiedUsageKeysKey)
     }
 
     private func perform(_ success: String, operation: @escaping () async throws -> Void) async {

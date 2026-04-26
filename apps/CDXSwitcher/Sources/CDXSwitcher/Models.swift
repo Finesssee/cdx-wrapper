@@ -114,6 +114,39 @@ struct AccountDisplay: Identifiable {
     }
 }
 
+enum UsageAlertSeverity: String {
+    case exhausted
+    case low
+
+    var title: String {
+        switch self {
+        case .exhausted: "usage exhausted"
+        case .low: "usage low"
+        }
+    }
+}
+
+struct UsageAlert: Identifiable {
+    let account: AccountDisplay
+    let severity: UsageAlertSeverity
+    let window: String
+    let remaining: String
+    let reset: String
+    let suggestedAccount: String
+
+    var id: String {
+        "\(account.account.account):\(severity.rawValue):\(window):\(reset)"
+    }
+
+    var title: String {
+        "CDX \(severity.title): \(account.account.account)"
+    }
+
+    var body: String {
+        "\(window) \(remaining) left, resets \(reset). Suggested next: \(suggestedAccount)."
+    }
+}
+
 enum UsagePercent {
     static func parse(_ value: String?) -> Double? {
         guard let value else { return nil }

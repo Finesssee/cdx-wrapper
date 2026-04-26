@@ -90,6 +90,12 @@ struct SwitcherView: View {
                         systemImage: "bell.badge.fill"
                     )
                     .foregroundStyle(.orange)
+                    if let last = model.lastNotificationSummary {
+                        Text(last)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                     Spacer()
                 }
                 .font(.caption)
@@ -174,6 +180,11 @@ struct SwitcherView: View {
                 }
                 Button("Add Accounts") {
                     model.addAccounts()
+                }
+                Toggle("Alerts", isOn: $model.notificationsEnabled)
+                    .toggleStyle(.checkbox)
+                Button("Test Alert") {
+                    model.testNotification()
                 }
                 Button {
                     Task { await model.refreshUsage() }
