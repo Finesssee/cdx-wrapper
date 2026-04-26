@@ -235,11 +235,13 @@ final class SwitcherModel: ObservableObject {
                 desktopUsage: base.desktopUsage,
                 desktopStatus: base.desktopStatus
             )
-            await refreshUsage()
         } catch {
             show(error)
         }
         isLoading = false
+        if errorMessage == nil {
+            Task { await refreshUsage() }
+        }
     }
 
     private func show(_ error: Error) {
