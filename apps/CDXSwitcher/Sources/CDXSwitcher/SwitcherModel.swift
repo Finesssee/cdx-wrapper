@@ -25,14 +25,19 @@ final class SwitcherModel: ObservableObject {
 
     private let client = CdxClient()
     private var notifiedUsageKeys: Set<String>
+    private var exhaustedUsageKeys: Set<String>
     private static let notificationsEnabledKey = "cdx.notifications.enabled"
     private static let notifiedUsageKeysKey = "cdx.notifications.sentKeys"
+    private static let exhaustedUsageKeysKey = "cdx.notifications.exhaustedKeys"
     private static let lowUsageThreshold = 10.0
+    private static let recoveredUsageThreshold = 90.0
 
     init() {
         notificationsEnabled = UserDefaults.standard.object(forKey: Self.notificationsEnabledKey) as? Bool ?? true
         let storedKeys = UserDefaults.standard.stringArray(forKey: Self.notifiedUsageKeysKey) ?? []
         notifiedUsageKeys = Set(storedKeys)
+        let storedExhaustedKeys = UserDefaults.standard.stringArray(forKey: Self.exhaustedUsageKeysKey) ?? []
+        exhaustedUsageKeys = Set(storedExhaustedKeys)
         LocalNotifier.configure()
     }
 
@@ -161,15 +166,19 @@ final class SwitcherModel: ObservableObject {
 
     private func notifyUsageChanges() {
         guard notificationsEnabled else { return }
-        let alerts = usageAlerts()
+        let alerts = recoveryAlerts() + usageAlerts()
         guard !alerts.isEmpty else { return }
         for alert in alerts {
             guard !notifiedUsageKeys.contains(alert.id) else { continue }
             notifiedUsageKeys.insert(alert.id)
+            if alert.severity == .exhausted {
+                exhaustedUsageKeys.insert(exhaustionKey(account: alert.account.account.account, window: alert.window))
+            }
             LocalNotifier.send(title: alert.title, body: alert.body)
             lastNotificationSummary = "\(alert.account.account.account): \(alert.window) \(alert.remaining), reset \(alert.reset)"
         }
         persistNotifiedKeys()
+        persistExhaustedUsageKeys()
     }
 
     private func usageAlerts() -> [UsageAlert] {
@@ -206,6 +215,59 @@ final class SwitcherModel: ObservableObject {
         return alerts
     }
 
+    private func recoveryAlerts() -> [UsageAlert] {
+        let suggested = state.suggestedAccount?.account.account ?? "none"
+        return state.accountDisplays
+            .filter { $0.isUsable && $0.usage?.error == nil }
+            .flatMap { item in
+                recoveryAlerts(for: item, suggested: suggested)
+            }
+    }
+
+    private func recoveryAlerts(for item: AccountDisplay, suggested: String) -> [UsageAlert] {
+        [
+            recoveryAlert(
+                item: item,
+                window: "5h",
+                remainingValue: item.fiveHourRemaining,
+                remainingLabel: item.usage?.fiveHourLeft,
+                reset: item.usage?.fiveHourResetLocal,
+                suggested: suggested
+            ),
+            recoveryAlert(
+                item: item,
+                window: "7d",
+                remainingValue: item.sevenDayRemaining,
+                remainingLabel: item.usage?.sevenDayLeft,
+                reset: item.usage?.sevenDayResetLocal,
+                suggested: suggested
+            )
+        ]
+        .compactMap(\.self)
+    }
+
+    private func recoveryAlert(
+        item: AccountDisplay,
+        window: String,
+        remainingValue: Double,
+        remainingLabel: String?,
+        reset: String?,
+        suggested: String
+    ) -> UsageAlert? {
+        let key = exhaustionKey(account: item.account.account, window: window)
+        guard exhaustedUsageKeys.contains(key) else { return nil }
+        guard let remainingLabel, remainingValue >= Self.recoveredUsageThreshold else { return nil }
+        exhaustedUsageKeys.remove(key)
+        return UsageAlert(
+            account: item,
+            severity: .recovered,
+            window: window,
+            remaining: remainingLabel,
+            reset: reset ?? "unknown",
+            suggestedAccount: suggested
+        )
+    }
+
     private func usageAlert(
         item: AccountDisplay,
         window: String,
@@ -233,9 +295,17 @@ final class SwitcherModel: ObservableObject {
         )
     }
 
+    private func exhaustionKey(account: String, window: String) -> String {
+        "\(account):\(window)"
+    }
+
     private func persistNotifiedKeys() {
         let keys = Array(notifiedUsageKeys).suffix(200)
         UserDefaults.standard.set(Array(keys), forKey: Self.notifiedUsageKeysKey)
+    }
+
+    private func persistExhaustedUsageKeys() {
+        UserDefaults.standard.set(Array(exhaustedUsageKeys), forKey: Self.exhaustedUsageKeysKey)
     }
 
     private func perform(_ success: String, operation: @escaping () async throws -> Void) async {

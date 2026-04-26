@@ -148,11 +148,13 @@ struct AccountDisplay: Identifiable {
 enum UsageAlertSeverity: String {
     case exhausted
     case low
+    case recovered
 
     var title: String {
         switch self {
         case .exhausted: "usage exhausted"
         case .low: "usage low"
+        case .recovered: "usage reset"
         }
     }
 }
@@ -174,7 +176,12 @@ struct UsageAlert: Identifiable {
     }
 
     var body: String {
-        "\(window) \(remaining) left, resets \(reset). Suggested next: \(suggestedAccount)."
+        switch severity {
+        case .recovered:
+            "\(window) is back to \(remaining), next reset \(reset). Suggested next: \(suggestedAccount)."
+        case .exhausted, .low:
+            "\(window) \(remaining) left, resets \(reset). Suggested next: \(suggestedAccount)."
+        }
     }
 }
 
