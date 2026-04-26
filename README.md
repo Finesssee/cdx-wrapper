@@ -86,8 +86,7 @@ and activates it in `~/.codex-cli/auth.json`. Failed or interrupted logins
 leave the active shared auth untouched. After native login succeeds, `cdx`
 queries Codex's app-server account/rate-limit data from that temporary home,
 records the confirmed plan in account metadata, activates paid accounts, and
-saves free-tier accounts as quarantined without activating them. Unknown-plan
-accounts are rejected before saving or activation.
+rejects free-tier and unknown-plan accounts before saving or activation.
 
 `cdx login --bulk` repeats that same login capture in one terminal run. Each
 pass derives the account label from the logged-in Codex identity, saves or

@@ -338,7 +338,7 @@ printf '%s\n' '{"auth_mode":"chatgpt","agent_identity":{"email":"Alice@example.c
 
 #[test]
 #[cfg(unix)]
-fn run_login_quarantines_free_tier_without_activating() {
+fn run_login_rejects_free_tier_without_saving_or_activating() {
     let _guard = crate::TEST_ENV_LOCK
         .lock()
         .unwrap_or_else(|err| err.into_inner());
@@ -381,10 +381,8 @@ printf '%s\n' '{"auth_mode":"chatgpt","agent_identity":{"email":"free@example.co
         fs::read_to_string(&env.shared_auth_file).unwrap(),
         "{\"agent_identity\":{\"account_id\":\"previous\"},\"tokens\":{\"refresh_token\":\"old\"}}\n"
     );
-    assert!(env.accounts_root.join("free/.codex/auth.json").exists());
-    let metadata = fs::read_to_string(env.accounts_root.join("free/.codex-account.json")).unwrap();
-    assert!(metadata.contains("\"lane_key\": \"free\""));
-    assert!(metadata.contains("\"quarantine_reason\": \"free_plan\""));
+    assert!(!env.accounts_root.join("free/.codex/auth.json").exists());
+    assert!(!env.accounts_root.join("free/.codex-account.json").exists());
     assert!(!env.accounts_root.join(".lock").exists());
 }
 

@@ -43,9 +43,8 @@ different identity.
 Before activating a fresh login, `cdx` runs Codex's structured app-server
 account/rate-limit probe against the temporary login home. The probe must return
 a concrete plan. Paid plans such as Plus/Pro, Team, or Business are saved and
-activated. Free-tier accounts are saved as quarantined, hidden from normal
-selection, and not activated. Unknown-plan probe results are rejected before the
-auth is copied into `~/.codex-accounts` or activated in `~/.codex-cli`.
+activated. Free-tier and unknown-plan probe results are rejected before the auth
+is copied into `~/.codex-accounts` or activated in `~/.codex-cli`.
 
 When two logins derive the same base label, for example the same email across
 multiple Codex workspaces, automatic login keeps the existing row only if the
@@ -53,10 +52,10 @@ auth identity still matches. A different Codex account id is treated as a
 separate auth context even when the email and ChatGPT user id are the same. In
 that case `cdx login` derives a scoped label from the plan and workspace/account
 identity, such as `name-team-personal-org-abc123`, instead of overwriting the
-existing row or requiring `--replace`. Free-plan collisions are also scoped and
-quarantined, so a free workspace cannot overwrite a paid workspace saved under
-the same base label. Explicit `--account <name>` stays strict and still errors
-on different-identity collisions unless `--replace` is passed.
+existing row or requiring `--replace`. Free-plan collisions are rejected before
+writeback, so a free workspace cannot overwrite a paid workspace saved under the
+same base label. Explicit `--account <name>` stays strict and still errors on
+different-identity collisions unless `--replace` is passed.
 
 ## Subscription quarantine
 
