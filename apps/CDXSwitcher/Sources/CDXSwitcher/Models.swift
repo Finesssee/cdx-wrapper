@@ -18,6 +18,22 @@ struct SwitcherState {
                 return left.account.account.localizedCaseInsensitiveCompare(right.account.account) == .orderedAscending
             }
     }
+
+    var suggestedAccount: AccountDisplay? {
+        usableAccounts
+            .filter { $0.isUsable && $0.usage?.error == nil }
+            .max { left, right in
+                left.usageScore < right.usageScore
+            }
+    }
+
+    var exhaustedAccounts: [AccountDisplay] {
+        usableAccounts.filter { display in
+            guard display.isUsable else { return false }
+            if display.usage?.error != nil { return true }
+            return display.fiveHourRemaining <= 0 || display.sevenDayRemaining <= 0
+        }
+    }
 }
 
 struct AccountDisplay: Identifiable {
@@ -27,6 +43,25 @@ struct AccountDisplay: Identifiable {
 
     var isUsable: Bool {
         account.state == "usable"
+    }
+
+    var fiveHourRemaining: Double {
+        UsagePercent.parse(usage?.fiveHourLeft) ?? 0
+    }
+
+    var sevenDayRemaining: Double {
+        UsagePercent.parse(usage?.sevenDayLeft) ?? 0
+    }
+
+    var usageScore: Double {
+        min(fiveHourRemaining, sevenDayRemaining)
+    }
+}
+
+enum UsagePercent {
+    static func parse(_ value: String?) -> Double? {
+        guard let value else { return nil }
+        return Double(value.trimmingCharacters(in: CharacterSet(charactersIn: "% ")))
     }
 }
 

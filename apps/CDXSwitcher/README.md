@@ -11,6 +11,7 @@ installed `cdx` command:
 - `cdx app active --json`
 - `cdx use <account>`
 - `cdx app use <account>`
+- `cdx health --all --json`
 
 `Use Desktop` replaces `~/.codex/auth.json` through `cdx app use`. Current
 Codex.app builds keep their app-server in stdio mode and may cache the previous
@@ -57,6 +58,10 @@ The app appears as `CDX` in the macOS menu bar.
 
 Opening the menu refreshes account and active-state data, then loads the slower
 all-account 5h/7d sweep in the background. Use `Refresh Usage` to retry it.
+While running, the app refreshes usage about every five minutes. If a usable
+account reaches an exhausted 5h or 7d window, it plays a notification sound and
+sends a macOS notification with the reset time and the suggested next account.
+The header also shows the current suggested account from the loaded usage rows.
 
 Or open the bundle:
 

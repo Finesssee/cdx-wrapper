@@ -5,6 +5,7 @@ final class CDXSwitcherApp: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
     private let model = SwitcherModel()
+    private var monitorTask: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if CommandLine.arguments.contains("--once") {
@@ -22,6 +23,12 @@ final class CDXSwitcherApp: NSObject, NSApplicationDelegate {
 
         Task {
             await model.refreshForOpen()
+        }
+        monitorTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(300))
+                await model.refreshUsage()
+            }
         }
     }
 

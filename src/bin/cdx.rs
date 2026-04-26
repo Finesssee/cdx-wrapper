@@ -7,6 +7,8 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
+use cdx_wrapper::atomic_write::atomic_write_bytes;
+use cdx_wrapper::ensure_owner_only_file;
 use cdx_wrapper::v2::{
     Env,
     accounts::{Account, discover, discover_all},
@@ -15,7 +17,10 @@ use cdx_wrapper::v2::{
         activate_account, active_lock_metadata, ensure_shared_codex, native_codex_exists,
         run_selected_account_codex,
     },
-    usage::{codex_rate_limit, local_reset_time, probe_account_usage_live},
+    usage::{
+        UsageAllReport, codex_rate_limit, local_reset_time, probe_account_usage_live,
+        probe_all_usage_live,
+    },
 };
 
 fn main() -> Result<()> {
@@ -95,6 +100,16 @@ fn run_cdx_subcommand(args: &[String]) -> Result<Option<i32>> {
         let env = Env::load();
         return run_status(&env, &options).map(Some);
     }
+    if binary == "cdx-config" {
+        let options = parse_config_args(&forwarded)?;
+        let env = Env::load();
+        return run_config(&env, &options).map(Some);
+    }
+    if binary == "cdx-health" {
+        let options = parse_health_args(&forwarded)?;
+        let env = Env::load();
+        return run_health(&env, &options).map(Some);
+    }
     if binary == "cdx-app" {
         return cdx_wrapper::v2::desktop::run_app(&forwarded).map(Some);
     }
@@ -112,6 +127,8 @@ Usage:
   cdx login [--bulk] [--account <account>] [--browser|--device|--manual-callback]
   cdx usage [--all] [--json]
   cdx status [--json]
+  cdx config guard [--json] [--check]
+  cdx health --all [--json]
   cdx list
   cdx active
   cdx use <account>
@@ -154,6 +171,8 @@ fn cdx_subcommand_helper(args: &[String]) -> Option<(&'static str, Vec<String>)>
         "login" => Some(("cdxlogin", args[1..].to_vec())),
         "usage" => Some(("cdxusage", args[1..].to_vec())),
         "status" => Some(("cdx-status", args[1..].to_vec())),
+        "config" => Some(("cdx-config", args[1..].to_vec())),
+        "health" => Some(("cdx-health", args[1..].to_vec())),
         "app" => Some(("cdx-app", args[1..].to_vec())),
         "doctor" => Some(("cdx-doctor", args[1..].to_vec())),
         "list" => Some(("cdx-list", args[1..].to_vec())),
@@ -581,7 +600,7 @@ fn print_status_report(report: &StatusReport) {
 }
 
 fn load_config_status(env: &Env) -> ConfigStatus {
-    let config_file = env.shared_codex_dir.join("config.toml");
+    let config_file = codex_config_file(env);
     let parsed = fs::read_to_string(&config_file)
         .ok()
         .and_then(|contents| contents.parse::<toml::Value>().ok());
@@ -608,6 +627,25 @@ fn load_config_status(env: &Env) -> ConfigStatus {
     }
 }
 
+fn codex_config_file(env: &Env) -> PathBuf {
+    let cli_config = env.shared_codex_dir.join("config.toml");
+    if let Ok(target) = fs::read_link(&cli_config) {
+        return if target.is_absolute() {
+            target
+        } else {
+            cli_config
+                .parent()
+                .map(|parent| parent.join(&target))
+                .unwrap_or(target)
+        };
+    }
+    let desktop_config = env.base_home.join(".codex").join("config.toml");
+    if desktop_config.exists() {
+        return desktop_config;
+    }
+    cli_config
+}
+
 fn toml_string(value: &toml::Value, path: &[&str]) -> Option<String> {
     let mut current = value;
     for segment in path {
@@ -622,6 +660,409 @@ fn toml_bool(value: &toml::Value, path: &[&str]) -> Option<bool> {
         current = current.get(*segment)?;
     }
     current.as_bool()
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ConfigOptions {
+    json: bool,
+    check: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct ConfigGuardReport {
+    ok: bool,
+    checked_file: String,
+    changed: bool,
+    check_only: bool,
+    changes: Vec<String>,
+    config: ConfigStatus,
+}
+
+fn parse_config_args(args: &[String]) -> Result<ConfigOptions> {
+    let mut options = ConfigOptions::default();
+    let mut saw_guard = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" | "help" => {
+                print_config_help();
+                std::process::exit(0);
+            }
+            "guard" => saw_guard = true,
+            "--json" => options.json = true,
+            "--check" => options.check = true,
+            value => bail!(
+                "unknown argument: {value}\n  example: cdx config guard\n  help: cdx config --help"
+            ),
+        }
+    }
+    if !saw_guard {
+        bail!("missing config command\n  example: cdx config guard");
+    }
+    Ok(options)
+}
+
+fn print_config_help() {
+    println!(
+        "\
+cdx config - inspect or repair shared Codex config
+
+Usage:
+  cdx config guard [--json] [--check]
+
+Options:
+  --json   Output machine-readable guard report
+  --check  Report required changes without writing them"
+    );
+}
+
+fn run_config(env: &Env, options: &ConfigOptions) -> Result<i32> {
+    let config_file = codex_config_file(env);
+    let mut contents = fs::read_to_string(&config_file).unwrap_or_default();
+    let mut changes = Vec::new();
+    ensure_toml_assignment(
+        &mut contents,
+        None,
+        "cli_auth_credentials_store",
+        r#""file""#,
+        &mut changes,
+    );
+    ensure_toml_assignment(
+        &mut contents,
+        None,
+        "service_tier",
+        r#""flex""#,
+        &mut changes,
+    );
+    ensure_toml_assignment(
+        &mut contents,
+        None,
+        "model_reasoning_effort",
+        r#""medium""#,
+        &mut changes,
+    );
+    ensure_toml_assignment(
+        &mut contents,
+        Some("features"),
+        "fast_mode",
+        "false",
+        &mut changes,
+    );
+    ensure_toml_assignment(
+        &mut contents,
+        Some("notice"),
+        "fast_default_opt_out",
+        "true",
+        &mut changes,
+    );
+
+    let changed = !changes.is_empty();
+    if changed && !options.check {
+        if let Some(parent) = config_file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        atomic_write_bytes(&config_file, contents.as_bytes())?;
+        ensure_owner_only_file(&config_file)?;
+    }
+    if !options.check {
+        repair_cli_config_link(env, &config_file)?;
+    }
+    let report = ConfigGuardReport {
+        ok: !changed || !options.check,
+        checked_file: config_file.display().to_string(),
+        changed,
+        check_only: options.check,
+        changes,
+        config: load_config_status(env),
+    };
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else if report.changed && options.check {
+        println!("config needs changes:");
+        for change in &report.changes {
+            println!("  - {change}");
+        }
+    } else if report.changed {
+        println!("config guard applied:");
+        for change in &report.changes {
+            println!("  - {change}");
+        }
+    } else {
+        println!("config guard ok");
+    }
+    Ok(if report.changed && options.check {
+        1
+    } else {
+        0
+    })
+}
+
+#[cfg(unix)]
+fn repair_cli_config_link(env: &Env, config_file: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let cli_config = env.shared_codex_dir.join("config.toml");
+    if cli_config == config_file || fs::read_link(&cli_config).is_ok() {
+        return Ok(());
+    }
+    if let Some(parent) = cli_config.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if cli_config.exists() {
+        fs::remove_file(&cli_config)?;
+    }
+    symlink(config_file, cli_config)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn repair_cli_config_link(_env: &Env, _config_file: &std::path::Path) -> Result<()> {
+    Ok(())
+}
+
+fn ensure_toml_assignment(
+    contents: &mut String,
+    section: Option<&str>,
+    key: &str,
+    required_value: &str,
+    changes: &mut Vec<String>,
+) {
+    let required_line = format!("{key} = {required_value}");
+    if toml_assignment_matches(contents, section, key, required_value) {
+        return;
+    }
+    *contents = upsert_toml_assignment(contents, section, key, &required_line);
+    changes.push(match section {
+        Some(section) => format!("{section}.{key} = {required_value}"),
+        None => format!("{key} = {required_value}"),
+    });
+}
+
+fn toml_assignment_matches(contents: &str, section: Option<&str>, key: &str, value: &str) -> bool {
+    let mut current_section: Option<&str> = None;
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            current_section = Some(trimmed.trim_matches(&['[', ']'][..]));
+            continue;
+        }
+        if current_section == section
+            && let Some((lhs, rhs)) = trimmed.split_once('=')
+            && lhs.trim() == key
+        {
+            return rhs.trim() == value;
+        }
+    }
+    false
+}
+
+fn upsert_toml_assignment(contents: &str, section: Option<&str>, key: &str, line: &str) -> String {
+    let mut out = Vec::new();
+    let mut target_section_seen = section.is_none();
+    let mut updated = false;
+    for raw in contents.lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if target_section_seen && !updated {
+                out.push(line.to_string());
+                updated = true;
+            }
+            let current_section = trimmed.trim_matches(&['[', ']'][..]);
+            target_section_seen = Some(current_section) == section;
+            out.push(raw.to_string());
+            continue;
+        }
+        if target_section_seen
+            && let Some((lhs, _)) = trimmed.split_once('=')
+            && lhs.trim() == key
+        {
+            out.push(line.to_string());
+            updated = true;
+            continue;
+        }
+        out.push(raw.to_string());
+    }
+    if !updated {
+        if let Some(section) = section
+            && !target_section_seen
+        {
+            if !out.last().is_none_or(|line| line.trim().is_empty()) {
+                out.push(String::new());
+            }
+            out.push(format!("[{section}]"));
+        }
+        out.push(line.to_string());
+    }
+    let mut joined = out.join("\n");
+    joined.push('\n');
+    joined
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct HealthOptions {
+    json: bool,
+    all: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct HealthReport {
+    ok: bool,
+    suggested_account: Option<String>,
+    warnings: Vec<String>,
+    rows: Vec<HealthRow>,
+}
+
+#[derive(Debug, Serialize)]
+struct HealthRow {
+    account: String,
+    email: String,
+    plan: String,
+    state: String,
+    five_hour_left: Option<String>,
+    five_hour_reset_local: Option<String>,
+    seven_day_left: Option<String>,
+    seven_day_reset_local: Option<String>,
+    usable_now: bool,
+    reason: Option<String>,
+}
+
+fn parse_health_args(args: &[String]) -> Result<HealthOptions> {
+    let mut options = HealthOptions::default();
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" | "help" => {
+                print_health_help();
+                std::process::exit(0);
+            }
+            "--json" => options.json = true,
+            "--all" => options.all = true,
+            value => bail!(
+                "unknown argument: {value}\n  example: cdx health --all\n  help: cdx health --help"
+            ),
+        }
+    }
+    Ok(options)
+}
+
+fn print_health_help() {
+    println!(
+        "\
+cdx health - check launchable account health and usage availability
+
+Usage:
+  cdx health --all [--json]
+
+Options:
+  --all   Check every usable account
+  --json  Output machine-readable health report"
+    );
+}
+
+fn run_health(env: &Env, options: &HealthOptions) -> Result<i32> {
+    if !options.all {
+        bail!("cdx health currently requires --all\n  example: cdx health --all");
+    }
+    let usage = probe_all_usage_live(env)?;
+    let report = health_report_from_usage(&usage);
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_health_report(&report);
+    }
+    Ok(if report.ok { 0 } else { 1 })
+}
+
+fn health_report_from_usage(usage: &UsageAllReport) -> HealthReport {
+    let rows = usage
+        .rows
+        .iter()
+        .map(|row| {
+            let five = parse_percent(row.five_hour_left.as_deref());
+            let seven = parse_percent(row.seven_day_left.as_deref());
+            let reason = if let Some(error) = &row.error {
+                Some(error.clone())
+            } else if five.is_some_and(|value| value <= 0.0) {
+                Some(format!(
+                    "5h usage exhausted; resets {}",
+                    row.five_hour_reset_local.as_deref().unwrap_or("?")
+                ))
+            } else if seven.is_some_and(|value| value <= 0.0) {
+                Some(format!(
+                    "7d usage exhausted; resets {}",
+                    row.seven_day_reset_local.as_deref().unwrap_or("?")
+                ))
+            } else {
+                None
+            };
+            HealthRow {
+                account: row.account.clone(),
+                email: row.email.clone(),
+                plan: row.plan.clone(),
+                state: row.state.clone(),
+                five_hour_left: row.five_hour_left.clone(),
+                five_hour_reset_local: row.five_hour_reset_local.clone(),
+                seven_day_left: row.seven_day_left.clone(),
+                seven_day_reset_local: row.seven_day_reset_local.clone(),
+                usable_now: reason.is_none() && row.state == "usable",
+                reason,
+            }
+        })
+        .collect::<Vec<_>>();
+    let suggested_account = rows
+        .iter()
+        .filter(|row| row.usable_now)
+        .max_by(|left, right| {
+            let left_score = account_usage_score(
+                left.five_hour_left.as_deref(),
+                left.seven_day_left.as_deref(),
+            );
+            let right_score = account_usage_score(
+                right.five_hour_left.as_deref(),
+                right.seven_day_left.as_deref(),
+            );
+            left_score.total_cmp(&right_score)
+        })
+        .map(|row| row.account.clone());
+    let warnings = rows
+        .iter()
+        .filter_map(|row| {
+            row.reason
+                .as_ref()
+                .map(|reason| format!("{}: {reason}", row.account))
+        })
+        .collect::<Vec<_>>();
+    HealthReport {
+        ok: warnings.is_empty(),
+        suggested_account,
+        warnings,
+        rows,
+    }
+}
+
+fn account_usage_score(five: Option<&str>, seven: Option<&str>) -> f64 {
+    let five = parse_percent(five).unwrap_or(0.0);
+    let seven = parse_percent(seven).unwrap_or(0.0);
+    five.min(seven)
+}
+
+fn parse_percent(value: Option<&str>) -> Option<f64> {
+    value?.trim().trim_end_matches('%').parse::<f64>().ok()
+}
+
+fn print_health_report(report: &HealthReport) {
+    println!(
+        "suggested account: {}",
+        report.suggested_account.as_deref().unwrap_or("none")
+    );
+    println!("{:<42} {:>5} {:>5}  state", "account", "5h", "7d");
+    for row in &report.rows {
+        println!(
+            "{:<42} {:>5} {:>5}  {}",
+            row.account,
+            row.five_hour_left.as_deref().unwrap_or("?"),
+            row.seven_day_left.as_deref().unwrap_or("?"),
+            row.reason.as_deref().unwrap_or(&row.state)
+        );
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1302,9 +1743,37 @@ mod tests {
             Some(("cdx-status", args(&["--json"])))
         );
         assert_eq!(
+            cdx_subcommand_helper(&args(&["config", "guard", "--json"])),
+            Some(("cdx-config", args(&["guard", "--json"])))
+        );
+        assert_eq!(
+            cdx_subcommand_helper(&args(&["health", "--all", "--json"])),
+            Some(("cdx-health", args(&["--all", "--json"])))
+        );
+        assert_eq!(
             cdx_subcommand_helper(&args(&["app", "status", "--json"])),
             Some(("cdx-app", args(&["status", "--json"])))
         );
+    }
+
+    #[test]
+    fn cdx_config_and_health_parse_native_options() {
+        assert_eq!(
+            parse_config_args(&args(&["guard", "--json", "--check"])).unwrap(),
+            ConfigOptions {
+                json: true,
+                check: true
+            }
+        );
+        assert_eq!(
+            parse_health_args(&args(&["--all", "--json"])).unwrap(),
+            HealthOptions {
+                json: true,
+                all: true
+            }
+        );
+        assert!(parse_config_args(&args(&[])).is_err());
+        assert!(parse_health_args(&args(&["--bad"])).is_err());
     }
 
     #[test]

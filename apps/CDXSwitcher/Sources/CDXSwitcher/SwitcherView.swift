@@ -68,6 +68,30 @@ struct SwitcherView: View {
                 }
                 .font(.caption)
             }
+
+            if let suggestion = model.state.suggestedAccount {
+                HStack(spacing: 8) {
+                    Label("Suggested next", systemImage: "sparkle.magnifyingglass")
+                        .foregroundStyle(.green)
+                    Text("\(suggestion.account.account) · 5h \(suggestion.usage?.fiveHourLeft ?? "?") · 7d \(suggestion.usage?.sevenDayLeft ?? "?")")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                }
+                .font(.caption)
+            }
+
+            if !model.state.exhaustedAccounts.isEmpty {
+                HStack(spacing: 8) {
+                    Label(
+                        "\(model.state.exhaustedAccounts.count) account(s) out of usage",
+                        systemImage: "bell.badge.fill"
+                    )
+                    .foregroundStyle(.orange)
+                    Spacer()
+                }
+                .font(.caption)
+            }
         }
         .padding(16)
     }

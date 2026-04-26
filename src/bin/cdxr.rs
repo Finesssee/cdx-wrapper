@@ -2,6 +2,7 @@ use std::io::IsTerminal;
 use std::io::Write;
 
 use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 
 use cdx_wrapper::v2::{
     Env,
@@ -26,7 +27,8 @@ fn main() -> Result<()> {
         bail!("native codex binary not found in PATH");
     }
 
-    let (requested_account, raw_args) = parse_args(raw_args)?;
+    let (requested_account, raw_args, yes) = parse_args(raw_args)?;
+    let resume_target = raw_args.iter().find(|arg| !arg.starts_with('-')).cloned();
     let mut codex_args = vec!["resume".to_string()];
     codex_args.extend(resolve_resume_args(&env, raw_args)?);
 
@@ -35,7 +37,11 @@ fn main() -> Result<()> {
         bail!("no usable codex accounts found");
     }
     let selected = select_account(&env, &accounts, requested_account.as_deref())?;
+    warn_if_session_account_differs(&env, resume_target.as_deref(), &selected.key, yes)?;
     let code = run_selected_account_codex_command(&env, selected, &codex_args, "cdxr")?;
+    if code == 0 {
+        record_session_account(&env, resume_target.as_deref(), &selected.key)?;
+    }
     std::process::exit(code);
 }
 
@@ -47,6 +53,7 @@ cdxr - resume Codex with a selected cdx account
 Usage:
   cdxr [--account <account>] [session-id-or-thread-name] [codex resume args...]
   cdxr --account <account> -- [codex resume args...]
+  cdxr --account <account> --yes <session-id-or-thread-name>
 
 Examples:
   cdxr --account personal
@@ -58,13 +65,15 @@ Notes:
   cdxr activates the selected account, then runs native `codex resume`.
   Before resume, cdxr verifies the selected account still has a paid Codex plan.
   cdxr uses the wrapper CLI home at ~/.codex-cli, separate from Codex.app ~/.codex.
+  If a named session was last resumed with a different account, cdxr asks before continuing.
   Use `cdx list` to see accounts."
     );
 }
 
-fn parse_args(args: Vec<String>) -> Result<(Option<String>, Vec<String>)> {
+fn parse_args(args: Vec<String>) -> Result<(Option<String>, Vec<String>, bool)> {
     let mut requested_account = None;
     let mut codex_args = Vec::new();
+    let mut yes = false;
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -81,10 +90,11 @@ fn parse_args(args: Vec<String>) -> Result<(Option<String>, Vec<String>)> {
             value if value.starts_with("--account=") => {
                 requested_account = Some(value["--account=".len()..].to_string());
             }
+            "--yes" | "-y" => yes = true,
             _ => codex_args.push(arg),
         }
     }
-    Ok((requested_account, codex_args))
+    Ok((requested_account, codex_args, yes))
 }
 
 fn resolve_resume_args(env: &Env, raw_args: Vec<String>) -> Result<Vec<String>> {
@@ -187,4 +197,74 @@ fn unknown_account_error(requested: &str, accounts: &[Account]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!("unknown account: {requested}\n  example: cdxr --account <name>\n  accounts: {keys}")
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct SessionAccountMap {
+    sessions: std::collections::BTreeMap<String, String>,
+}
+
+fn session_account_map_file(env: &Env) -> std::path::PathBuf {
+    env.accounts_root.join(".session-account-map.json")
+}
+
+fn load_session_account_map(env: &Env) -> SessionAccountMap {
+    std::fs::read_to_string(session_account_map_file(env))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn warn_if_session_account_differs(
+    env: &Env,
+    target: Option<&str>,
+    selected_account: &str,
+    yes: bool,
+) -> Result<()> {
+    let Some(target) = target else {
+        return Ok(());
+    };
+    let map = load_session_account_map(env);
+    let Some(previous) = map.sessions.get(target) else {
+        return Ok(());
+    };
+    if previous == selected_account {
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() && !yes {
+        bail!(
+            "session {target} was last resumed with account {previous}; pass --yes to resume with {selected_account}"
+        );
+    }
+    eprintln!(
+        "cdxr: session {target} was last resumed with account {previous}; current account is {selected_account}"
+    );
+    if yes {
+        return Ok(());
+    }
+    eprint!("Continue? [y/N]: ");
+    std::io::stderr().flush()?;
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input)?;
+    if matches!(input.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        Ok(())
+    } else {
+        bail!("resume cancelled")
+    }
+}
+
+fn record_session_account(env: &Env, target: Option<&str>, account: &str) -> Result<()> {
+    let Some(target) = target else {
+        return Ok(());
+    };
+    let path = session_account_map_file(env);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut map = load_session_account_map(env);
+    map.sessions.insert(target.to_string(), account.to_string());
+    cdx_wrapper::atomic_write::atomic_write_bytes(
+        &path,
+        format!("{}\n", serde_json::to_string_pretty(&map)?).as_bytes(),
+    )
 }

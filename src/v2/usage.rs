@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -487,6 +487,10 @@ pub fn run_app_server_usage_for_home_with_codex(
         .arg("-c")
         .arg(r#"cli_auth_credentials_store="file""#)
         .arg("-c")
+        .arg(r#"service_tier="flex""#)
+        .arg("-c")
+        .arg("features.fast_mode=false")
+        .arg("-c")
         .arg("check_for_update_on_startup=false");
 
     let mut rpc = AppServerRpcSession::spawn(command)?;
@@ -920,6 +924,10 @@ fn run_status_command(env: &Env) -> Result<String> {
         .env_remove("CODEX_SQLITE_HOME")
         .arg("-c")
         .arg(r#"cli_auth_credentials_store="file""#)
+        .arg("-c")
+        .arg(r#"service_tier="flex""#)
+        .arg("-c")
+        .arg("features.fast_mode=false")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -984,11 +992,42 @@ fn write_cache(env: &Env, account: &str, snapshot: &UsageSnapshot) -> Result<()>
     crate::atomic_write::atomic_write_bytes(
         &path,
         format!("{}\n", serde_json::to_string_pretty(snapshot)?).as_bytes(),
-    )
+    )?;
+    append_usage_history(env, account, snapshot)
 }
 
 fn read_cache(env: &Env, account: &str) -> Option<UsageSnapshot> {
     serde_json::from_str(&fs::read_to_string(cache_file(env, account)).ok()?).ok()
+}
+
+fn history_file(env: &Env, account: &str) -> std::path::PathBuf {
+    env.accounts_root
+        .join(account)
+        .join(".cdx-usage-history.jsonl")
+}
+
+fn append_usage_history(env: &Env, account: &str, snapshot: &UsageSnapshot) -> Result<()> {
+    let path = history_file(env, account);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let codex = codex_rate_limit(snapshot);
+    let primary = codex.and_then(|limit| limit.primary.as_ref());
+    let secondary = codex.and_then(|limit| limit.secondary.as_ref());
+    let row = json!({
+        "schema_version": 1,
+        "account": account,
+        "captured_at": snapshot.captured_at,
+        "source": snapshot.source,
+        "five_hour_left": primary.and_then(|window| window.remaining_percent),
+        "five_hour_reset_local": primary.and_then(local_reset_time),
+        "seven_day_left": secondary.and_then(|window| window.remaining_percent),
+        "seven_day_reset_local": secondary.and_then(local_reset_time),
+        "error": snapshot.error,
+    });
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{}", serde_json::to_string(&row)?)?;
+    Ok(())
 }
 
 pub fn cached_snapshot_identity_status(env: &Env, account: &str) -> UsageCacheIdentityStatus {
