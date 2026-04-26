@@ -65,24 +65,32 @@ final class SwitcherModel: ObservableObject {
 
     func refreshFull() async {
         isLoading = true
-        isRefreshingUsage = true
         errorMessage = nil
         do {
-            state = try await client.loadState()
-            lastUsageUpdatedAt = Date()
+            let base = try await client.loadBaseState()
+            state = SwitcherState(
+                accounts: base.accounts,
+                usageRows: state.usageRows,
+                activeCliAccount: base.activeCliAccount,
+                desktopUsage: base.desktopUsage,
+                desktopStatus: base.desktopStatus
+            )
             message = "Updated \(Date().formatted(date: .omitted, time: .shortened))"
-            notifyUsageChanges()
         } catch {
             show(error)
         }
-        isRefreshingUsage = false
         isLoading = false
+        if errorMessage == nil {
+            Task { await refreshUsage(showLockErrors: false) }
+        }
     }
 
-    func refreshUsage() async {
+    func refreshUsage(showLockErrors: Bool = true) async {
         guard !isRefreshingUsage else { return }
         isRefreshingUsage = true
-        errorMessage = nil
+        if showLockErrors || isUsageLockError(errorMessage) {
+            errorMessage = nil
+        }
         do {
             let rows = try await client.usageRows()
             state = SwitcherState(
@@ -96,7 +104,16 @@ final class SwitcherModel: ObservableObject {
             message = "Usage updated \(Date().formatted(date: .omitted, time: .shortened))"
             notifyUsageChanges()
         } catch {
-            show(error)
+            if isUsageLockError(error.localizedDescription) {
+                if showLockErrors {
+                    show(error)
+                } else {
+                    message = "Usage busy; keeping last snapshot"
+                    errorMessage = nil
+                }
+            } else {
+                show(error)
+            }
         }
         isRefreshingUsage = false
     }
@@ -240,16 +257,20 @@ final class SwitcherModel: ObservableObject {
         }
         isLoading = false
         if errorMessage == nil {
-            Task { await refreshUsage() }
+            Task { await refreshUsage(showLockErrors: false) }
         }
     }
 
     private func show(_ error: Error) {
         let description = error.localizedDescription
-        if description.contains("another cdx-managed Codex session is running") {
+        if isUsageLockError(description) {
             errorMessage = "Usage refresh is busy because another cdx session holds the lock. Switching still works; close or wait for that session, then refresh usage."
         } else {
             errorMessage = description
         }
+    }
+
+    private func isUsageLockError(_ description: String?) -> Bool {
+        description?.contains("another cdx-managed Codex session is running") == true
     }
 }
