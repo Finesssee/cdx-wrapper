@@ -291,6 +291,16 @@ private struct AccountRowView: View {
                             .font(.caption2)
                             .foregroundStyle(.orange)
                             .lineLimit(1)
+                    } else if item.sevenDayExhausted {
+                        Text("7d locked")
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                            .lineLimit(1)
+                    } else if item.fiveHourExhausted {
+                        Text("5h waiting")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
                     }
                 }
 
@@ -304,6 +314,12 @@ private struct AccountRowView: View {
                     Text(shortError(error))
                         .font(.caption2)
                         .foregroundStyle(.red)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else if let reason = item.temporaryUnavailableReason, item.isUsable {
+                    Text(reason)
+                        .font(.caption2)
+                        .foregroundStyle(item.sevenDayExhausted ? .red : .orange)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -324,21 +340,23 @@ private struct AccountRowView: View {
                     title: "CLI",
                     systemImage: "terminal",
                     isActive: isCliActive,
-                    isDisabled: isLoading || isCliActive || !item.isUsable,
+                    isDisabled: isLoading || isCliActive || !item.isSwitchable,
+                    disabledReason: item.temporaryUnavailableReason,
                     action: useCli
                 )
                 AccountActionButton(
                     title: "App",
                     systemImage: "macwindow",
                     isActive: isDesktopActive,
-                    isDisabled: isLoading || isDesktopActive || !item.isUsable,
+                    isDisabled: isLoading || isDesktopActive || !item.isSwitchable,
+                    disabledReason: item.temporaryUnavailableReason,
                     action: useDesktop
                 )
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .opacity(item.isUsable ? 1 : 0.55)
+        .opacity(item.isSwitchable ? 1 : 0.55)
     }
 
     private var planColor: Color {
@@ -419,6 +437,7 @@ private struct AccountActionButton: View {
     let systemImage: String
     let isActive: Bool
     let isDisabled: Bool
+    let disabledReason: String?
     let action: () -> Void
 
     var body: some View {
@@ -433,7 +452,7 @@ private struct AccountActionButton: View {
         }
         .controlSize(.small)
         .disabled(isDisabled)
-        .help(isActive ? "\(title) active" : "Use \(title)")
+        .help(helpText)
     }
 
     private var button: some View {
@@ -442,5 +461,15 @@ private struct AccountActionButton: View {
                 .labelStyle(.iconOnly)
                 .frame(width: 24, height: 22)
         }
+    }
+
+    private var helpText: String {
+        if isActive {
+            return "\(title) active"
+        }
+        if let disabledReason {
+            return disabledReason
+        }
+        return "Use \(title)"
     }
 }

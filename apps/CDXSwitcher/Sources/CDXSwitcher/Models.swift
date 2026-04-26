@@ -18,7 +18,7 @@ struct SwitcherState {
 
     var suggestedAccount: AccountDisplay? {
         accountDisplays
-            .filter { $0.isUsable && $0.usage?.error == nil }
+            .filter(\.isSwitchable)
             .max { left, right in
                 left.usageScore < right.usageScore
             }
@@ -59,6 +59,9 @@ enum AccountSortMode: String, CaseIterable, Identifiable {
     }
 
     func compare(_ left: AccountDisplay, _ right: AccountDisplay) -> Bool {
+        if left.isSwitchable != right.isSwitchable {
+            return left.isSwitchable && !right.isSwitchable
+        }
         if left.isUsable != right.isUsable {
             return left.isUsable && !right.isUsable
         }
@@ -99,6 +102,34 @@ struct AccountDisplay: Identifiable {
 
     var isUsable: Bool {
         account.state == "usable"
+    }
+
+    var isSwitchable: Bool {
+        isUsable && temporaryUnavailableReason == nil
+    }
+
+    var temporaryUnavailableReason: String? {
+        if !isUsable {
+            return account.state
+        }
+        if usage?.error != nil {
+            return "token issue"
+        }
+        if sevenDayExhausted {
+            return "7d exhausted until \(usage?.sevenDayResetLocal ?? "reset")"
+        }
+        if fiveHourExhausted {
+            return "5h exhausted until \(usage?.fiveHourResetLocal ?? "reset")"
+        }
+        return nil
+    }
+
+    var fiveHourExhausted: Bool {
+        UsagePercent.parse(usage?.fiveHourLeft).map { $0 <= 0 } ?? false
+    }
+
+    var sevenDayExhausted: Bool {
+        UsagePercent.parse(usage?.sevenDayLeft).map { $0 <= 0 } ?? false
     }
 
     var fiveHourRemaining: Double {

@@ -70,6 +70,8 @@ While running, the app refreshes usage about every five minutes. If a usable
 account reaches an exhausted 5h or 7d window, it plays a notification sound and
 sends a macOS notification with the reset time and the suggested next account.
 The header also shows the current suggested account from the loaded usage rows.
+Accounts at `7d 0%` are temporarily locked out for switching and recommendation
+until their displayed 7d reset time.
 
 Or open the bundle:
 
