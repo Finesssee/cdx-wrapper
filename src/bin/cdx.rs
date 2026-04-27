@@ -444,7 +444,7 @@ fn build_status_report(env: &Env) -> StatusReport {
     let config = load_config_status(env);
     if config.service_tier.as_deref() == Some("fast") {
         warnings.push(
-            "Codex config uses service_tier=\"fast\"; cdx/cdxr override launches to flex, but Codex.app may need config/restart"
+            "Codex config uses service_tier=\"fast\"; cdx/cdxr override launches to flex, but Codex.app may need config cleanup"
                 .to_string(),
         );
     }
@@ -761,11 +761,11 @@ fn run_config(env: &Env, options: &ConfigOptions) -> Result<i32> {
         r#""file""#,
         &mut changes,
     );
-    ensure_toml_assignment(
+    remove_toml_assignment_values(
         &mut contents,
         None,
         "service_tier",
-        r#""flex""#,
+        &["fast", "flex"],
         &mut changes,
     );
     ensure_toml_assignment(
@@ -800,9 +800,9 @@ fn run_config(env: &Env, options: &ConfigOptions) -> Result<i32> {
     }
     if !options.check {
         repair_cli_config_link(env, &config_file)?;
-        repair_desktop_fast_state(env, &mut changes)?;
+        clear_desktop_service_tier_override(env, &mut changes)?;
     } else {
-        report_desktop_fast_state_changes(env, &mut changes)?;
+        report_desktop_service_tier_override(env, &mut changes)?;
     }
     let report = ConfigGuardReport {
         ok: changes.is_empty() || !options.check,
@@ -863,7 +863,7 @@ fn desktop_fast_state(env: &Env) -> Option<DesktopFastState> {
     })
 }
 
-fn report_desktop_fast_state_changes(env: &Env, changes: &mut Vec<String>) -> Result<()> {
+fn report_desktop_service_tier_override(env: &Env, changes: &mut Vec<String>) -> Result<()> {
     let path = desktop_global_state_file(env);
     if !path.exists() {
         return Ok(());
@@ -871,16 +871,16 @@ fn report_desktop_fast_state_changes(env: &Env, changes: &mut Vec<String>) -> Re
     let Some(state) = desktop_fast_state(env) else {
         return Ok(());
     };
-    if state.default_service_tier.as_deref() != Some("flex") {
-        changes.push("Codex.app state default-service-tier = flex".to_string());
+    if state.default_service_tier.is_some() {
+        changes.push("remove Codex.app state default-service-tier override".to_string());
     }
-    if state.user_changed_service_tier != Some(true) {
-        changes.push("Codex.app state has-user-changed-service-tier = true".to_string());
+    if state.user_changed_service_tier.is_some() {
+        changes.push("remove Codex.app state has-user-changed-service-tier override".to_string());
     }
     Ok(())
 }
 
-fn repair_desktop_fast_state(env: &Env, changes: &mut Vec<String>) -> Result<()> {
+fn clear_desktop_service_tier_override(env: &Env, changes: &mut Vec<String>) -> Result<()> {
     let path = desktop_global_state_file(env);
     if !path.exists() {
         return Ok(());
@@ -898,28 +898,15 @@ fn repair_desktop_fast_state(env: &Env, changes: &mut Vec<String>) -> Result<()>
     };
 
     let mut changed = false;
-    if atom_object
-        .get("default-service-tier")
-        .and_then(Value::as_str)
-        != Some("flex")
-    {
-        atom_object.insert(
-            "default-service-tier".to_string(),
-            Value::String("flex".to_string()),
-        );
-        changes.push("Codex.app state default-service-tier = flex".to_string());
+    if atom_object.remove("default-service-tier").is_some() {
+        changes.push("removed Codex.app state default-service-tier override".to_string());
         changed = true;
     }
     if atom_object
-        .get("has-user-changed-service-tier")
-        .and_then(Value::as_bool)
-        != Some(true)
+        .remove("has-user-changed-service-tier")
+        .is_some()
     {
-        atom_object.insert(
-            "has-user-changed-service-tier".to_string(),
-            Value::Bool(true),
-        );
-        changes.push("Codex.app state has-user-changed-service-tier = true".to_string());
+        changes.push("removed Codex.app state has-user-changed-service-tier override".to_string());
         changed = true;
     }
     if atom_object
@@ -969,6 +956,56 @@ fn repair_cli_config_link(env: &Env, config_file: &std::path::Path) -> Result<()
 #[cfg(not(unix))]
 fn repair_cli_config_link(_env: &Env, _config_file: &std::path::Path) -> Result<()> {
     Ok(())
+}
+
+fn remove_toml_assignment_values(
+    contents: &mut String,
+    section: Option<&str>,
+    key: &str,
+    blocked_values: &[&str],
+    changes: &mut Vec<String>,
+) {
+    let original = contents.clone();
+    let mut in_target = section.is_none();
+    let mut output = Vec::new();
+    let mut removed = false;
+
+    for line in original.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_target = section.is_some_and(|name| trimmed == format!("[{name}]"));
+            output.push(line.to_string());
+            continue;
+        }
+        if in_target && toml_line_has_blocked_value(trimmed, key, blocked_values) {
+            removed = true;
+            continue;
+        }
+        output.push(line.to_string());
+    }
+
+    if removed {
+        *contents = output.join("\n");
+        contents.push('\n');
+        changes.push(format!("removed unsupported {key} override"));
+    }
+}
+
+fn toml_line_has_blocked_value(line: &str, key: &str, blocked_values: &[&str]) -> bool {
+    let Some((left, right)) = line.split_once('=') else {
+        return false;
+    };
+    if left.trim() != key {
+        return false;
+    }
+    let value = right
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'');
+    blocked_values.contains(&value)
 }
 
 fn ensure_toml_assignment(
@@ -1926,6 +1963,32 @@ mod tests {
         );
         assert!(parse_config_args(&args(&[])).is_err());
         assert!(parse_health_args(&args(&["--bad"])).is_err());
+    }
+
+    #[test]
+    fn config_guard_removes_desktop_unsupported_service_tier_values() {
+        let mut contents = r#"
+model = "gpt-5.5"
+service_tier = "flex"
+
+[features]
+service_tier = "flex"
+"#
+        .to_string();
+        let mut changes = Vec::new();
+
+        remove_toml_assignment_values(
+            &mut contents,
+            None,
+            "service_tier",
+            &["fast", "flex"],
+            &mut changes,
+        );
+
+        let root_section = contents.split("[features]").next().unwrap_or_default();
+        assert!(!root_section.contains(r#"service_tier = "flex""#));
+        assert!(contents.contains("[features]\nservice_tier = \"flex\""));
+        assert_eq!(changes, vec!["removed unsupported service_tier override"]);
     }
 
     #[test]

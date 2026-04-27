@@ -76,8 +76,8 @@ Every wrapper-managed Codex invocation adds:
 
 The wrapper also strips fast model selections such as `gpt-5.5-fast` from
 wrapper-managed launch arguments. `cdx config guard` repairs the shared
-`config.toml` and Codex.app's persisted Electron service-tier state so Desktop
-does not resurrect a fast-tier choice after config looks clean.
+`config.toml` and clears Codex.app persisted service-tier overrides without
+writing Desktop-unsupported `service_tier = "flex"` into Desktop-readable state.
 
 The wrapper holds a global lock for the full child Codex process. A second
 `cdx` / `cdxr` launch is blocked instead of racing the shared auth file.
@@ -101,7 +101,7 @@ The shared CLI-home auth migration has landed for the core Codex surfaces:
 - `cdx` — serialized shared-`~/.codex-cli` Codex launch
 - `cdx login` — temporary-home login capture that stores only `auth.json`
 - `cdx status` — one non-mutating CLI/Desktop/config/account/lock snapshot for agents
-- `cdx config guard` — align shared config and Desktop persisted tier for file auth, gpt-5.5, flex tier, and fast-mode opt-out
+- `cdx config guard` — align shared config for file auth, gpt-5.5, CLI launch guardrails, and fast-mode opt-out without forcing Desktop to `flex`
 - `cdx usage` — active-account structured app-server usage snapshot
 - `cdx usage --all` — all usable accounts with local-time 5h/7d limits
 - `cdx health --all` — all-account usage health with a suggested next account

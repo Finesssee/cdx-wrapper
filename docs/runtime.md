@@ -39,7 +39,10 @@ like native Codex CLI: one active account at a time in `~/.codex/auth.json`.
 The command verifies the selected saved account's plan with the bundled
 Codex.app app-server, backs up the existing Desktop auth as
 `auth.json.cdx-bak-<timestamp>`, atomically copies the selected saved auth into
-`~/.codex/auth.json`, and leaves `~/.codex-cli/auth.json` untouched.
+`~/.codex/auth.json`, and leaves `~/.codex-cli/auth.json` untouched. It also
+repairs missing Desktop bundled Browser Use / Computer Use plugin cache and
+config entries from `/Applications/Codex.app` when the mutable Desktop cache has
+been pruned after an account or host-context switch.
 
 ## Pruned Legacy Runtime
 

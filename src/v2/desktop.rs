@@ -25,6 +25,10 @@ use crate::ensure_owner_only_file;
 
 const DESKTOP_APP: &str = "/Applications/Codex.app";
 const DESKTOP_BUNDLED_CODEX: &str = "/Applications/Codex.app/Contents/Resources/codex";
+const DESKTOP_BUNDLED_PLUGIN_MARKETPLACE: &str =
+    "/Applications/Codex.app/Contents/Resources/plugins/openai-bundled";
+const DESKTOP_BUNDLED_PLUGIN_IDS: &[&str] =
+    &["browser-use@openai-bundled", "computer-use@openai-bundled"];
 
 #[derive(Debug, Serialize)]
 pub struct DesktopStatus {
@@ -230,6 +234,8 @@ fn desktop_use(env: &Env, account_key: &str) -> Result<DesktopUseResult> {
         .with_context(|| format!("failed to read {}", account.auth_file.display()))?;
     crate::atomic_write::atomic_write_bytes(&desktop_auth, &bytes)?;
     ensure_owner_only_file(&desktop_auth)?;
+    repair_desktop_bundled_plugins(env)?;
+    clear_stale_desktop_remote_host(env)?;
 
     let status = desktop_status(env)?;
     let usage = desktop_usage(env)?;
@@ -579,6 +585,214 @@ fn backup_desktop_auth(path: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(backup))
 }
 
+fn repair_desktop_bundled_plugins(env: &Env) -> Result<()> {
+    let source_root = Path::new(DESKTOP_BUNDLED_PLUGIN_MARKETPLACE);
+    if !source_root.exists() {
+        return Ok(());
+    }
+    if !desktop_bundled_plugins_need_repair(env) {
+        return Ok(());
+    }
+
+    let desktop_home = desktop_home(env);
+    let marketplace_dest = desktop_home
+        .join(".tmp")
+        .join("bundled-marketplaces")
+        .join("openai-bundled");
+    copy_dir_recursive(source_root, &marketplace_dest)?;
+
+    let cache_root = desktop_home
+        .join("plugins")
+        .join("cache")
+        .join("openai-bundled");
+    let source_plugins = source_root.join("plugins");
+    if source_plugins.exists() {
+        for entry in fs::read_dir(&source_plugins)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let source_plugin = entry.path();
+            let manifest = source_plugin.join(".codex-plugin").join("plugin.json");
+            let bytes = fs::read(&manifest)
+                .with_context(|| format!("failed to read {}", manifest.display()))?;
+            let json = serde_json::from_slice::<Value>(&bytes)
+                .with_context(|| format!("failed to parse {}", manifest.display()))?;
+            let Some(name) = json.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(version) = json.get("version").and_then(Value::as_str) else {
+                continue;
+            };
+            copy_dir_recursive(&source_plugin, &cache_root.join(name).join(version))?;
+        }
+    }
+
+    ensure_desktop_plugin_config(env)?;
+    Ok(())
+}
+
+fn desktop_bundled_plugins_need_repair(env: &Env) -> bool {
+    let desktop_home = desktop_home(env);
+    let cache_root = desktop_home
+        .join("plugins")
+        .join("cache")
+        .join("openai-bundled");
+    if !bundled_plugin_cache_manifest_exists(&cache_root, "browser-use") {
+        return true;
+    }
+    if !bundled_plugin_cache_manifest_exists(&cache_root, "computer-use") {
+        return true;
+    }
+    let config = fs::read_to_string(desktop_home.join("config.toml")).unwrap_or_default();
+    if DESKTOP_BUNDLED_PLUGIN_IDS.iter().any(|plugin_id| {
+        !config.contains(&format!("[plugins.\"{plugin_id}\"]"))
+            || !config
+                .split(&format!("[plugins.\"{plugin_id}\"]"))
+                .nth(1)
+                .and_then(|tail| tail.split('[').next())
+                .is_some_and(|section| section.contains("enabled = true"))
+    }) {
+        return true;
+    }
+    let marketplace = fs::read_to_string(
+        desktop_home
+            .join(".tmp")
+            .join("bundled-marketplaces")
+            .join("openai-bundled")
+            .join(".agents")
+            .join("plugins")
+            .join("marketplace.json"),
+    )
+    .unwrap_or_default();
+    !marketplace.contains("\"browser-use\"") || !marketplace.contains("\"computer-use\"")
+}
+
+fn bundled_plugin_cache_manifest_exists(cache_root: &Path, plugin: &str) -> bool {
+    let source_manifest = Path::new(DESKTOP_BUNDLED_PLUGIN_MARKETPLACE)
+        .join("plugins")
+        .join(plugin)
+        .join(".codex-plugin")
+        .join("plugin.json");
+    let Ok(bytes) = fs::read(source_manifest) else {
+        return false;
+    };
+    let Ok(json) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    let Some(version) = json.get("version").and_then(Value::as_str) else {
+        return false;
+    };
+    cache_root
+        .join(plugin)
+        .join(version)
+        .join(".codex-plugin")
+        .join("plugin.json")
+        .exists()
+}
+
+fn copy_dir_recursive(source: &Path, dest: &Path) -> Result<()> {
+    fs::create_dir_all(dest).with_context(|| format!("failed to create {}", dest.display()))?;
+    for entry in
+        fs::read_dir(source).with_context(|| format!("failed to read {}", source.display()))?
+    {
+        let entry = entry?;
+        let source_path = entry.path();
+        let dest_path = dest.join(entry.file_name());
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            copy_dir_recursive(&source_path, &dest_path)?;
+        } else if file_type.is_file() {
+            if let Some(parent) = dest_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&source_path, &dest_path).with_context(|| {
+                format!(
+                    "failed to copy bundled plugin file {} -> {}",
+                    source_path.display(),
+                    dest_path.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn ensure_desktop_plugin_config(env: &Env) -> Result<()> {
+    let config = desktop_home(env).join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap_or_default();
+    for plugin_id in DESKTOP_BUNDLED_PLUGIN_IDS {
+        ensure_plugin_enabled_in_toml(&mut text, plugin_id);
+    }
+    crate::atomic_write::atomic_write_bytes(&config, text.as_bytes())
+        .with_context(|| format!("failed to write {}", config.display()))?;
+    Ok(())
+}
+
+fn ensure_plugin_enabled_in_toml(text: &mut String, plugin_id: &str) {
+    let header = format!("[plugins.\"{plugin_id}\"]");
+    let lines = text.lines().map(str::to_string).collect::<Vec<_>>();
+    let Some(start) = lines.iter().position(|line| line.trim() == header) else {
+        if !text.ends_with('\n') && !text.is_empty() {
+            text.push('\n');
+        }
+        text.push('\n');
+        text.push_str(&header);
+        text.push_str("\nenabled = true\n");
+        return;
+    };
+
+    let mut end = lines.len();
+    for (index, line) in lines.iter().enumerate().skip(start + 1) {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('[') {
+            end = index;
+            break;
+        }
+    }
+
+    let mut output = Vec::with_capacity(lines.len() + 1);
+    output.extend_from_slice(&lines[..=start]);
+    let mut wrote_enabled = false;
+    for line in &lines[start + 1..end] {
+        if line.trim_start().starts_with("enabled") {
+            output.push("enabled = true".to_string());
+            wrote_enabled = true;
+        } else {
+            output.push(line.clone());
+        }
+    }
+    if !wrote_enabled {
+        output.push("enabled = true".to_string());
+    }
+    output.extend_from_slice(&lines[end..]);
+    *text = output.join("\n");
+    text.push('\n');
+}
+
+fn clear_stale_desktop_remote_host(env: &Env) -> Result<()> {
+    let path = desktop_home(env).join(".codex-global-state.json");
+    let Ok(bytes) = fs::read(&path) else {
+        return Ok(());
+    };
+    let Ok(mut state) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(());
+    };
+    let Some(value) = state.get("selected-remote-host-id").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    if !value.starts_with("remote-ssh-") {
+        return Ok(());
+    }
+    if let Some(object) = state.as_object_mut() {
+        object.remove("selected-remote-host-id");
+    }
+    let bytes = serde_json::to_vec(&state)?;
+    crate::atomic_write::atomic_write_bytes(&path, &bytes)
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(())
+}
+
 fn desktop_home(env: &Env) -> PathBuf {
     env.base_home.join(".codex")
 }
@@ -671,7 +885,7 @@ fn format_percent(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{DesktopAuthIdentity, strong_identity_match};
+    use super::{DesktopAuthIdentity, ensure_plugin_enabled_in_toml, strong_identity_match};
 
     fn identity(account_id: &str, user_id: &str, workspace: &str) -> DesktopAuthIdentity {
         DesktopAuthIdentity {
@@ -696,5 +910,33 @@ mod tests {
         let right = identity("acct-1", "user-1", "org:alpha");
 
         assert!(strong_identity_match(&left, &right));
+    }
+
+    #[test]
+    fn ensure_plugin_enabled_appends_missing_plugin_section() {
+        let mut toml = "model = \"gpt-5.5\"\n".to_string();
+
+        ensure_plugin_enabled_in_toml(&mut toml, "browser-use@openai-bundled");
+
+        assert!(toml.contains("[plugins.\"browser-use@openai-bundled\"]"));
+        assert!(toml.contains("enabled = true"));
+    }
+
+    #[test]
+    fn ensure_plugin_enabled_flips_existing_disabled_section() {
+        let mut toml = "\
+[plugins.\"browser-use@openai-bundled\"]
+enabled = false
+
+[plugins.\"computer-use@openai-bundled\"]
+enabled = true
+"
+        .to_string();
+
+        ensure_plugin_enabled_in_toml(&mut toml, "browser-use@openai-bundled");
+
+        assert!(toml.contains("[plugins.\"browser-use@openai-bundled\"]\nenabled = true"));
+        assert!(toml.contains("[plugins.\"computer-use@openai-bundled\"]\nenabled = true"));
+        assert!(!toml.contains("enabled = false"));
     }
 }

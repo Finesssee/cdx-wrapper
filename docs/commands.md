@@ -17,7 +17,7 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx login --manual-callback` | fallback browser flow: print auth URL, let you paste the final callback URL, then save/activate `auth.json`; alias: `--fallback-url` |
 | `cdx login --account <account>` | override the auto-derived account label |
 | `cdx status [--json]` | non-mutating snapshot of CLI active account, Desktop active account, Codex config, account counts, lock state, and key paths |
-| `cdx config guard [--json] [--check]` | enforce file auth, `gpt-5.5`, flex service tier, medium reasoning, fast mode off, fast opt-out, and Desktop persisted flex tier |
+| `cdx config guard [--json] [--check]` | enforce file auth, `gpt-5.5`, medium reasoning, fast mode off, fast opt-out, and clear Desktop service-tier overrides |
 | `cdx usage [--json]` | lock-protected active-account structured usage snapshot with per-account cache |
 | `cdx usage --all [--json]` | check every usable account, print 5h/7d limits in local time, and restore the original active account |
 | `cdx health --all [--json]` | check every usable account, flag exhausted/error accounts, and suggest the best next account |
@@ -64,7 +64,9 @@ private stdio, so `cdx app` uses the temp snapshot path.
 Desktop. It verifies the saved account with the bundled Codex.app app-server,
 backs up the previous Desktop `auth.json`, then atomically writes the selected
 account into `~/.codex/auth.json`. It does not change the active CLI account in
-`~/.codex-cli/auth.json`.
+`~/.codex-cli/auth.json`. It also checks the Desktop bundled plugin cache for
+Browser Use and Computer Use and repairs missing cache/config entries from the
+installed Codex.app bundle before returning.
 
 ## Agent-friendly CLI behavior
 
@@ -76,8 +78,9 @@ account into `~/.codex/auth.json`. It does not change the active CLI account in
   wrapper-managed Codex launches. Fast model arguments such as
   `gpt-5.5-fast` are stripped before launch.
 - Run `cdx config guard` after Codex updates or config edits. It repairs the
-  shared config used by both wrapper CLI and Codex.app, plus Codex.app's
-  persisted Desktop service-tier atom.
+  shared config used by both wrapper CLI and Codex.app, and clears Codex.app
+  persisted service-tier overrides without writing Desktop-unsupported `flex`
+  into Desktop-readable state.
 - Use `cdx health --all --json` when automation needs the next account
   suggestion or wants to warn about exhausted 5h/7d windows.
 - Every primary entry point supports `--help`: `cdx`, `cdx login`,
