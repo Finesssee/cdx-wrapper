@@ -90,7 +90,7 @@ final class SwitcherModel: ObservableObject {
         }
     }
 
-    func refreshUsage(showLockErrors: Bool = true) async {
+    func refreshUsage(showLockErrors: Bool = true, updateMessage: Bool = true) async {
         guard !isRefreshingUsage else { return }
         isRefreshingUsage = true
         if showLockErrors || isUsageLockError(errorMessage) {
@@ -106,14 +106,18 @@ final class SwitcherModel: ObservableObject {
                 desktopStatus: state.desktopStatus
             )
             lastUsageUpdatedAt = Date()
-            message = "Usage updated \(Date().formatted(date: .omitted, time: .shortened))"
+            if updateMessage {
+                message = "Usage updated \(Date().formatted(date: .omitted, time: .shortened))"
+            }
             notifyUsageChanges()
         } catch {
             if isUsageLockError(error.localizedDescription) {
                 if showLockErrors {
                     show(error)
                 } else {
-                    message = "Usage busy; keeping last snapshot"
+                    if updateMessage {
+                        message = "Usage busy; keeping last snapshot"
+                    }
                     errorMessage = nil
                 }
             } else {
@@ -130,7 +134,7 @@ final class SwitcherModel: ObservableObject {
     }
 
     func useDesktop(_ account: String) async {
-        await perform("Desktop auth set to \(account). Restart Codex.app if the open window still shows the old account.") {
+        await perform("Desktop auth set to \(account). Quit and reopen Codex.app if the visible account does not change.") {
             try await self.client.useDesktopAccount(account)
         }
     }
@@ -327,7 +331,7 @@ final class SwitcherModel: ObservableObject {
         }
         isLoading = false
         if errorMessage == nil {
-            Task { await refreshUsage(showLockErrors: false) }
+            Task { await refreshUsage(showLockErrors: false, updateMessage: false) }
         }
     }
 

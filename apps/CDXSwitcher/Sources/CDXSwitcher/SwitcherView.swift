@@ -195,7 +195,7 @@ struct SwitcherView: View {
             Text(message)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(2)
         } else {
             Text("Ready")
                 .font(.caption)
