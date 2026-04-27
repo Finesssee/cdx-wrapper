@@ -54,9 +54,10 @@ final class SwitcherModel: ObservableObject {
         errorMessage = nil
         do {
             let base = try await client.loadBaseState()
+            let cachedRows = (try? await client.usageRows(cached: true)) ?? state.usageRows
             state = SwitcherState(
                 accounts: base.accounts,
-                usageRows: state.usageRows,
+                usageRows: cachedRows,
                 activeCliAccount: base.activeCliAccount,
                 desktopUsage: base.desktopUsage,
                 desktopStatus: base.desktopStatus
@@ -73,9 +74,10 @@ final class SwitcherModel: ObservableObject {
         errorMessage = nil
         do {
             let base = try await client.loadBaseState()
+            let cachedRows = (try? await client.usageRows(cached: true)) ?? state.usageRows
             state = SwitcherState(
                 accounts: base.accounts,
-                usageRows: state.usageRows,
+                usageRows: cachedRows,
                 activeCliAccount: base.activeCliAccount,
                 desktopUsage: base.desktopUsage,
                 desktopStatus: base.desktopStatus

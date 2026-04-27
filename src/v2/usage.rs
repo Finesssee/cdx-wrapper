@@ -122,6 +122,16 @@ pub fn run_all_usage(env: &Env, json: bool) -> Result<i32> {
     Ok(0)
 }
 
+pub fn run_all_usage_cached(env: &Env, json: bool) -> Result<i32> {
+    let report = probe_all_usage_cached(env)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_all_usage_report(&report);
+    }
+    Ok(0)
+}
+
 pub fn probe_active_usage_live(env: &Env) -> Result<UsageSnapshot> {
     ensure_shared_codex(env)?;
     let account = active_account(env).ok_or_else(|| anyhow!("no active account recorded yet"))?;
@@ -197,6 +207,29 @@ pub fn probe_all_usage_live(env: &Env) -> Result<UsageAllReport> {
         (Err(err), Ok(())) => Err(err),
         (Ok(_), Err(err)) | (Err(_), Err(err)) => Err(err),
     }
+}
+
+pub fn probe_all_usage_cached(env: &Env) -> Result<UsageAllReport> {
+    let all_accounts = discover_all(env)?;
+    let accounts = discover(env)?;
+    let mut rows = Vec::new();
+    for account in &accounts {
+        match read_cache(env, &account.key) {
+            Some(snapshot) => rows.push(usage_all_row(account, Some(&snapshot), None)),
+            None => rows.push(usage_all_row(
+                account,
+                None,
+                Some("no cached usage".to_string()),
+            )),
+        }
+    }
+    Ok(UsageAllReport {
+        active_restored_to: active_account(env),
+        total_accounts_all: all_accounts.len(),
+        usable_accounts: accounts.len(),
+        quarantined_or_nonusable: all_accounts.len().saturating_sub(accounts.len()),
+        rows,
+    })
 }
 
 fn run_usage_while_locked(env: &Env, account: &str, json: bool) -> Result<i32> {

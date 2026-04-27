@@ -24,6 +24,7 @@ cdx status --json             # one non-mutating state snapshot for agents
 cdx config guard              # repair file auth, gpt-5.5, flex tier, fast mode off
 cdx usage                     # active account structured usage snapshot
 cdx usage --all               # all usable accounts, 5h/7d, local reset times
+cdx usage --all --cached      # instant cached all-account usage
 cdx health --all              # usage health + suggested next account
 cdx list                      # list saved accounts
 cdx explain personal          # inspect one account and its live usage

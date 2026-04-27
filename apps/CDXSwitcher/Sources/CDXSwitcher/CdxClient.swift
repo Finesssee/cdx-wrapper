@@ -50,12 +50,16 @@ struct CdxClient {
         try await decode([AccountRow].self, args: ["list", "--all", "--json"])
     }
 
-    func usageAll() async throws -> UsageAllReport {
-        try await decode(UsageAllReport.self, args: ["usage", "--all", "--json"])
+    func usageAll(cached: Bool = false) async throws -> UsageAllReport {
+        var args = ["usage", "--all", "--json"]
+        if cached {
+            args.insert("--cached", at: 2)
+        }
+        return try await decode(UsageAllReport.self, args: args)
     }
 
-    func usageRows() async throws -> [UsageRow] {
-        try await usageAll().rows
+    func usageRows(cached: Bool = false) async throws -> [UsageRow] {
+        try await usageAll(cached: cached).rows
     }
 
     func activeCliAccount() async throws -> AccountRow? {

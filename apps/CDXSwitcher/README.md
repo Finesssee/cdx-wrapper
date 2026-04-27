@@ -64,8 +64,9 @@ The app appears as `CDX` in the macOS menu bar.
 The bundled app icon and menu-bar mark are generated raster assets stored in
 `Resources/CDXSwitcher.icns` and `Resources/CDXSwitcherLogo.png`.
 
-Opening the menu refreshes account and active-state data, then loads the slower
-all-account 5h/7d sweep in the background. Use `Refresh Usage` to retry it.
+Opening the menu refreshes account and active-state data, shows cached 5h/7d
+usage when available, then loads the slower live all-account sweep in the
+background. Use `Refresh Usage` to retry the live sweep.
 While running, the app refreshes usage about every five minutes. If a usable
 account reaches an exhausted 5h or 7d window, it plays a notification sound and
 sends a macOS notification with the reset time and the suggested next account.
