@@ -6,6 +6,8 @@
 - Keep changes small and aligned with the existing Rust-first migration.
 - Prefer the Rust implementation under `src/` for core behavior; legacy `bin/` scripts remain only for fallback paths documented in `README.md` and `docs/legacy.md`.
 - Update the relevant docs in `docs/`, `README.md`, or `CHANGELOG.md` when user-facing behavior changes.
+- Do not apply the full CLI config guard from `cdx app use` or the CDX Switcher Desktop account button. Codex Desktop rejects Desktop-readable `service_tier = "flex"` with `Unsupported service_tier: flex`.
+- Preserve the Desktop switch warning that tells the user to restart or quit Codex.app if the visible account does not change after switching.
 
 ## MCP Lookup Defaults
 
