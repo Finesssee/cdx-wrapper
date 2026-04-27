@@ -22,8 +22,9 @@ The current Codex launch path is deliberately small:
 Desktop Codex.app keeps using `~/.codex`, including its own `auth.json`.
 Wrapper CLI sessions, logs, cache, history, and active auth live under
 `~/.codex-cli`. Non-secret context files (`config.toml`, `AGENTS.md`, `skills`)
-are linked from `~/.codex` into `~/.codex-cli` when present, so the CLI still
-inherits your normal instructions and settings without sharing desktop auth.
+and the bundled plugin cache (`plugins/cache/openai-bundled`) are linked from
+`~/.codex` into `~/.codex-cli` when present, so the CLI still inherits normal
+instructions, settings, and bundled tools without sharing desktop auth.
 Desktop reauth does not refresh CLI account snapshots; run `cdx login` when the
 CLI token expires or is revoked.
 

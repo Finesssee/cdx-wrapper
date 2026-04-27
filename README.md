@@ -54,6 +54,7 @@ During setup, the wrapper links non-secret context files from `~/.codex` into
 - `config.toml`
 - `AGENTS.md`
 - `skills`
+- `plugins/cache/openai-bundled`
 
 The wrapper swaps only `~/.codex-cli/auth.json`; it does not activate accounts
 by overwriting desktop `~/.codex/auth.json`.

@@ -846,6 +846,7 @@ pub fn ensure_shared_codex(env: &Env) -> Result<()> {
     link_desktop_context_file(env, "config.toml")?;
     link_desktop_context_file(env, "AGENTS.md")?;
     link_desktop_context_file(env, "skills")?;
+    link_desktop_plugin_cache(env, "openai-bundled")?;
     Ok(())
 }
 
@@ -876,6 +877,46 @@ fn link_desktop_context_file(env: &Env, name: &str) -> Result<()> {
                 )
             })?;
         }
+    }
+    Ok(())
+}
+
+fn link_desktop_plugin_cache(env: &Env, marketplace: &str) -> Result<()> {
+    let source = env
+        .base_home
+        .join(".codex")
+        .join("plugins")
+        .join("cache")
+        .join(marketplace);
+    let dest = env
+        .shared_codex_dir
+        .join("plugins")
+        .join("cache")
+        .join(marketplace);
+    if !source.exists() || dest.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "failed to create CLI plugin cache directory {}",
+                parent.display()
+            )
+        })?;
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&source, &dest).with_context(|| {
+            format!(
+                "failed to link CLI plugin cache {} -> {}",
+                dest.display(),
+                source.display()
+            )
+        })?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (source, dest);
     }
     Ok(())
 }
@@ -1205,6 +1246,13 @@ fi
         let env = test_env("ensure-cli-home");
         let desktop_codex = env.base_home.join(".codex");
         std::fs::create_dir_all(desktop_codex.join("skills")).expect("mkdir desktop skills");
+        std::fs::create_dir_all(
+            desktop_codex
+                .join("plugins")
+                .join("cache")
+                .join("openai-bundled"),
+        )
+        .expect("mkdir desktop bundled plugins");
         std::fs::write(desktop_codex.join("config.toml"), "model = \"gpt-5.5\"\n")
             .expect("write config");
         std::fs::write(desktop_codex.join("AGENTS.md"), "# rules\n").expect("write agents");
@@ -1215,6 +1263,13 @@ fi
         assert!(env.shared_codex_dir.join("config.toml").exists());
         assert!(env.shared_codex_dir.join("AGENTS.md").exists());
         assert!(env.shared_codex_dir.join("skills").exists());
+        assert!(
+            env.shared_codex_dir
+                .join("plugins")
+                .join("cache")
+                .join("openai-bundled")
+                .exists()
+        );
         assert!(
             !env.shared_codex_dir.join("auth.json").exists(),
             "context linking must not copy desktop auth"
