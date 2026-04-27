@@ -17,6 +17,13 @@
 - Do not guess external API signatures or framework behavior when Morph, Exa, official docs, or code-context tools can verify it.
 - Skip MCP lookup for tiny self-contained edits where the relevant file and behavior are already known.
 
+## Desktop Plugin Diagnostics
+
+- `@browser-use` is not a standalone MCP namespace. In Codex Desktop it runs through `mcp__node_repl__js` by importing `/Users/sw/.codex/plugins/cache/openai-bundled/browser-use/0.1.0-alpha1/scripts/browser-client.mjs` and calling `setupAtlasRuntime({ globals: globalThis, backend: "iab" })`.
+- If a session has plugin context but no `mcp__node_repl__js`, start a fresh local Codex Desktop thread; the active tool schema was created without Browser Use.
+- `@Computer Use` exposes `mcp__computer_use__*` tools when available. `Computer Use is not allowed to use the app 'com.openai.codex'` is expected and does not mean the plugin is broken.
+- If bundled tools disappear after account or network changes, check `/Users/sw/.codex/.codex-global-state.json` for stale `selected-remote-host-id` before reinstalling plugins.
+
 ## Quality Checks
 
 - Inspect project config before choosing checks.
