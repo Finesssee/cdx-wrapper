@@ -6,6 +6,8 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-05-03
+
 ### Changed
 
 - `cdx` / `cdxr`: switch the active launch path to the shared CLI-home,
