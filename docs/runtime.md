@@ -28,6 +28,11 @@ instructions, settings, and bundled tools without sharing desktop auth.
 Desktop reauth does not refresh CLI account snapshots; run `cdx login` when the
 CLI token expires or is revoked.
 
+On Windows, non-secret context paths are copied into `~/.codex-cli` instead of
+symlinked when the OS or user policy does not allow symlink creation. This keeps
+the CLI wrapper usable without requiring Developer Mode or administrator shell
+sessions.
+
 `cdx app status` and `cdx app usage` inspect Codex.app state without activating
 a wrapper account. `cdx app usage` copies `~/.codex/auth.json` into a temporary
 `~/.codex-cli/tmp/` home, runs the bundled Codex.app app-server against that
@@ -43,6 +48,10 @@ Codex.app app-server, backs up the existing Desktop auth as
 repairs missing Desktop bundled Browser Use / Computer Use plugin cache and
 config entries from `/Applications/Codex.app` when the mutable Desktop cache has
 been pruned after an account or host-context switch.
+
+The `cdx app ...` Desktop bridge is currently macOS-only. On Windows, `cdx app
+status` degrades to a clear unsupported note while the CLI account wrapper
+continues to work.
 
 ## Pruned Legacy Runtime
 

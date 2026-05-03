@@ -4,8 +4,10 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
@@ -868,15 +870,13 @@ fn link_desktop_context_file(env: &Env, name: &str) -> Result<()> {
     }
     #[cfg(not(unix))]
     {
-        if source.is_file() {
-            fs::copy(&source, &dest).with_context(|| {
-                format!(
-                    "failed to copy CLI Codex context {} -> {}",
-                    source.display(),
-                    dest.display()
-                )
-            })?;
-        }
+        copy_path_recursive(&source, &dest).with_context(|| {
+            format!(
+                "failed to copy CLI Codex context {} -> {}",
+                source.display(),
+                dest.display()
+            )
+        })?;
     }
     Ok(())
 }
@@ -916,7 +916,42 @@ fn link_desktop_plugin_cache(env: &Env, marketplace: &str) -> Result<()> {
     }
     #[cfg(not(unix))]
     {
-        let _ = (source, dest);
+        copy_path_recursive(&source, &dest).with_context(|| {
+            format!(
+                "failed to copy CLI plugin cache {} -> {}",
+                source.display(),
+                dest.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn copy_path_recursive(source: &Path, dest: &Path) -> Result<()> {
+    if source.is_file() {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(source, dest)?;
+        return Ok(());
+    }
+    if !source.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dest)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let source_path = entry.path();
+        let dest_path = dest.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_path_recursive(&source_path, &dest_path)?;
+        } else {
+            if let Some(parent) = dest_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&source_path, &dest_path)?;
+        }
     }
     Ok(())
 }

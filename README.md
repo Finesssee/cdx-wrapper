@@ -21,7 +21,7 @@ cdx login                     # choose browser/device/manual login method
 cdx login --bulk              # keep adding accounts in one interactive run
 cdx login --manual-callback   # paste callback URL fallback
 cdx status --json             # one non-mutating state snapshot for agents
-cdx config guard              # repair file auth, gpt-5.5, flex tier, fast mode off
+cdx config guard              # repair file auth, gpt-5.5, fast-mode opt-out
 cdx usage                     # active account structured usage snapshot
 cdx usage --all               # all usable accounts, 5h/7d, local reset times
 cdx usage --all --cached      # instant cached all-account usage
@@ -49,7 +49,8 @@ wrapper CLI auth, sessions, logs, cache, and history separate from the desktop
 Codex app, which continues to own the real `~/.codex`.
 
 During setup, the wrapper links non-secret context files from `~/.codex` into
-`~/.codex-cli` when they exist:
+`~/.codex-cli` when they exist. On Windows, where symlink creation is not
+always available, the wrapper copies those paths instead:
 
 - `config.toml`
 - `AGENTS.md`
@@ -117,6 +118,11 @@ The shared CLI-home auth migration has landed for the core Codex surfaces:
 - `cdx migrate` — auth-only import from legacy `~/.codex-cdx`
 - `cdx install` / `cdx uninstall` — shell and launcher wiring
 - `cdxr` — same launch contract, with native `codex resume`
+
+Windows support currently targets the CLI account wrapper first: `cdx login`,
+`cdx`, `cdxr`, `cdx usage`, and account management. The Codex Desktop bridge
+under `cdx app ...` remains macOS-only until the Windows Desktop app layout is
+mapped and tested.
 
 Before `cdx` or `cdxr` starts a Codex TUI, it verifies the selected account's
 current plan through Codex app-server data. If Codex reports the account has

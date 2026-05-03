@@ -19,6 +19,17 @@ source ~/.zshrc               # or ~/.bashrc, or `. $PROFILE` on PowerShell
 `scripts/install.ps1` bootstraps the same install flow for PowerShell.
 `cdx install` is the supported front door for shell-profile wiring.
 
+On Windows, run the install script from PowerShell:
+
+```powershell
+git clone https://github.com/Finesssee/cdx-wrapper $HOME\cdx-wrapper
+Set-Location $HOME\cdx-wrapper
+.\scripts\install.ps1 --shell powershell `
+  --bin-dir "$HOME\.local\bin" `
+  --profile $PROFILE
+. $PROFILE
+```
+
 ## Rust front-door install
 
 ```bash
@@ -81,6 +92,12 @@ longer has a Bash fallback in the repo.
 v2 launchers also respect `CODEX_ACCOUNT_ROOT`. Normal `cdx` / `cdxr` launches
 set `CODEX_HOME=~/.codex-cli` so account switching cannot overwrite the
 desktop app's `~/.codex/auth.json`.
+
+On Windows these paths resolve under `%USERPROFILE%`, for example
+`C:\Users\<you>\.codex-cli` and `C:\Users\<you>\.codex-accounts`. The CLI
+wrapper is the supported Windows surface today. The `cdx app ...` Desktop bridge
+currently reports macOS-only until the Windows Codex Desktop storage and
+bundled-plugin layout are mapped.
 
 ## Shared env layer for wrapped shells
 

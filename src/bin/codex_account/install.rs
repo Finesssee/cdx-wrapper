@@ -283,6 +283,7 @@ pub(super) fn install_frontdoor_shims(
     Ok(())
 }
 
+#[cfg(not(windows))]
 pub(super) fn render_posix_launcher(
     name: &str,
     cdx_bin: &Path,
@@ -403,6 +404,7 @@ pub(super) fn frontdoor_binary_path<'a>(
     }
 }
 
+#[cfg(not(windows))]
 pub(super) fn render_simple_posix_launcher(
     spec: &SimpleFrontdoorShim,
     binary_path: &Path,
@@ -442,6 +444,7 @@ pub(super) fn render_simple_powershell_launcher(
     )
 }
 
+#[cfg(not(windows))]
 pub(super) fn render_posix_static_args(args: &[&str]) -> String {
     args.iter()
         .map(|arg| format!(" \"{arg}\""))
@@ -644,6 +647,7 @@ pub(super) fn shell_single_quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', r#"'\''"#))
 }
 
+#[cfg(not(windows))]
 pub(super) fn shell_double_quote(path: &Path) -> String {
     format!(
         "\"{}\"",

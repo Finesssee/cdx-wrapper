@@ -23,10 +23,6 @@ use super::{
 };
 use crate::ensure_owner_only_file;
 
-const DESKTOP_APP: &str = "/Applications/Codex.app";
-const DESKTOP_BUNDLED_CODEX: &str = "/Applications/Codex.app/Contents/Resources/codex";
-const DESKTOP_BUNDLED_PLUGIN_MARKETPLACE: &str =
-    "/Applications/Codex.app/Contents/Resources/plugins/openai-bundled";
 const DESKTOP_BUNDLED_PLUGIN_IDS: &[&str] =
     &["browser-use@openai-bundled", "computer-use@openai-bundled"];
 
@@ -184,11 +180,20 @@ pub fn desktop_status(env: &Env) -> Result<DesktopStatus> {
     let desktop_home = desktop_home(env);
     let auth = desktop_home.join("auth.json");
     let socket = desktop_control_socket(&desktop_home);
-    let desktop_pids = matching_pids("/Applications/Codex.app/Contents/MacOS/Codex")?;
-    let server_pids = matching_pids("/Applications/Codex.app/Contents/Resources/codex app-server")?;
+    let desktop_pids = match desktop_app_process_needle() {
+        Some(needle) => matching_pids(needle)?,
+        None => Vec::new(),
+    };
+    let server_pids = match desktop_app_server_process_needle() {
+        Some(needle) => matching_pids(needle)?,
+        None => Vec::new(),
+    };
     let bundled_codex = bundled_codex().filter(|path| path.exists());
     let live_proxy_available = socket.exists();
-    let note = if live_proxy_available {
+    let note = if !desktop_bridge_supported() {
+        "Desktop bridge is currently implemented for macOS; Windows CLI account switching still works."
+            .to_string()
+    } else if live_proxy_available {
         "Desktop control socket is present; proxy attach may be possible.".to_string()
     } else if !server_pids.is_empty() {
         "Desktop app-server is running in stdio mode; cdx uses a temp auth snapshot instead."
@@ -197,7 +202,7 @@ pub fn desktop_status(env: &Env) -> Result<DesktopStatus> {
         "Desktop app-server is not running; cdx can still inspect saved Desktop auth.".to_string()
     };
     Ok(DesktopStatus {
-        desktop_app_installed: Path::new(DESKTOP_APP).exists(),
+        desktop_app_installed: desktop_app_path().is_some_and(|path| path.exists()),
         desktop_app_running: !desktop_pids.is_empty(),
         desktop_app_pids: desktop_pids,
         desktop_app_server_running: !server_pids.is_empty(),
@@ -586,7 +591,9 @@ fn backup_desktop_auth(path: &Path) -> Result<Option<PathBuf>> {
 }
 
 fn repair_desktop_bundled_plugins(env: &Env) -> Result<()> {
-    let source_root = Path::new(DESKTOP_BUNDLED_PLUGIN_MARKETPLACE);
+    let Some(source_root) = desktop_bundled_plugin_marketplace() else {
+        return Ok(());
+    };
     if !source_root.exists() {
         return Ok(());
     }
@@ -599,7 +606,7 @@ fn repair_desktop_bundled_plugins(env: &Env) -> Result<()> {
         .join(".tmp")
         .join("bundled-marketplaces")
         .join("openai-bundled");
-    copy_dir_recursive(source_root, &marketplace_dest)?;
+    copy_dir_recursive(&source_root, &marketplace_dest)?;
 
     let cache_root = desktop_home
         .join("plugins")
@@ -669,7 +676,10 @@ fn desktop_bundled_plugins_need_repair(env: &Env) -> bool {
 }
 
 fn bundled_plugin_cache_manifest_exists(cache_root: &Path, plugin: &str) -> bool {
-    let source_manifest = Path::new(DESKTOP_BUNDLED_PLUGIN_MARKETPLACE)
+    let Some(source_root) = desktop_bundled_plugin_marketplace() else {
+        return false;
+    };
+    let source_manifest = source_root
         .join("plugins")
         .join(plugin)
         .join(".codex-plugin")
@@ -804,7 +814,70 @@ fn desktop_control_socket(desktop_home: &Path) -> PathBuf {
 }
 
 fn bundled_codex() -> Option<PathBuf> {
-    Some(PathBuf::from(DESKTOP_BUNDLED_CODEX))
+    desktop_bundled_codex_path()
+}
+
+fn desktop_bridge_supported() -> bool {
+    desktop_app_path().is_some()
+}
+
+fn desktop_app_path() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(PathBuf::from("/Applications/Codex.app"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+fn desktop_bundled_codex_path() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(PathBuf::from(
+            "/Applications/Codex.app/Contents/Resources/codex",
+        ))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+fn desktop_bundled_plugin_marketplace() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(PathBuf::from(
+            "/Applications/Codex.app/Contents/Resources/plugins/openai-bundled",
+        ))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+fn desktop_app_process_needle() -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        Some("/Applications/Codex.app/Contents/MacOS/Codex")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+fn desktop_app_server_process_needle() -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        Some("/Applications/Codex.app/Contents/Resources/codex app-server")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
 }
 
 fn create_temp_desktop_probe_home(env: &Env) -> Result<PathBuf> {
