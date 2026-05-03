@@ -16,6 +16,9 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
   adding active CLI/Desktop cards, a recommended-account strip, compact usage
   rows, row-level CLI/App switching buttons, active-state labels, and disabled
   actions for exhausted or quarantined accounts.
+- Windows app: add a tiny `CDXSwitcher.exe` GUI launcher during install and
+  create both Start Menu and Desktop shortcuts, falling back to
+  `CDXSwitcher.cmd` only when the Windows C# compiler is unavailable.
 
 ## [0.1.0] - 2026-05-03
 

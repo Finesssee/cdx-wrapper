@@ -29,9 +29,21 @@ Then install the switcher:
 .\apps\CDXSwitcher.Windows\install.ps1
 ```
 
-Run it from the Start Menu as **CDX Switcher**, or directly:
+The installer builds a tiny GUI launcher at:
 
 ```powershell
+%LOCALAPPDATA%\CDXSwitcher\CDXSwitcher.exe
+```
+
+It also creates:
+
+- Start Menu shortcut: **CDX Switcher**
+- Desktop shortcut: **CDX Switcher**
+
+Run it from either shortcut, or directly:
+
+```powershell
+& "$env:LOCALAPPDATA\CDXSwitcher\CDXSwitcher.exe"
 & "$env:LOCALAPPDATA\CDXSwitcher\CDXSwitcher.cmd"
 ```
 
@@ -47,6 +59,9 @@ Headless validation for CI, SSM, or a server session:
 - Windows PowerShell with WinForms support
 - `cdx.cmd` or `cdx.exe` installed by `scripts\install.ps1`
 - Windows Codex Desktop installed and signed in for Desktop usage/switching
+
+If the system C# compiler is unavailable, the installer still works and points
+the shortcuts at `CDXSwitcher.cmd` instead of `CDXSwitcher.exe`.
 
 If `cdx` is installed somewhere custom, set:
 
