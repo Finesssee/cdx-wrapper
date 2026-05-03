@@ -1153,7 +1153,14 @@ fn format_percent(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{DesktopAuthIdentity, ensure_plugin_enabled_in_toml, strong_identity_match};
+    use std::fs;
+
+    use uuid::Uuid;
+
+    use super::{
+        DesktopAuthIdentity, cleanup_temp_desktop_probe_home, ensure_plugin_enabled_in_toml,
+        strong_identity_match,
+    };
 
     fn identity(account_id: &str, user_id: &str, workspace: &str) -> DesktopAuthIdentity {
         DesktopAuthIdentity {
@@ -1206,5 +1213,23 @@ enabled = true
         assert!(toml.contains("[plugins.\"browser-use@openai-bundled\"]\nenabled = true"));
         assert!(toml.contains("[plugins.\"computer-use@openai-bundled\"]\nenabled = true"));
         assert!(!toml.contains("enabled = false"));
+    }
+
+    #[test]
+    fn cleanup_temp_desktop_probe_home_allows_missing_path() {
+        let path = std::env::temp_dir().join(format!("cdx-missing-probe-{}", Uuid::new_v4()));
+
+        cleanup_temp_desktop_probe_home(&path).expect("missing cleanup should be ok");
+    }
+
+    #[test]
+    fn cleanup_temp_desktop_probe_home_removes_non_empty_tree() {
+        let path = std::env::temp_dir().join(format!("cdx-probe-{}", Uuid::new_v4()));
+        fs::create_dir_all(path.join("nested")).expect("create temp probe tree");
+        fs::write(path.join("nested").join("auth.json"), "{}").expect("write temp probe file");
+
+        cleanup_temp_desktop_probe_home(&path).expect("cleanup should remove tree");
+
+        assert!(!path.exists());
     }
 }
