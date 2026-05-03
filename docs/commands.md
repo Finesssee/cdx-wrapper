@@ -125,7 +125,7 @@ semantics.
 | `cdx active [--json]` | native active-account printout; JSON returns the same row shape as `cdx list --json` when metadata exists |
 | `cdx use <account> [--json]` | natively activate a usable account by copying only its `auth.json` into `~/.codex-cli/auth.json`; quarantined/free/imported rows are refused |
 | `cdx explain <account> [--json]` | inspect account metadata, duplicate-email context, and live usage for one account |
-| `cdx doctor [--json]` | textual health report / structured output, including quarantined-account count and friendly invalid-auth errors |
+| `cdx doctor [--json] [--deep]` | textual health report / structured output, including quarantined-account count, friendly invalid-auth errors, and optional Codex Desktop readiness/usage checks |
 | `cdx install` / `cdx uninstall` | shell-profile + launcher wiring |
 
 ## Repo layout

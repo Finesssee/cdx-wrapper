@@ -26,6 +26,7 @@ cdx usage                     # active account structured usage snapshot
 cdx usage --all               # all usable accounts, 5h/7d, local reset times
 cdx usage --all --cached      # instant cached all-account usage
 cdx health --all              # usage health + suggested next account
+cdx doctor --deep             # CLI + Desktop readiness check
 cdx list                      # list saved accounts
 cdx explain personal          # inspect one account and its live usage
 cdx migrate                   # import old auth-only account stores
@@ -153,6 +154,10 @@ Topic-level docs live in [`docs/`](docs/):
 - [`docs/runtime.md`](docs/runtime.md) — shared CLI-home runtime and pruned legacy notes
 - [`docs/architecture.md`](docs/architecture.md) — how the Rust binaries
   fit together
+- [`docs/windows-validation.md`](docs/windows-validation.md) — Windows CLI and
+  Codex Desktop validation flow
+- [`docs/release-checklist.md`](docs/release-checklist.md) — release and cost
+  guard checklist
 - [`docs/legacy.md`](docs/legacy.md) — pruned legacy script history and
   Rust replacements
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — dev setup, testing, PR checklist

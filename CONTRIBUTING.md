@@ -17,7 +17,9 @@ Clone and build:
 ```bash
 git clone https://github.com/Finesssee/cdx-wrapper
 cd cdx-wrapper
-cargo build --release --bin codex-account --bin codex-auth --bin codex-session --bin cdx-panel --bin droid-account
+cargo build --release \
+  --bin cdx --bin cdxr --bin cdxlogin --bin cdxusage \
+  --bin codex-account
 ```
 
 ## The PR checklist
@@ -31,15 +33,17 @@ cargo test --all-features
 ```
 
 CI runs the same three checks plus `cargo-deny check` and a per-OS install smoke
-on Linux, macOS, and Windows. PRs that change dependencies should also pass
-`cargo deny check` locally.
+on Linux. macOS and Windows checks are intentionally manual or release-only to
+avoid paid Actions usage on every push and PR. PRs that change dependencies
+should also pass `cargo deny check` locally.
 
 ## Repo layout
 
 - `src/lib.rs` — shared helpers (shell-init templates, auth path resolution).
-- `src/bin/` — binaries (`codex-account`, `codex-auth`, `codex-session`,
-  `cdx-panel`, `droid-account`, `cdx`, `cdxr`).
-- `src/v2/` — account resolution, lane model, selector, session usage.
+- `src/bin/` — binaries (`cdx`, `cdxr`, `cdxlogin`, `cdxusage`,
+  `codex-account`).
+- `src/v2/` — account resolution, shared CLI-home launch, Desktop bridge,
+  usage, health, and doctor checks.
 - `src/app_server.rs` — Codex app-server probe snapshot + websocket bridge.
 - `src/runtime_health.rs` — stale Codex runtime detection and cleanup.
 - `bin/` — legacy Bash/Python implementations kept as fallback; see

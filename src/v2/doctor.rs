@@ -6,6 +6,7 @@ use serde::Serialize;
 use super::{
     Env,
     accounts::discover_all,
+    desktop::{desktop_probe_cleanup_self_test, desktop_status, desktop_usage},
     launch::{active_lock_metadata, friendly_auth_probe_error},
     usage::{UsageCacheIdentityStatus, cached_snapshot_identity_status, probe_active_usage_live},
 };
@@ -22,6 +23,8 @@ struct DoctorReport {
     lock: LockReport,
     usage_cache: UsageCacheReport,
     token: TokenReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deep: Option<DeepReport>,
     warnings: Vec<String>,
     failures: Vec<String>,
 }
@@ -50,8 +53,47 @@ struct TokenReport {
     error: Option<String>,
 }
 
-pub fn run_doctor(env: &Env, json: bool) -> Result<i32> {
-    let report = build_report(env);
+#[derive(Debug, Serialize)]
+struct DeepReport {
+    desktop: DesktopDeepReport,
+    temp_cleanup: TempCleanupReport,
+}
+
+#[derive(Debug, Serialize)]
+struct DesktopDeepReport {
+    supported: bool,
+    installed: bool,
+    running: bool,
+    app_server_running: bool,
+    auth_exists: bool,
+    bundled_codex: Option<String>,
+    usage: DesktopUsageDoctorReport,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct DesktopUsageDoctorReport {
+    ok: bool,
+    account: Option<String>,
+    match_kind: Option<String>,
+    email: Option<String>,
+    plan: Option<String>,
+    five_hour_left: Option<String>,
+    five_hour_reset_local: Option<String>,
+    seven_day_left: Option<String>,
+    seven_day_reset_local: Option<String>,
+    source: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct TempCleanupReport {
+    ok: bool,
+    error: Option<String>,
+}
+
+pub fn run_doctor(env: &Env, json: bool, deep: bool) -> Result<i32> {
+    let report = build_report(env, deep);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -60,7 +102,7 @@ pub fn run_doctor(env: &Env, json: bool) -> Result<i32> {
     Ok(if report.failures.is_empty() { 0 } else { 1 })
 }
 
-fn build_report(env: &Env) -> DoctorReport {
+fn build_report(env: &Env, deep: bool) -> DoctorReport {
     let mut warnings = Vec::new();
     let mut failures = Vec::new();
     let accounts = discover_all(env).unwrap_or_else(|err| {
@@ -221,6 +263,12 @@ fn build_report(env: &Env) -> DoctorReport {
         },
     };
 
+    let deep = if deep {
+        Some(build_deep_report(env, &mut warnings))
+    } else {
+        None
+    };
+
     DoctorReport {
         ok: failures.is_empty(),
         active_account,
@@ -232,8 +280,135 @@ fn build_report(env: &Env) -> DoctorReport {
         lock,
         usage_cache,
         token,
+        deep,
         warnings,
         failures,
+    }
+}
+
+fn build_deep_report(env: &Env, warnings: &mut Vec<String>) -> DeepReport {
+    let desktop = build_desktop_deep_report(env, warnings);
+    let temp_cleanup = match desktop_probe_cleanup_self_test(env) {
+        Ok(()) => TempCleanupReport {
+            ok: true,
+            error: None,
+        },
+        Err(err) => {
+            let error = err.to_string();
+            warnings.push(format!("desktop temp cleanup self-test failed: {error}"));
+            TempCleanupReport {
+                ok: false,
+                error: Some(error),
+            }
+        }
+    };
+    DeepReport {
+        desktop,
+        temp_cleanup,
+    }
+}
+
+fn build_desktop_deep_report(env: &Env, warnings: &mut Vec<String>) -> DesktopDeepReport {
+    match desktop_status(env) {
+        Ok(status) => {
+            if !status.desktop_app_installed {
+                warnings.push("Codex Desktop app was not found".to_string());
+            }
+            if !status.desktop_auth_exists {
+                warnings
+                    .push("Codex Desktop auth is missing; open Desktop and sign in".to_string());
+            }
+            if status.bundled_codex.is_none() {
+                warnings.push("Codex Desktop bundled codex binary was not found".to_string());
+            }
+            let usage = if status.desktop_auth_exists && status.bundled_codex.is_some() {
+                match desktop_usage(env) {
+                    Ok(snapshot) => DesktopUsageDoctorReport {
+                        ok: true,
+                        account: snapshot.desktop_account,
+                        match_kind: Some(snapshot.desktop_account_match),
+                        email: snapshot
+                            .account_identity
+                            .as_ref()
+                            .and_then(|identity| identity.email.clone()),
+                        plan: snapshot.plan,
+                        five_hour_left: snapshot.five_hour_left,
+                        five_hour_reset_local: snapshot.five_hour_reset_local,
+                        seven_day_left: snapshot.seven_day_left,
+                        seven_day_reset_local: snapshot.seven_day_reset_local,
+                        source: Some(snapshot.source),
+                        error: None,
+                    },
+                    Err(err) => {
+                        let error = err.to_string();
+                        warnings.push(format!("Codex Desktop usage probe failed: {error}"));
+                        DesktopUsageDoctorReport {
+                            ok: false,
+                            account: None,
+                            match_kind: None,
+                            email: None,
+                            plan: None,
+                            five_hour_left: None,
+                            five_hour_reset_local: None,
+                            seven_day_left: None,
+                            seven_day_reset_local: None,
+                            source: None,
+                            error: Some(error),
+                        }
+                    }
+                }
+            } else {
+                DesktopUsageDoctorReport {
+                    ok: false,
+                    account: None,
+                    match_kind: None,
+                    email: None,
+                    plan: None,
+                    five_hour_left: None,
+                    five_hour_reset_local: None,
+                    seven_day_left: None,
+                    seven_day_reset_local: None,
+                    source: None,
+                    error: Some("skipped; Desktop auth or bundled codex is missing".to_string()),
+                }
+            };
+            DesktopDeepReport {
+                supported: status.desktop_app_installed || status.bundled_codex.is_some(),
+                installed: status.desktop_app_installed,
+                running: status.desktop_app_running,
+                app_server_running: status.desktop_app_server_running,
+                auth_exists: status.desktop_auth_exists,
+                bundled_codex: status.bundled_codex,
+                usage,
+                error: None,
+            }
+        }
+        Err(err) => {
+            let error = err.to_string();
+            warnings.push(format!("Codex Desktop status failed: {error}"));
+            DesktopDeepReport {
+                supported: false,
+                installed: false,
+                running: false,
+                app_server_running: false,
+                auth_exists: false,
+                bundled_codex: None,
+                usage: DesktopUsageDoctorReport {
+                    ok: false,
+                    account: None,
+                    match_kind: None,
+                    email: None,
+                    plan: None,
+                    five_hour_left: None,
+                    five_hour_reset_local: None,
+                    seven_day_left: None,
+                    seven_day_reset_local: None,
+                    source: None,
+                    error: Some("skipped; Desktop status failed".to_string()),
+                },
+                error: Some(error),
+            }
+        }
     }
 }
 
@@ -325,6 +500,72 @@ fn print_report(report: &DoctorReport) {
             .or(report.token.error.as_deref())
             .unwrap_or("unknown"),
     );
+    if let Some(deep) = &report.deep {
+        println!(
+            "{}  desktop-app: {}",
+            if deep.desktop.installed {
+                "OK  "
+            } else {
+                "WARN"
+            },
+            if deep.desktop.installed {
+                "installed"
+            } else {
+                "not found"
+            }
+        );
+        println!(
+            "{}  desktop-auth: {}",
+            if deep.desktop.auth_exists {
+                "OK  "
+            } else {
+                "WARN"
+            },
+            if deep.desktop.auth_exists {
+                "present"
+            } else {
+                "missing"
+            }
+        );
+        println!(
+            "{}  desktop-bundled-codex: {}",
+            if deep.desktop.bundled_codex.is_some() {
+                "OK  "
+            } else {
+                "WARN"
+            },
+            deep.desktop.bundled_codex.as_deref().unwrap_or("missing")
+        );
+        if deep.desktop.usage.ok {
+            println!(
+                "OK    desktop-usage: account={} plan={} 5h={} reset={} 7d={} reset={}",
+                deep.desktop.usage.account.as_deref().unwrap_or("unmatched"),
+                deep.desktop.usage.plan.as_deref().unwrap_or("?"),
+                deep.desktop.usage.five_hour_left.as_deref().unwrap_or("?"),
+                deep.desktop
+                    .usage
+                    .five_hour_reset_local
+                    .as_deref()
+                    .unwrap_or("?"),
+                deep.desktop.usage.seven_day_left.as_deref().unwrap_or("?"),
+                deep.desktop
+                    .usage
+                    .seven_day_reset_local
+                    .as_deref()
+                    .unwrap_or("?")
+            );
+        } else {
+            println!(
+                "WARN  desktop-usage: {}",
+                deep.desktop.usage.error.as_deref().unwrap_or("unavailable")
+            );
+        }
+        println!(
+            "{}  desktop-temp-cleanup: {}",
+            if deep.temp_cleanup.ok { "OK  " } else { "WARN" },
+            deep.temp_cleanup.error.as_deref().unwrap_or("passed")
+        );
+    }
     for warning in &report.warnings {
         println!("WARN  {warning}");
     }

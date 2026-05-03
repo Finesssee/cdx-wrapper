@@ -93,9 +93,9 @@ fn run_cdx_subcommand(args: &[String]) -> Result<Option<i32>> {
         return run_explain(&env, &options).map(Some);
     }
     if binary == "cdx-doctor" {
-        let json = parse_doctor_args(&forwarded)?;
+        let options = parse_doctor_args(&forwarded)?;
         let env = Env::load();
-        return doctor::run_doctor(&env, json).map(Some);
+        return doctor::run_doctor(&env, options.json, options.deep).map(Some);
     }
     if binary == "cdx-status" {
         let options = parse_status_args(&forwarded)?;
@@ -138,7 +138,7 @@ Usage:
   cdx app status [--json]
   cdx app usage [--json]
   cdx migrate
-  cdx doctor [--json]
+  cdx doctor [--json] [--deep]
   cdx install [options]
   cdx uninstall [options]
 
@@ -1443,21 +1443,28 @@ fn read_marker(env: &Env, marker: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn parse_doctor_args(args: &[String]) -> Result<bool> {
-    let mut json = false;
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DoctorOptions {
+    json: bool,
+    deep: bool,
+}
+
+fn parse_doctor_args(args: &[String]) -> Result<DoctorOptions> {
+    let mut options = DoctorOptions::default();
     for arg in args {
         match arg.as_str() {
             "-h" | "--help" | "help" => {
                 print_doctor_help();
                 std::process::exit(0);
             }
-            "--json" => json = true,
+            "--json" => options.json = true,
+            "--deep" => options.deep = true,
             value => bail!(
-                "unknown argument: {value}\n  example: cdx doctor --json\n  help: cdx doctor --help"
+                "unknown argument: {value}\n  example: cdx doctor --deep --json\n  help: cdx doctor --help"
             ),
         }
     }
-    Ok(json)
+    Ok(options)
 }
 
 fn print_doctor_help() {
@@ -1466,7 +1473,7 @@ fn print_doctor_help() {
 cdx doctor - check shared-auth wrapper state
 
 Usage:
-  cdx doctor [--json]
+  cdx doctor [--json] [--deep]
 
 Checks:
   active account marker
@@ -1474,7 +1481,12 @@ Checks:
   shared auth matches the active account snapshot
   cdx lock status
   usage cache identity
-  live token validity through Codex app-server RPC"
+  live token validity through Codex app-server RPC
+
+Deep checks:
+  Codex Desktop app install/auth/bundled-codex discovery
+  Desktop usage through temporary auth snapshot
+  Desktop probe temp-home cleanup"
     );
 }
 
@@ -1911,6 +1923,18 @@ mod tests {
             cdx_subcommand_helper(&args(&["doctor", "--json"])),
             Some(("cdx-doctor", args(&["--json"])))
         );
+    }
+
+    #[test]
+    fn cdx_doctor_args_parse_deep_json() {
+        assert_eq!(
+            parse_doctor_args(&args(&["--deep", "--json"])).unwrap(),
+            DoctorOptions {
+                json: true,
+                deep: true
+            }
+        );
+        assert!(parse_doctor_args(&args(&["--all"])).is_err());
     }
 
     #[test]

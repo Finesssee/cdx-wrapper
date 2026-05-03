@@ -327,6 +327,20 @@ pub fn desktop_usage(env: &Env) -> Result<DesktopUsageSnapshot> {
     }
 }
 
+pub fn desktop_probe_cleanup_self_test(env: &Env) -> Result<()> {
+    let temp_home = create_temp_desktop_probe_home(env)?;
+    let result: Result<()> = (|| {
+        let nested = temp_home.join("nested");
+        fs::create_dir_all(&nested)?;
+        fs::write(nested.join("probe.txt"), b"cdx desktop cleanup probe")?;
+        Ok(())
+    })();
+    let cleanup = cleanup_temp_desktop_probe_home(&temp_home);
+    result?;
+    cleanup.with_context(|| format!("failed to remove {}", temp_home.display()))?;
+    Ok(())
+}
+
 fn verify_saved_account_plan_for_desktop(env: &Env, account: &Account) -> Result<()> {
     let codex = bundled_codex()
         .filter(|path| path.exists())

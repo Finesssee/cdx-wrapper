@@ -40,6 +40,9 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 - `cdx doctor`: route to a v2-native shared-auth health check covering active
   account, shared auth match, lock state, usage cache identity, and live token
   validity.
+- `cdx doctor --deep`: add an operator-grade check for Codex Desktop app
+  discovery, Desktop auth presence, bundled `codex` discovery, Desktop usage
+  through a temporary auth snapshot, and Desktop probe temp-home cleanup.
 - `cdx usage`: refuse to print a cached usage snapshot when its account/email
   identity does not match the active account metadata.
 - CLI surface: stop accepting `cdx account ...` / `cdx accounts` as public
@@ -91,6 +94,10 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
   `binary_name` (platform-gated) and `default_bin_dir`'s
   `LOCALAPPDATA` / whitespace / unset branches. Test suite is now 279
   passing (up from 258).
+- Documentation: add a release checklist and Windows validation guide covering
+  native Windows CLI launchers, Microsoft Store Codex Desktop discovery,
+  `cdx app status`, `cdx app usage`, `cdx app use`, and remote sandbox auth
+  cleanup rules.
 
 ### Changed
 
