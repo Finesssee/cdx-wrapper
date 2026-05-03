@@ -1051,13 +1051,20 @@ fn create_temp_desktop_probe_home(env: &Env) -> Result<PathBuf> {
 }
 
 fn cleanup_temp_desktop_probe_home(path: &Path) -> std::io::Result<()> {
-    match fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(first) => {
-            thread::sleep(Duration::from_millis(250));
-            fs::remove_dir_all(path).map_err(|_| first)
+    let mut first_error = None;
+    for _ in 0..10 {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+                thread::sleep(Duration::from_millis(250));
+            }
         }
     }
+    Err(first_error.expect("cleanup loop always records an error before retrying"))
 }
 
 #[cfg(not(windows))]
