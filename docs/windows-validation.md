@@ -139,3 +139,38 @@ Remove-Item "$env:USERPROFILE\.codex-cli\tmp\cdx-desktop-probe-*" -Recurse -Erro
 ```
 
 Also delete any temporary transfer object from S3 or other storage.
+
+## CDX Switcher Windows app
+
+The Windows UI lives at:
+
+```text
+apps\CDXSwitcher.Windows
+```
+
+Install it after the CLI wrapper:
+
+```powershell
+.\scripts\install.ps1
+.\apps\CDXSwitcher.Windows\install.ps1
+```
+
+Run:
+
+```powershell
+& "$env:LOCALAPPDATA\CDXSwitcher\CDXSwitcher.cmd"
+```
+
+Validation checklist:
+
+- The header shows active CLI and Desktop accounts.
+- Cached usage appears quickly, then live usage refreshes.
+- The table shows account, email, plan, state, 5h, 5h reset, 7d, and 7d reset.
+- Sort options work: Recommended, 5h Low/High, 7d Low/High, Name.
+- `Use CLI` changes `%USERPROFILE%\.codex-cli\auth.json` through
+  `cdx use <account>`.
+- `Use Desktop` changes `%USERPROFILE%\.codex\auth.json` through
+  `cdx app use <account> --json` and shows the restart warning.
+- `More -> Test Alert` shows a Windows notification balloon and plays a sound.
+- Low, exhausted, and recovered usage windows produce notification balloons
+  when Alerts is enabled.

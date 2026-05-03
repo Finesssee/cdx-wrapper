@@ -114,6 +114,8 @@ The shared CLI-home auth migration has landed for the core Codex surfaces:
 - `apps/CDXSwitcher` — optional macOS menu-bar UI for switching CLI/Desktop
   accounts through the `cdx` command surface, with usage notifications and a
   suggested next account
+- `apps/CDXSwitcher.Windows` — optional Windows desktop UI for the same
+  CLI/Desktop account switching and usage alert workflow
 - `cdx list` / `cdx active` / `cdx use <account>` — account management
 - `cdx explain <account>` — one-account metadata and live usage diagnostics
 - `cdx migrate` — auth-only import from legacy `~/.codex-cdx`

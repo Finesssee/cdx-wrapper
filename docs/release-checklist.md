@@ -62,6 +62,16 @@ For the Windows Codex Desktop app path, verify a real or fake app layout with:
 cdx.cmd app status --json
 ```
 
+For the Windows switcher UI, verify:
+
+```powershell
+.\apps\CDXSwitcher.Windows\install.ps1
+& "$env:LOCALAPPDATA\CDXSwitcher\CDXSwitcher.cmd"
+```
+
+Then check account rendering, `Use CLI`, `Use Desktop`, live usage refresh, sort
+options, and `More -> Test Alert`.
+
 When signed-in Windows Desktop auth is available, verify:
 
 ```powershell
