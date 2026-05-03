@@ -49,12 +49,15 @@ repairs missing Desktop bundled Browser Use / Computer Use plugin cache and
 config entries from `/Applications/Codex.app` when the mutable Desktop cache has
 been pruned after an account or host-context switch.
 
-On Windows, `cdx app status` probes the common Electron-style Desktop install
-locations under `%LOCALAPPDATA%\Programs\Codex`, `%LOCALAPPDATA%\OpenAI\Codex`,
-`%LOCALAPPDATA%\Codex`, and `%ProgramFiles%\Codex`. It also detects running
-`Codex.exe` / `codex.exe app-server` processes through PowerShell process
-inspection. `cdx app usage` and `cdx app use` need a bundled Desktop `codex`
-binary to run the app-server probe, so custom installs can be wired with:
+On Windows, `cdx app status` probes the Microsoft Store install layout under
+`%ProgramFiles%\WindowsApps\OpenAI.Codex_*\app`, plus common Electron-style
+locations under `%LOCALAPPDATA%\Programs\Codex`,
+`%LOCALAPPDATA%\OpenAI\Codex`, `%LOCALAPPDATA%\Codex`, and
+`%ProgramFiles%\Codex`. It also detects running `Codex.exe` /
+`codex.exe app-server` processes through PowerShell process inspection.
+`cdx app usage` and `cdx app use` need a signed-in Desktop auth file and the
+bundled Desktop `codex.exe` to run the app-server probe, so custom installs can
+be wired with:
 
 ```powershell
 $env:CDX_DESKTOP_APP = "C:\Path\To\Codex.exe"

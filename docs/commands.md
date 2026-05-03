@@ -68,10 +68,12 @@ account into `~/.codex/auth.json`. It does not change the active CLI account in
 Browser Use and Computer Use and repairs missing cache/config entries from the
 installed Codex.app bundle before returning.
 
-On Windows, `cdx app status` probes common Codex Desktop install paths and
-running `Codex.exe` processes. `cdx app usage` and `cdx app use` require the
-Desktop bundle's `codex` binary; use `CDX_DESKTOP_APP`,
-`CDX_DESKTOP_CODEX`, and `CDX_DESKTOP_PLUGIN_MARKETPLACE` for custom installs.
+On Windows, `cdx app status` probes the Microsoft Store Codex layout under
+`C:\Program Files\WindowsApps\OpenAI.Codex_*\app`, common Electron-style
+install paths, and running `Codex.exe` processes. `cdx app usage` and
+`cdx app use` require signed-in Desktop auth plus the Desktop bundle's
+`codex.exe`; use `CDX_DESKTOP_APP`, `CDX_DESKTOP_CODEX`, and
+`CDX_DESKTOP_PLUGIN_MARKETPLACE` for custom installs.
 
 ## Agent-friendly CLI behavior
 

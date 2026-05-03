@@ -96,10 +96,12 @@ desktop app's `~/.codex/auth.json`.
 On Windows these paths resolve under `%USERPROFILE%`, for example
 `C:\Users\<you>\.codex-cli` and `C:\Users\<you>\.codex-accounts`. The CLI
 wrapper is the primary supported Windows surface. `cdx app status` also runs on
-Windows and reports whether Codex Desktop is present at the expected install
-paths. For nonstandard Desktop installs, set `CDX_DESKTOP_APP`,
-`CDX_DESKTOP_CODEX`, and `CDX_DESKTOP_PLUGIN_MARKETPLACE` before running
-`cdx app status`, `cdx app usage`, or `cdx app use`.
+Windows and reports whether Codex Desktop is present at the Microsoft Store
+layout under `C:\Program Files\WindowsApps\OpenAI.Codex_*\app` or common
+Electron-style install paths. For nonstandard Desktop installs, set
+`CDX_DESKTOP_APP`, `CDX_DESKTOP_CODEX`, and
+`CDX_DESKTOP_PLUGIN_MARKETPLACE` before running `cdx app status`,
+`cdx app usage`, or `cdx app use`.
 
 ## Shared env layer for wrapped shells
 

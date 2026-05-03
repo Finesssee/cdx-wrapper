@@ -120,10 +120,11 @@ The shared CLI-home auth migration has landed for the core Codex surfaces:
 - `cdxr` — same launch contract, with native `codex resume`
 
 Windows support covers the CLI account wrapper: `cdx login`, `cdx`, `cdxr`,
-`cdx usage`, and account management. `cdx app status` now also runs on Windows
-and probes the expected Desktop install locations, but `cdx app usage` and
-`cdx app use` require a Windows Codex Desktop install with a bundled `codex`
-binary. If Codex Desktop is installed in a nonstandard location, set
+`cdx usage`, and account management. `cdx app status` also runs on Windows and
+detects the Microsoft Store Codex app under
+`C:\Program Files\WindowsApps\OpenAI.Codex_*\app`. `cdx app usage` and
+`cdx app use` require a signed-in Windows Codex Desktop install with a bundled
+`codex.exe`. If Codex Desktop is installed in a nonstandard location, set
 `CDX_DESKTOP_APP`, `CDX_DESKTOP_CODEX`, and optionally
 `CDX_DESKTOP_PLUGIN_MARKETPLACE`.
 

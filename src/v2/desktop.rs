@@ -923,6 +923,11 @@ fn desktop_app_server_process_needle() -> Option<&'static str> {
 #[cfg(windows)]
 fn windows_desktop_app_candidates() -> Vec<PathBuf> {
     let mut paths = Vec::new();
+    paths.extend(
+        windows_store_codex_app_roots()
+            .into_iter()
+            .map(|root| root.join("Codex.exe")),
+    );
     if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
         paths.push(
             PathBuf::from(&local_app_data)
@@ -951,6 +956,10 @@ fn windows_desktop_app_candidates() -> Vec<PathBuf> {
 #[cfg(windows)]
 fn windows_desktop_codex_candidates() -> Vec<PathBuf> {
     let mut paths = Vec::new();
+    for root in windows_store_codex_app_roots() {
+        paths.push(root.join("resources").join("codex.exe"));
+        paths.push(root.join("resources").join("codex"));
+    }
     if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
         let programs = PathBuf::from(&local_app_data)
             .join("Programs")
@@ -971,6 +980,13 @@ fn windows_desktop_codex_candidates() -> Vec<PathBuf> {
 #[cfg(windows)]
 fn windows_desktop_plugin_marketplace_candidates() -> Vec<PathBuf> {
     let mut paths = Vec::new();
+    for root in windows_store_codex_app_roots() {
+        paths.push(
+            root.join("resources")
+                .join("plugins")
+                .join("openai-bundled"),
+        );
+    }
     if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
         paths.push(
             PathBuf::from(&local_app_data)
@@ -987,6 +1003,28 @@ fn windows_desktop_plugin_marketplace_candidates() -> Vec<PathBuf> {
         paths.push(resources.join("plugins").join("openai-bundled"));
     }
     paths
+}
+
+#[cfg(windows)]
+fn windows_store_codex_app_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let Some(program_files) = env::var_os("ProgramFiles") else {
+        return roots;
+    };
+    let windows_apps = PathBuf::from(program_files).join("WindowsApps");
+    let Ok(entries) = fs::read_dir(windows_apps) else {
+        return roots;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("OpenAI.Codex_") {
+            roots.push(entry.path().join("app"));
+        }
+    }
+    roots.sort();
+    roots.reverse();
+    roots
 }
 
 #[cfg(windows)]
