@@ -49,9 +49,18 @@ repairs missing Desktop bundled Browser Use / Computer Use plugin cache and
 config entries from `/Applications/Codex.app` when the mutable Desktop cache has
 been pruned after an account or host-context switch.
 
-The `cdx app ...` Desktop bridge is currently macOS-only. On Windows, `cdx app
-status` degrades to a clear unsupported note while the CLI account wrapper
-continues to work.
+On Windows, `cdx app status` probes the common Electron-style Desktop install
+locations under `%LOCALAPPDATA%\Programs\Codex`, `%LOCALAPPDATA%\OpenAI\Codex`,
+`%LOCALAPPDATA%\Codex`, and `%ProgramFiles%\Codex`. It also detects running
+`Codex.exe` / `codex.exe app-server` processes through PowerShell process
+inspection. `cdx app usage` and `cdx app use` need a bundled Desktop `codex`
+binary to run the app-server probe, so custom installs can be wired with:
+
+```powershell
+$env:CDX_DESKTOP_APP = "C:\Path\To\Codex.exe"
+$env:CDX_DESKTOP_CODEX = "C:\Path\To\resources\codex.exe"
+$env:CDX_DESKTOP_PLUGIN_MARKETPLACE = "C:\Path\To\resources\plugins\openai-bundled"
+```
 
 ## Pruned Legacy Runtime
 

@@ -68,6 +68,11 @@ account into `~/.codex/auth.json`. It does not change the active CLI account in
 Browser Use and Computer Use and repairs missing cache/config entries from the
 installed Codex.app bundle before returning.
 
+On Windows, `cdx app status` probes common Codex Desktop install paths and
+running `Codex.exe` processes. `cdx app usage` and `cdx app use` require the
+Desktop bundle's `codex` binary; use `CDX_DESKTOP_APP`,
+`CDX_DESKTOP_CODEX`, and `CDX_DESKTOP_PLUGIN_MARKETPLACE` for custom installs.
+
 ## Agent-friendly CLI behavior
 
 - Start automation with `cdx status --json` when an agent needs one quick,

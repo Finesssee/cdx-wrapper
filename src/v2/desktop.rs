@@ -1,3 +1,4 @@
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -189,9 +190,13 @@ pub fn desktop_status(env: &Env) -> Result<DesktopStatus> {
         None => Vec::new(),
     };
     let bundled_codex = bundled_codex().filter(|path| path.exists());
+    let desktop_app_installed = desktop_app_path().is_some_and(|path| path.exists());
     let live_proxy_available = socket.exists();
     let note = if !desktop_bridge_supported() {
-        "Desktop bridge is currently implemented for macOS; Windows CLI account switching still works."
+        "Desktop bridge is not implemented for this platform; CLI account switching still works."
+            .to_string()
+    } else if !desktop_app_installed {
+        "Codex Desktop was not found at the expected app path; set CDX_DESKTOP_APP and CDX_DESKTOP_CODEX if this install uses a custom location."
             .to_string()
     } else if live_proxy_available {
         "Desktop control socket is present; proxy attach may be possible.".to_string()
@@ -202,7 +207,7 @@ pub fn desktop_status(env: &Env) -> Result<DesktopStatus> {
         "Desktop app-server is not running; cdx can still inspect saved Desktop auth.".to_string()
     };
     Ok(DesktopStatus {
-        desktop_app_installed: desktop_app_path().is_some_and(|path| path.exists()),
+        desktop_app_installed,
         desktop_app_running: !desktop_pids.is_empty(),
         desktop_app_pids: desktop_pids,
         desktop_app_server_running: !server_pids.is_empty(),
@@ -822,37 +827,64 @@ fn desktop_bridge_supported() -> bool {
 }
 
 fn desktop_app_path() -> Option<PathBuf> {
+    if let Ok(path) = env::var("CDX_DESKTOP_APP")
+        && !path.trim().is_empty()
+    {
+        return Some(PathBuf::from(path));
+    }
     #[cfg(target_os = "macos")]
     {
         Some(PathBuf::from("/Applications/Codex.app"))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        first_existing_or_first(windows_desktop_app_candidates())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         None
     }
 }
 
 fn desktop_bundled_codex_path() -> Option<PathBuf> {
+    if let Ok(path) = env::var("CDX_DESKTOP_CODEX")
+        && !path.trim().is_empty()
+    {
+        return Some(PathBuf::from(path));
+    }
     #[cfg(target_os = "macos")]
     {
         Some(PathBuf::from(
             "/Applications/Codex.app/Contents/Resources/codex",
         ))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        first_existing_or_first(windows_desktop_codex_candidates())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         None
     }
 }
 
 fn desktop_bundled_plugin_marketplace() -> Option<PathBuf> {
+    if let Ok(path) = env::var("CDX_DESKTOP_PLUGIN_MARKETPLACE")
+        && !path.trim().is_empty()
+    {
+        return Some(PathBuf::from(path));
+    }
     #[cfg(target_os = "macos")]
     {
         Some(PathBuf::from(
             "/Applications/Codex.app/Contents/Resources/plugins/openai-bundled",
         ))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        first_existing_or_first(windows_desktop_plugin_marketplace_candidates())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         None
     }
@@ -863,7 +895,11 @@ fn desktop_app_process_needle() -> Option<&'static str> {
     {
         Some("/Applications/Codex.app/Contents/MacOS/Codex")
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        Some("codex.exe")
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         None
     }
@@ -874,10 +910,92 @@ fn desktop_app_server_process_needle() -> Option<&'static str> {
     {
         Some("/Applications/Codex.app/Contents/Resources/codex app-server")
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        Some("codex.exe app-server")
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         None
     }
+}
+
+#[cfg(windows)]
+fn windows_desktop_app_candidates() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+        paths.push(
+            PathBuf::from(&local_app_data)
+                .join("Programs")
+                .join("Codex")
+                .join("Codex.exe"),
+        );
+        paths.push(
+            PathBuf::from(&local_app_data)
+                .join("OpenAI")
+                .join("Codex")
+                .join("Codex.exe"),
+        );
+        paths.push(
+            PathBuf::from(&local_app_data)
+                .join("Codex")
+                .join("Codex.exe"),
+        );
+    }
+    if let Ok(program_files) = env::var("ProgramFiles") {
+        paths.push(PathBuf::from(program_files).join("Codex").join("Codex.exe"));
+    }
+    paths
+}
+
+#[cfg(windows)]
+fn windows_desktop_codex_candidates() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+        let programs = PathBuf::from(&local_app_data)
+            .join("Programs")
+            .join("Codex")
+            .join("resources");
+        paths.push(programs.join("codex.exe"));
+        paths.push(programs.join("codex"));
+    }
+    if let Some(app) = desktop_app_path()
+        && let Some(root) = app.parent()
+    {
+        paths.push(root.join("resources").join("codex.exe"));
+        paths.push(root.join("resources").join("codex"));
+    }
+    paths
+}
+
+#[cfg(windows)]
+fn windows_desktop_plugin_marketplace_candidates() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+        paths.push(
+            PathBuf::from(&local_app_data)
+                .join("Programs")
+                .join("Codex")
+                .join("resources")
+                .join("plugins")
+                .join("openai-bundled"),
+        );
+    }
+    if let Some(codex) = desktop_bundled_codex_path()
+        && let Some(resources) = codex.parent()
+    {
+        paths.push(resources.join("plugins").join("openai-bundled"));
+    }
+    paths
+}
+
+#[cfg(windows)]
+fn first_existing_or_first(paths: Vec<PathBuf>) -> Option<PathBuf> {
+    paths
+        .iter()
+        .find(|path| path.exists())
+        .cloned()
+        .or_else(|| paths.into_iter().next())
 }
 
 fn create_temp_desktop_probe_home(env: &Env) -> Result<PathBuf> {
@@ -904,6 +1022,7 @@ fn cleanup_temp_desktop_probe_home(path: &Path) -> std::io::Result<()> {
     }
 }
 
+#[cfg(not(windows))]
 fn matching_pids(needle: &str) -> Result<Vec<u32>> {
     let output = Command::new("ps")
         .args(["-axo", "pid=,command="])
@@ -918,6 +1037,37 @@ fn matching_pids(needle: &str) -> Result<Vec<u32>> {
             continue;
         };
         if !command.contains(needle) || command.contains("rg -i") {
+            continue;
+        }
+        let Ok(pid) = pid_text.trim().parse::<u32>() else {
+            continue;
+        };
+        if pid != current_pid {
+            pids.push(pid);
+        }
+    }
+    pids.sort_unstable();
+    pids.dedup();
+    Ok(pids)
+}
+
+#[cfg(windows)]
+fn matching_pids(needle: &str) -> Result<Vec<u32>> {
+    let script =
+        "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }";
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", script])
+        .output()
+        .context("failed to inspect running Windows processes")?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let current_pid = std::process::id();
+    let needle = needle.to_ascii_lowercase();
+    let mut pids = Vec::new();
+    for line in stdout.lines() {
+        let Some((pid_text, command)) = line.split_once('\t') else {
+            continue;
+        };
+        if !command.to_ascii_lowercase().contains(&needle) {
             continue;
         }
         let Ok(pid) = pid_text.trim().parse::<u32>() else {

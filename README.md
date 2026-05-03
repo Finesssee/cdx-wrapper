@@ -119,10 +119,13 @@ The shared CLI-home auth migration has landed for the core Codex surfaces:
 - `cdx install` / `cdx uninstall` — shell and launcher wiring
 - `cdxr` — same launch contract, with native `codex resume`
 
-Windows support currently targets the CLI account wrapper first: `cdx login`,
-`cdx`, `cdxr`, `cdx usage`, and account management. The Codex Desktop bridge
-under `cdx app ...` remains macOS-only until the Windows Desktop app layout is
-mapped and tested.
+Windows support covers the CLI account wrapper: `cdx login`, `cdx`, `cdxr`,
+`cdx usage`, and account management. `cdx app status` now also runs on Windows
+and probes the expected Desktop install locations, but `cdx app usage` and
+`cdx app use` require a Windows Codex Desktop install with a bundled `codex`
+binary. If Codex Desktop is installed in a nonstandard location, set
+`CDX_DESKTOP_APP`, `CDX_DESKTOP_CODEX`, and optionally
+`CDX_DESKTOP_PLUGIN_MARKETPLACE`.
 
 Before `cdx` or `cdxr` starts a Codex TUI, it verifies the selected account's
 current plan through Codex app-server data. If Codex reports the account has
