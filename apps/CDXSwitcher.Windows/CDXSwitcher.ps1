@@ -1,5 +1,6 @@
 param(
-    [switch]$SelfTest
+    [switch]$SelfTest,
+    [switch]$SmokeUi
 )
 
 $ErrorActionPreference = 'Stop'
@@ -105,7 +106,14 @@ function Invoke-CdxJson {
     if (-not $text.Trim()) {
         return $null
     }
-    return $text | ConvertFrom-Json
+    $parsed = $text | ConvertFrom-Json
+    if ($parsed -is [System.Array]) {
+        foreach ($item in $parsed) {
+            Write-Output $item
+        }
+        return
+    }
+    return $parsed
 }
 
 function Try-CdxJson {
@@ -313,15 +321,128 @@ $accent = [System.Drawing.Color]::FromArgb(0, 122, 255)
 $green = [System.Drawing.Color]::FromArgb(34, 197, 94)
 $orange = [System.Drawing.Color]::FromArgb(245, 158, 11)
 $red = [System.Drawing.Color]::FromArgb(239, 68, 68)
+$border = [System.Drawing.Color]::FromArgb(58, 58, 58)
+$selection = [System.Drawing.Color]::FromArgb(42, 74, 112)
+
+function Set-FlatButtonStyle {
+    param(
+        [System.Windows.Forms.Button]$Button,
+        [System.Drawing.Color]$BackColor,
+        [System.Drawing.Color]$ForeColor
+    )
+    $Button.BackColor = $BackColor
+    $Button.ForeColor = $ForeColor
+    $Button.FlatStyle = 'Flat'
+    $Button.FlatAppearance.BorderColor = $border
+    $Button.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(52, 52, 52)
+    $Button.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(68, 68, 68)
+}
+
+function Set-ActionButtonState {
+    param(
+        [System.Windows.Forms.Button]$Button,
+        [bool]$Enabled,
+        [string]$Text,
+        [System.Drawing.Color]$BackColor,
+        [System.Drawing.Color]$ForeColor
+    )
+    $Button.Enabled = $Enabled
+    $Button.Text = $Text
+    Set-FlatButtonStyle -Button $Button -BackColor $BackColor -ForeColor $ForeColor
+    if (-not $Enabled) {
+        $Button.BackColor = [System.Drawing.Color]::FromArgb(38, 38, 38)
+        $Button.ForeColor = [System.Drawing.Color]::FromArgb(125, 125, 125)
+    }
+}
+
+function Desktop-AccountName {
+    if ($Script:DesktopUsage) {
+        if ($Script:DesktopUsage.desktop_account) {
+            return [string]$Script:DesktopUsage.desktop_account
+        }
+        if ($Script:DesktopUsage.account_identity -and $Script:DesktopUsage.account_identity.email) {
+            return [string]$Script:DesktopUsage.account_identity.email
+        }
+    }
+    return $null
+}
+
+function Short-Text {
+    param([string]$Value, [int]$Max = 64)
+    if (-not $Value) { return '' }
+    $singleLine = ($Value -replace '\s+', ' ').Trim()
+    if ($singleLine.Length -le $Max) { return $singleLine }
+    return $singleLine.Substring(0, $Max - 1) + '...'
+}
+
+function Item-StatusText {
+    param($Item)
+    $labels = @()
+    if ($Script:ActiveCliAccount -and $Script:ActiveCliAccount -eq $Item.Account.account) {
+        $labels += 'CLI'
+    }
+    $desktopAccount = Desktop-AccountName
+    if ($desktopAccount -and $desktopAccount -eq $Item.Account.account) {
+        $labels += 'Desktop'
+    }
+    if ($labels.Count -gt 0) {
+        return ($labels -join ' + ')
+    }
+    if (-not $Item.IsUsable) {
+        return [string]$Item.Account.state
+    }
+    if ($Item.Usage -and $Item.Usage.error) {
+        return 'usage error'
+    }
+    if ($Item.Seven -le 0) {
+        return '7d locked'
+    }
+    if ($Item.Five -le 0) {
+        return '5h waiting'
+    }
+    if ($Item.Five -le 10) {
+        return '5h low'
+    }
+    if ($Item.Seven -le 10) {
+        return '7d low'
+    }
+    return 'usable'
+}
+
+function Item-BlockedReason {
+    param($Item)
+    if (-not $Item) { return 'Select an account first.' }
+    if ($Item.Account.state -ne 'usable') {
+        return "Account state is $($Item.Account.state)."
+    }
+    if ($Item.Usage -and $Item.Usage.error) {
+        return Short-Text -Value $Item.Usage.error -Max 80
+    }
+    if ($Item.Seven -le 0) {
+        $reset = if ($Item.Usage) { $Item.Usage.seven_day_reset_local } else { 'unknown' }
+        return "7d exhausted until $reset."
+    }
+    if ($Item.Five -le 0) {
+        $reset = if ($Item.Usage) { $Item.Usage.five_hour_reset_local } else { 'unknown' }
+        return "5h exhausted until $reset."
+    }
+    return $null
+}
+
+function Item-IsSwitchable {
+    param($Item)
+    if (-not $Item) { return $false }
+    return [bool]($Item.IsUsable -and $Item.Five -gt 0 -and $Item.Seven -gt 0)
+}
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'CDX Switcher'
-$form.Size = New-Object System.Drawing.Size(980, 760)
-$form.MinimumSize = New-Object System.Drawing.Size(860, 620)
+$form.Size = New-Object System.Drawing.Size(900, 780)
+$form.MinimumSize = New-Object System.Drawing.Size(820, 640)
 $form.StartPosition = 'CenterScreen'
 $form.BackColor = $dark
 $form.ForeColor = $text
-$form.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+$form.Font = New-Object System.Drawing.Font('Segoe UI', 10.5)
 
 $Script:NotifyIcon = New-Object System.Windows.Forms.NotifyIcon
 $Script:NotifyIcon.Icon = [System.Drawing.SystemIcons]::Application
@@ -345,129 +466,162 @@ $form.Controls.Add($statusLine)
 
 $refreshButton = New-Object System.Windows.Forms.Button
 $refreshButton.Text = 'Refresh'
-$refreshButton.Location = New-Object System.Drawing.Point(830, 24)
-$refreshButton.Size = New-Object System.Drawing.Size(110, 34)
-$refreshButton.BackColor = $panel2
-$refreshButton.ForeColor = $text
-$refreshButton.FlatStyle = 'Flat'
+$refreshButton.Location = New-Object System.Drawing.Point(756, 24)
+$refreshButton.Size = New-Object System.Drawing.Size(104, 34)
+Set-FlatButtonStyle -Button $refreshButton -BackColor $panel2 -ForeColor $text
 $form.Controls.Add($refreshButton)
 
 $cliBox = New-Object System.Windows.Forms.Label
 $cliBox.Location = New-Object System.Drawing.Point(24, 96)
-$cliBox.Size = New-Object System.Drawing.Size(440, 64)
+$cliBox.Size = New-Object System.Drawing.Size(410, 66)
 $cliBox.BackColor = $panel
 $cliBox.ForeColor = $text
 $cliBox.Padding = New-Object System.Windows.Forms.Padding(14, 8, 8, 8)
+$cliBox.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
 $form.Controls.Add($cliBox)
 
 $desktopBox = New-Object System.Windows.Forms.Label
-$desktopBox.Location = New-Object System.Drawing.Point(496, 96)
-$desktopBox.Size = New-Object System.Drawing.Size(444, 64)
+$desktopBox.Location = New-Object System.Drawing.Point(454, 96)
+$desktopBox.Size = New-Object System.Drawing.Size(406, 66)
 $desktopBox.BackColor = $panel
 $desktopBox.ForeColor = $text
 $desktopBox.Padding = New-Object System.Windows.Forms.Padding(14, 8, 8, 8)
+$desktopBox.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
 $form.Controls.Add($desktopBox)
 
 $suggestionLabel = New-Object System.Windows.Forms.Label
-$suggestionLabel.Location = New-Object System.Drawing.Point(28, 176)
-$suggestionLabel.Size = New-Object System.Drawing.Size(912, 44)
+$suggestionLabel.Location = New-Object System.Drawing.Point(28, 180)
+$suggestionLabel.Size = New-Object System.Drawing.Size(832, 44)
 $suggestionLabel.ForeColor = $text
+$suggestionLabel.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
 $form.Controls.Add($suggestionLabel)
 
 $sortCombo = New-Object System.Windows.Forms.ComboBox
 $sortCombo.DropDownStyle = 'DropDownList'
 $sortCombo.Items.AddRange(@('Recommended', '5h Low', '5h High', '7d Low', '7d High', 'Name'))
 $sortCombo.SelectedIndex = 0
-$sortCombo.Location = New-Object System.Drawing.Point(24, 236)
-$sortCombo.Size = New-Object System.Drawing.Size(160, 30)
+$sortCombo.Location = New-Object System.Drawing.Point(24, 242)
+$sortCombo.Size = New-Object System.Drawing.Size(174, 32)
+$sortCombo.BackColor = $panel2
+$sortCombo.ForeColor = $text
 $form.Controls.Add($sortCombo)
 
 $alertsCheck = New-Object System.Windows.Forms.CheckBox
 $alertsCheck.Text = 'Alerts'
 $alertsCheck.Checked = $true
-$alertsCheck.Location = New-Object System.Drawing.Point(200, 238)
+$alertsCheck.Location = New-Object System.Drawing.Point(214, 244)
 $alertsCheck.Size = New-Object System.Drawing.Size(80, 28)
 $alertsCheck.ForeColor = $text
 $form.Controls.Add($alertsCheck)
 
 $usageStatus = New-Object System.Windows.Forms.Label
-$usageStatus.Location = New-Object System.Drawing.Point(296, 240)
-$usageStatus.Size = New-Object System.Drawing.Size(640, 24)
+$usageStatus.Location = New-Object System.Drawing.Point(314, 246)
+$usageStatus.Size = New-Object System.Drawing.Size(546, 24)
 $usageStatus.ForeColor = $muted
 $form.Controls.Add($usageStatus)
 
 $grid = New-Object System.Windows.Forms.DataGridView
-$grid.Location = New-Object System.Drawing.Point(24, 280)
-$grid.Size = New-Object System.Drawing.Size(916, 330)
+$grid.Location = New-Object System.Drawing.Point(24, 294)
+$grid.Size = New-Object System.Drawing.Size(836, 348)
 $grid.Anchor = 'Top,Bottom,Left,Right'
 $grid.BackgroundColor = $panel
 $grid.BorderStyle = 'None'
+$grid.CellBorderStyle = 'SingleHorizontal'
+$grid.ColumnHeadersBorderStyle = 'None'
 $grid.RowHeadersVisible = $false
 $grid.AllowUserToAddRows = $false
 $grid.AllowUserToDeleteRows = $false
 $grid.ReadOnly = $true
 $grid.SelectionMode = 'FullRowSelect'
 $grid.MultiSelect = $false
-$grid.AutoSizeColumnsMode = 'Fill'
+$grid.AutoSizeColumnsMode = 'None'
 $grid.EnableHeadersVisualStyles = $false
+$grid.ColumnHeadersHeight = 34
 $grid.ColumnHeadersDefaultCellStyle.BackColor = $panel2
 $grid.ColumnHeadersDefaultCellStyle.ForeColor = $text
+$grid.ColumnHeadersDefaultCellStyle.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
 $grid.DefaultCellStyle.BackColor = $panel
 $grid.DefaultCellStyle.ForeColor = $text
-$grid.DefaultCellStyle.SelectionBackColor = [System.Drawing.Color]::FromArgb(55, 88, 140)
+$grid.DefaultCellStyle.SelectionBackColor = $selection
 $grid.DefaultCellStyle.SelectionForeColor = $text
-$grid.GridColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
-foreach ($columnName in @('Account', 'Email', 'Plan', 'State', '5h', '5h reset', '7d', '7d reset')) {
+$grid.DefaultCellStyle.WrapMode = 'True'
+$grid.RowTemplate.Height = 62
+$grid.GridColor = $border
+foreach ($columnName in @('Account', 'Plan', 'Status', '5h', '5h reset', '7d', '7d reset')) {
     [void]$grid.Columns.Add($columnName, $columnName)
 }
+$cliColumn = New-Object System.Windows.Forms.DataGridViewButtonColumn
+$cliColumn.Name = 'CLIAction'
+$cliColumn.HeaderText = 'CLI'
+$cliColumn.FlatStyle = 'Flat'
+$cliColumn.UseColumnTextForButtonValue = $false
+[void]$grid.Columns.Add($cliColumn)
+$appColumn = New-Object System.Windows.Forms.DataGridViewButtonColumn
+$appColumn.Name = 'AppAction'
+$appColumn.HeaderText = 'App'
+$appColumn.FlatStyle = 'Flat'
+$appColumn.UseColumnTextForButtonValue = $false
+[void]$grid.Columns.Add($appColumn)
+$grid.Columns['Account'].Width = 230
+$grid.Columns['Plan'].Width = 58
+$grid.Columns['Status'].Width = 96
+$grid.Columns['5h'].Width = 58
+$grid.Columns['5h reset'].Width = 100
+$grid.Columns['7d'].Width = 58
+$grid.Columns['7d reset'].Width = 100
+$grid.Columns['CLIAction'].Width = 50
+$grid.Columns['AppAction'].Width = 50
+$grid.Columns['Account'].DefaultCellStyle.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$grid.Columns['5h'].DefaultCellStyle.Alignment = 'MiddleRight'
+$grid.Columns['7d'].DefaultCellStyle.Alignment = 'MiddleRight'
+$grid.Columns['CLIAction'].DefaultCellStyle.Alignment = 'MiddleCenter'
+$grid.Columns['AppAction'].DefaultCellStyle.Alignment = 'MiddleCenter'
 $form.Controls.Add($grid)
 
 $messageLabel = New-Object System.Windows.Forms.Label
-$messageLabel.Location = New-Object System.Drawing.Point(24, 628)
-$messageLabel.Size = New-Object System.Drawing.Size(520, 48)
+$messageLabel.Location = New-Object System.Drawing.Point(24, 662)
+$messageLabel.Size = New-Object System.Drawing.Size(476, 46)
 $messageLabel.Anchor = 'Bottom,Left,Right'
 $messageLabel.ForeColor = $muted
 $form.Controls.Add($messageLabel)
 
 $useCliButton = New-Object System.Windows.Forms.Button
-$useCliButton.Text = 'Use CLI'
-$useCliButton.Location = New-Object System.Drawing.Point(560, 626)
-$useCliButton.Size = New-Object System.Drawing.Size(92, 34)
+$useCliButton.Text = 'CLI'
+$useCliButton.Location = New-Object System.Drawing.Point(512, 660)
+$useCliButton.Size = New-Object System.Drawing.Size(78, 36)
 $useCliButton.Anchor = 'Bottom,Right'
-$useCliButton.BackColor = $panel2
-$useCliButton.ForeColor = $text
-$useCliButton.FlatStyle = 'Flat'
+Set-FlatButtonStyle -Button $useCliButton -BackColor $panel2 -ForeColor $text
 $form.Controls.Add($useCliButton)
 
 $useDesktopButton = New-Object System.Windows.Forms.Button
-$useDesktopButton.Text = 'Use Desktop'
-$useDesktopButton.Location = New-Object System.Drawing.Point(664, 626)
-$useDesktopButton.Size = New-Object System.Drawing.Size(118, 34)
+$useDesktopButton.Text = 'Desktop'
+$useDesktopButton.Location = New-Object System.Drawing.Point(600, 660)
+$useDesktopButton.Size = New-Object System.Drawing.Size(100, 36)
 $useDesktopButton.Anchor = 'Bottom,Right'
-$useDesktopButton.BackColor = $accent
-$useDesktopButton.ForeColor = [System.Drawing.Color]::White
-$useDesktopButton.FlatStyle = 'Flat'
+Set-FlatButtonStyle -Button $useDesktopButton -BackColor $accent -ForeColor ([System.Drawing.Color]::White)
 $form.Controls.Add($useDesktopButton)
 
 $usageButton = New-Object System.Windows.Forms.Button
 $usageButton.Text = 'Usage'
-$usageButton.Location = New-Object System.Drawing.Point(794, 626)
-$usageButton.Size = New-Object System.Drawing.Size(80, 34)
+$usageButton.Location = New-Object System.Drawing.Point(712, 660)
+$usageButton.Size = New-Object System.Drawing.Size(78, 36)
 $usageButton.Anchor = 'Bottom,Right'
-$usageButton.BackColor = $panel2
-$usageButton.ForeColor = $text
-$usageButton.FlatStyle = 'Flat'
+Set-FlatButtonStyle -Button $usageButton -BackColor $panel2 -ForeColor $text
 $form.Controls.Add($usageButton)
 
 $moreButton = New-Object System.Windows.Forms.Button
 $moreButton.Text = 'More'
-$moreButton.Location = New-Object System.Drawing.Point(886, 626)
-$moreButton.Size = New-Object System.Drawing.Size(54, 34)
+$moreButton.Location = New-Object System.Drawing.Point(802, 660)
+$moreButton.Size = New-Object System.Drawing.Size(58, 36)
 $moreButton.Anchor = 'Bottom,Right'
-$moreButton.BackColor = $panel2
-$moreButton.ForeColor = $text
-$moreButton.FlatStyle = 'Flat'
+Set-FlatButtonStyle -Button $moreButton -BackColor $panel2 -ForeColor $text
 $form.Controls.Add($moreButton)
+
+$tooltips = New-Object System.Windows.Forms.ToolTip
+$tooltips.SetToolTip($refreshButton, 'Refresh accounts and usage')
+$tooltips.SetToolTip($useCliButton, 'Use selected account for cdx CLI')
+$tooltips.SetToolTip($useDesktopButton, 'Use selected account for Codex Desktop')
+$tooltips.SetToolTip($usageButton, 'Refresh live 5h and 7d usage')
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 [void]$menu.Items.Add('Open Codex Desktop', $null, { Open-CodexDesktop })
@@ -479,7 +633,37 @@ $moreButton.Add_Click({ $menu.Show($moreButton, 0, $moreButton.Height) })
 
 function Selected-AccountName {
     if ($grid.SelectedRows.Count -eq 0) { return $null }
-    return [string]$grid.SelectedRows[0].Cells[0].Value
+    $item = $grid.SelectedRows[0].Tag
+    if ($item -and $item.Account) {
+        return [string]$item.Account.account
+    }
+    return $null
+}
+
+function Selected-AccountItem {
+    if ($grid.SelectedRows.Count -eq 0) { return $null }
+    return $grid.SelectedRows[0].Tag
+}
+
+function Update-ActionButtons {
+    $item = Selected-AccountItem
+    $account = if ($item -and $item.Account) { [string]$item.Account.account } else { $null }
+    $switchable = Item-IsSwitchable -Item $item
+    $cliActive = $account -and $Script:ActiveCliAccount -and $Script:ActiveCliAccount -eq $account
+    $desktopAccount = Desktop-AccountName
+    $desktopActive = $account -and $desktopAccount -and $desktopAccount -eq $account
+    $reason = Item-BlockedReason -Item $item
+
+    Set-ActionButtonState -Button $useCliButton -Enabled ($switchable -and (-not $cliActive)) -Text $(if ($cliActive) { 'CLI on' } else { 'CLI' }) -BackColor $panel2 -ForeColor $text
+    Set-ActionButtonState -Button $useDesktopButton -Enabled ($switchable -and (-not $desktopActive)) -Text $(if ($desktopActive) { 'App on' } else { 'Desktop' }) -BackColor $accent -ForeColor ([System.Drawing.Color]::White)
+
+    if ($reason) {
+        $tooltips.SetToolTip($useCliButton, $reason)
+        $tooltips.SetToolTip($useDesktopButton, $reason)
+    } else {
+        $tooltips.SetToolTip($useCliButton, 'Use selected account for cdx CLI')
+        $tooltips.SetToolTip($useDesktopButton, 'Use selected account for Codex Desktop')
+    }
 }
 
 function Set-Message {
@@ -498,21 +682,15 @@ function Render-State {
     $desktopOn = if ($Script:DesktopStatus -and $Script:DesktopStatus.desktop_app_running) { 'Desktop on' } else { 'Desktop off' }
     $statusLine.Text = "$usableCount/$(@($Script:Accounts).Count) usable - $desktopOn"
     $cliText = if ($Script:ActiveCliAccount) { $Script:ActiveCliAccount } else { 'unknown' }
-    $desktopText = 'unknown'
-    if ($Script:DesktopUsage) {
-        if ($Script:DesktopUsage.desktop_account) {
-            $desktopText = $Script:DesktopUsage.desktop_account
-        } elseif ($Script:DesktopUsage.account_identity -and $Script:DesktopUsage.account_identity.email) {
-            $desktopText = $Script:DesktopUsage.account_identity.email
-        }
-    }
+    $desktopText = Desktop-AccountName
+    if (-not $desktopText) { $desktopText = 'unknown' }
     $cliBox.Text = "CLI`r`n$cliText"
     $desktopBox.Text = "Desktop`r`n$desktopText"
 
     $suggested = Suggested-Account
     if ($suggested) {
         $usage = $suggested.Usage
-        $suggestionLabel.Text = "Use next  $($suggested.Account.account)    5h $($usage.five_hour_left) reset $($usage.five_hour_reset_local)    7d $($usage.seven_day_left) reset $($usage.seven_day_reset_local)"
+        $suggestionLabel.Text = "Use next  $($suggested.Account.account)    5h $($usage.five_hour_left) -> $($usage.five_hour_reset_local)    7d $($usage.seven_day_left) -> $($usage.seven_day_reset_local)"
         $suggestionLabel.ForeColor = $green
     } else {
         $suggestionLabel.Text = 'No fully available account suggestion yet.'
@@ -526,17 +704,25 @@ function Render-State {
     $grid.Rows.Clear()
     foreach ($item in (Sorted-Accounts -Mode $sortCombo.SelectedItem)) {
         $usage = $item.Usage
+        $email = if ($item.Account.email) { [string]$item.Account.email } else { '-' }
+        $status = Item-StatusText -Item $item
+        $desktopAccount = Desktop-AccountName
+        $cliActive = $Script:ActiveCliAccount -and $Script:ActiveCliAccount -eq $item.Account.account
+        $desktopActive = $desktopAccount -and $desktopAccount -eq $item.Account.account
         $rowIndex = $grid.Rows.Add(
-            $item.Account.account,
-            $item.Account.email,
+            "$($item.Account.account)`r`n$email",
             $item.Account.plan,
-            $item.Account.state,
+            $status,
             $(if ($usage) { $usage.five_hour_left } else { '?' }),
             $(if ($usage) { $usage.five_hour_reset_local } else { '?' }),
             $(if ($usage) { $usage.seven_day_left } else { '?' }),
-            $(if ($usage) { $usage.seven_day_reset_local } else { '?' })
+            $(if ($usage) { $usage.seven_day_reset_local } else { '?' }),
+            $(if ($cliActive) { 'On' } else { 'CLI' }),
+            $(if ($desktopActive) { 'On' } else { 'App' })
         )
         $row = $grid.Rows[$rowIndex]
+        $row.Tag = $item
+        $row.Height = 64
         if (-not $item.IsUsable) {
             $row.DefaultCellStyle.ForeColor = [System.Drawing.Color]::FromArgb(130, 130, 130)
         } elseif ($item.Seven -le 0) {
@@ -544,10 +730,24 @@ function Render-State {
         } elseif ($item.Five -le 0 -or $item.Five -le 10 -or $item.Seven -le 10) {
             $row.DefaultCellStyle.ForeColor = $orange
         }
+        if ($status -eq 'CLI' -or $status -eq 'Desktop' -or $status -eq 'CLI + Desktop') {
+            $row.Cells['Status'].Style.ForeColor = $green
+        } elseif ($status -eq 'usable') {
+            $row.Cells['Status'].Style.ForeColor = $muted
+        } elseif ($status -like '*locked*' -or $status -like '*error*') {
+            $row.Cells['Status'].Style.ForeColor = $red
+        } else {
+            $row.Cells['Status'].Style.ForeColor = $orange
+        }
+        $row.Cells['CLIAction'].Style.BackColor = $(if ($cliActive) { $accent } else { $panel2 })
+        $row.Cells['AppAction'].Style.BackColor = $(if ($desktopActive) { $accent } else { $panel2 })
+        $row.Cells['CLIAction'].Style.ForeColor = $text
+        $row.Cells['AppAction'].Style.ForeColor = $text
         if ($selected -and $selected -eq $item.Account.account) {
             $row.Selected = $true
         }
     }
+    Update-ActionButtons
 }
 
 function Refresh-Base {
@@ -579,34 +779,29 @@ function Refresh-LiveUsage {
     }
 }
 
-$refreshButton.Add_Click({ Refresh-Base; Refresh-LiveUsage })
-$usageButton.Add_Click({ Refresh-LiveUsage })
-$sortCombo.Add_SelectedIndexChanged({ Render-State })
-$alertsCheck.Add_CheckedChanged({ $Script:NotificationsEnabled = $alertsCheck.Checked })
-
-$useCliButton.Add_Click({
-    $account = Selected-AccountName
-    if (-not $account) { Set-Message 'Select an account first.' 'warn'; return }
+function Use-CliAccount {
+    param([string]$Account)
+    if (-not $Account) { Set-Message 'Select an account first.' 'warn'; return }
     try {
-        Invoke-CdxText -Arguments @('use', $account) | Out-Null
+        Invoke-CdxText -Arguments @('use', $Account) | Out-Null
         Load-BaseState
         Render-State
-        Set-Message "CLI account set to $account" 'ok'
+        Set-Message "CLI account set to $Account" 'ok'
     } catch {
         Set-Message $_.Exception.Message 'error'
     }
-})
+}
 
-$useDesktopButton.Add_Click({
-    $account = Selected-AccountName
-    if (-not $account) { Set-Message 'Select an account first.' 'warn'; return }
+function Use-DesktopAccount {
+    param([string]$Account)
+    if (-not $Account) { Set-Message 'Select an account first.' 'warn'; return }
     try {
-        Invoke-CdxJson -Arguments @('app', 'use', $account, '--json') | Out-Null
+        Invoke-CdxJson -Arguments @('app', 'use', $Account, '--json') | Out-Null
         Load-BaseState
         Render-State
-        Set-Message "Desktop auth set to $account. Restart Codex Desktop if the visible account does not change." 'ok'
+        Set-Message "Desktop auth set to $Account. Restart Codex Desktop if the visible account does not change." 'ok'
         [System.Windows.Forms.MessageBox]::Show(
-            "Desktop auth is set to $account.`r`n`r`nIf Codex Desktop still shows the previous account, quit and reopen Codex Desktop.",
+            "Desktop auth is set to $Account.`r`n`r`nIf Codex Desktop still shows the previous account, quit and reopen Codex Desktop.",
             'CDX Switcher',
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Information
@@ -614,6 +809,57 @@ $useDesktopButton.Add_Click({
     } catch {
         Set-Message $_.Exception.Message 'error'
     }
+}
+
+function Invoke-RowAction {
+    param($Item, [string]$Target)
+    if (-not $Item) { Set-Message 'Select an account first.' 'warn'; return }
+    $reason = Item-BlockedReason -Item $Item
+    if (-not (Item-IsSwitchable -Item $Item)) {
+        if (-not $reason) { $reason = 'This account is not currently switchable.' }
+        Set-Message $reason 'warn'
+        return
+    }
+    if ($Target -eq 'cli') {
+        if ($Script:ActiveCliAccount -eq $Item.Account.account) {
+            Set-Message "$($Item.Account.account) is already active for CLI." 'ok'
+            return
+        }
+        Use-CliAccount -Account $Item.Account.account
+        return
+    }
+    $desktopAccount = Desktop-AccountName
+    if ($desktopAccount -eq $Item.Account.account) {
+        Set-Message "$($Item.Account.account) is already active for Desktop." 'ok'
+        return
+    }
+    Use-DesktopAccount -Account $Item.Account.account
+}
+
+$refreshButton.Add_Click({ Refresh-Base; Refresh-LiveUsage })
+$usageButton.Add_Click({ Refresh-LiveUsage })
+$sortCombo.Add_SelectedIndexChanged({ Render-State })
+$alertsCheck.Add_CheckedChanged({ $Script:NotificationsEnabled = $alertsCheck.Checked })
+$grid.Add_SelectionChanged({ Update-ActionButtons })
+$grid.Add_CellContentClick({
+    param($sender, $event)
+    if ($event.RowIndex -lt 0 -or $event.ColumnIndex -lt 0) { return }
+    $columnName = $grid.Columns[$event.ColumnIndex].Name
+    if ($columnName -ne 'CLIAction' -and $columnName -ne 'AppAction') { return }
+    $item = $grid.Rows[$event.RowIndex].Tag
+    if ($columnName -eq 'CLIAction') {
+        Invoke-RowAction -Item $item -Target 'cli'
+    } else {
+        Invoke-RowAction -Item $item -Target 'desktop'
+    }
+})
+
+$useCliButton.Add_Click({
+    Invoke-RowAction -Item (Selected-AccountItem) -Target 'cli'
+})
+
+$useDesktopButton.Add_Click({
+    Invoke-RowAction -Item (Selected-AccountItem) -Target 'desktop'
 })
 
 $timer = New-Object System.Windows.Forms.Timer
@@ -622,4 +868,26 @@ $timer.Add_Tick({ Refresh-LiveUsage })
 $timer.Start()
 
 $form.Add_Shown({ Refresh-Base; Refresh-LiveUsage })
+
+if ($SmokeUi) {
+    Load-BaseState
+    Load-CachedUsage
+    Render-State
+    [pscustomobject]@{
+        ok = $true
+        cdx_path = $Script:CdxPath
+        account_count = @($Script:Accounts).Count
+        usage_rows = @($Script:UsageRows).Count
+        grid_rows = $grid.Rows.Count
+        grid_columns = $grid.Columns.Count
+        suggested_account = $(if ((Suggested-Account)) { (Suggested-Account).Account.account } else { $null })
+        active_cli_account = $Script:ActiveCliAccount
+        desktop_account = Desktop-AccountName
+        selected_account = Selected-AccountName
+        footer_cli_enabled = $useCliButton.Enabled
+        footer_desktop_enabled = $useDesktopButton.Enabled
+    } | ConvertTo-Json -Depth 6
+    return
+}
+
 [void][System.Windows.Forms.Application]::Run($form)

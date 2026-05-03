@@ -12,6 +12,10 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
   mirrors the macOS account/usage/Desktop switching workflow through the
   `cdx` command surface, plus a `-SelfTest` mode for headless Windows
   validation.
+- Windows app: align the WinForms UI more closely with the macOS switcher by
+  adding active CLI/Desktop cards, a recommended-account strip, compact usage
+  rows, row-level CLI/App switching buttons, active-state labels, and disabled
+  actions for exhausted or quarantined accounts.
 
 ## [0.1.0] - 2026-05-03
 

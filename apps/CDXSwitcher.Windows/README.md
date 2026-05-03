@@ -5,9 +5,12 @@ Windows desktop UI for `cdx-wrapper`. It mirrors the macOS menu-bar switcher:
 - lists saved accounts from `cdx list --all --json`
 - shows active CLI account from `cdx active --json`
 - shows active Codex Desktop account from `cdx app active --json`
+- shows the same top-level layout as the macOS switcher: active CLI/Desktop
+  cards, recommended next account, sort menu, alerts toggle, and account rows
 - shows 5h and 7d usage from `cdx usage --all --json`
-- switches CLI auth with `cdx use <account>`
-- switches Windows Codex Desktop auth with `cdx app use <account> --json`
+- switches CLI auth from each row with `cdx use <account>`
+- switches Windows Codex Desktop auth from each row with
+  `cdx app use <account> --json`
 - warns when Codex Desktop may need a quit/reopen to show the new account
 - sends Windows tray balloon alerts with sound for low, exhausted, and reset
   usage windows
@@ -36,6 +39,7 @@ Headless validation for CI, SSM, or a server session:
 
 ```powershell
 & "$env:LOCALAPPDATA\CDXSwitcher\CDXSwitcher.cmd" -SelfTest
+& "$env:LOCALAPPDATA\CDXSwitcher\CDXSwitcher.cmd" -SmokeUi
 ```
 
 ## Requirements
@@ -52,9 +56,16 @@ $env:CDX_PATH = "C:\path\to\cdx.cmd"
 
 ## Behavior
 
-`Use CLI` changes the wrapper CLI account under `%USERPROFILE%\.codex-cli`.
+The account list is sorted like the macOS switcher. `Recommended` puts usable
+accounts with the best combined 5h/7d availability first. A row marked
+`7d locked` is not switchable until the weekly reset; a row marked
+`5h waiting` is not switchable until the 5h reset.
 
-`Use Desktop` changes Windows Codex Desktop auth under `%USERPROFILE%\.codex`.
+The row `CLI` button changes the wrapper CLI account under
+`%USERPROFILE%\.codex-cli`.
+
+The row `App` button changes Windows Codex Desktop auth under
+`%USERPROFILE%\.codex`.
 If the running Desktop UI still shows the old account, quit and reopen Codex
 Desktop. That warning is intentional because current Desktop builds do not
 guarantee a live auth reload.
