@@ -318,6 +318,14 @@ pub(super) fn render_posix_launcher(
 }
 
 #[cfg(windows)]
+fn launcher_path(path: &Path) -> String {
+    let display = path.display().to_string();
+    display
+        .strip_prefix(r"\\?\")
+        .map_or(display.clone(), ToOwned::to_owned)
+}
+
+#[cfg(windows)]
 pub(super) fn render_cmd_launcher(
     name: &str,
     cdx_bin: &Path,
@@ -328,14 +336,14 @@ pub(super) fn render_cmd_launcher(
 ) -> String {
     match name {
         "cdx" => {
-            let cdx = cdx_bin.display();
-            let codex_account = codex_account_bin.display();
+            let cdx = launcher_path(cdx_bin);
+            let codex_account = launcher_path(codex_account_bin);
             format!(
                 "@echo off\r\nsetlocal\r\nif defined CDX_BIN (\r\n  set \"CDX_BIN=%CDX_BIN%\"\r\n) else (\r\n  set \"CDX_BIN={cdx}\"\r\n)\r\nif defined CDX_CODEX_ACCOUNT_BIN (\r\n  set \"CDX_CODEX_ACCOUNT_BIN=%CDX_CODEX_ACCOUNT_BIN%\"\r\n) else (\r\n  set \"CDX_CODEX_ACCOUNT_BIN={codex_account}\"\r\n)\r\n\"%CDX_BIN%\" %*\r\n"
             )
         }
         "cdxr" => {
-            let cdxr = cdxr_bin.display();
+            let cdxr = launcher_path(cdxr_bin);
             format!(
                 "@echo off\r\nsetlocal\r\nif defined CDXR_BIN (\r\n  set \"CDXR_BIN=%CDXR_BIN%\"\r\n) else (\r\n  set \"CDXR_BIN={cdxr}\"\r\n)\r\n\"%CDXR_BIN%\" %*\r\n"
             )
@@ -362,14 +370,14 @@ pub(super) fn render_powershell_launcher(
 ) -> String {
     match name {
         "cdx" => {
-            let cdx = powershell_quote(cdx_bin);
-            let codex_account = powershell_quote(codex_account_bin);
+            let cdx = powershell_quote_text(&launcher_path(cdx_bin));
+            let codex_account = powershell_quote_text(&launcher_path(codex_account_bin));
             format!(
                 "$ErrorActionPreference = 'Stop'\n$cdxBin = if ($env:CDX_BIN) {{ $env:CDX_BIN }} else {{ {cdx} }}\nif (-not $env:CDX_CODEX_ACCOUNT_BIN) {{ $env:CDX_CODEX_ACCOUNT_BIN = {codex_account} }}\n& $cdxBin @Args\nexit $LASTEXITCODE\n"
             )
         }
         "cdxr" => {
-            let cdxr = powershell_quote(cdxr_bin);
+            let cdxr = powershell_quote_text(&launcher_path(cdxr_bin));
             format!(
                 "$ErrorActionPreference = 'Stop'\n$cdxrBin = if ($env:CDXR_BIN) {{ $env:CDXR_BIN }} else {{ {cdxr} }}\n& $cdxrBin @Args\nexit $LASTEXITCODE\n"
             )
@@ -420,7 +428,7 @@ pub(super) fn render_simple_posix_launcher(
 #[cfg(windows)]
 pub(super) fn render_simple_cmd_launcher(spec: &SimpleFrontdoorShim, binary_path: &Path) -> String {
     let env_var = frontdoor_binary_env_var(spec.binary);
-    let default_bin = binary_path.display();
+    let default_bin = launcher_path(binary_path);
     let prefix = render_cmd_static_args(spec.pre_args);
     format!(
         "@echo off\r\nsetlocal\r\nif defined {env_var} (\r\n  set \"{env_var}=%{env_var}%\"\r\n) else (\r\n  set \"{env_var}={default_bin}\"\r\n)\r\n\"%{env_var}%\"{prefix} %*\r\n"
@@ -433,7 +441,7 @@ pub(super) fn render_simple_powershell_launcher(
     binary_path: &Path,
 ) -> String {
     let env_var = frontdoor_binary_env_var(spec.binary);
-    let default_bin = powershell_quote(binary_path);
+    let default_bin = powershell_quote_text(&launcher_path(binary_path));
     let binary_var = match spec.binary {
         FrontdoorBinary::CdxLogin => "$cdxloginBin",
         FrontdoorBinary::CdxUsage => "$cdxusageBin",
@@ -661,7 +669,11 @@ pub(super) fn shell_double_quote(path: &Path) -> String {
 }
 
 pub(super) fn powershell_quote(path: &Path) -> String {
-    format!("\"{}\"", path.display().to_string().replace('"', "`\""))
+    powershell_quote_text(&path.display().to_string())
+}
+
+pub(super) fn powershell_quote_text(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "`\""))
 }
 
 pub(super) fn shell_name(shell: ShellKind) -> &'static str {

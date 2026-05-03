@@ -52,8 +52,6 @@ pub(super) fn build_release_binaries(repo_root: &Path) -> Result<()> {
         .arg("cdxlogin")
         .arg("--bin")
         .arg("cdxusage")
-        .arg("--bin")
-        .arg("codex-account")
         .status()
         .context("failed to run cargo build for cdx-wrapper")?;
     if !status.success() {
