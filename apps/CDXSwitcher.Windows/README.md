@@ -32,6 +32,12 @@ Run it from the Start Menu as **CDX Switcher**, or directly:
 & "$env:LOCALAPPDATA\CDXSwitcher\CDXSwitcher.cmd"
 ```
 
+Headless validation for CI, SSM, or a server session:
+
+```powershell
+& "$env:LOCALAPPDATA\CDXSwitcher\CDXSwitcher.cmd" -SelfTest
+```
+
 ## Requirements
 
 - Windows PowerShell with WinForms support

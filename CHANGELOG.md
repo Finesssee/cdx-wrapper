@@ -10,7 +10,8 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 - Windows app: add `apps/CDXSwitcher.Windows`, a WinForms CDX Switcher that
   mirrors the macOS account/usage/Desktop switching workflow through the
-  `cdx` command surface.
+  `cdx` command surface, plus a `-SelfTest` mode for headless Windows
+  validation.
 
 ## [0.1.0] - 2026-05-03
 

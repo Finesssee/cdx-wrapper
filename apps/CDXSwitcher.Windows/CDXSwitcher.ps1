@@ -1,3 +1,7 @@
+param(
+    [switch]$SelfTest
+)
+
 $ErrorActionPreference = 'Stop'
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -45,13 +49,29 @@ function Resolve-CdxPath {
 
 $Script:CdxPath = Resolve-CdxPath
 
+function Quote-ProcessArgument {
+    param([string]$Value)
+    if ($null -eq $Value -or $Value.Length -eq 0) {
+        return '""'
+    }
+    if ($Value -notmatch '[\s"]') {
+        return $Value
+    }
+    return '"' + ($Value -replace '"', '\"') + '"'
+}
+
 function Invoke-CdxText {
     param([string[]]$Arguments)
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $Script:CdxPath
-    foreach ($argument in $Arguments) {
-        [void]$psi.ArgumentList.Add($argument)
+    if ($Script:CdxPath -match '\.(cmd|bat)$') {
+        $psi.FileName = $env:ComSpec
+        $inner = @(Quote-ProcessArgument $Script:CdxPath)
+        $inner += @($Arguments | ForEach-Object { Quote-ProcessArgument $_ })
+        $psi.Arguments = '/d /s /c "' + ($inner -join ' ') + '"'
+    } else {
+        $psi.FileName = $Script:CdxPath
+        $psi.Arguments = (@($Arguments | ForEach-Object { Quote-ProcessArgument $_ }) -join ' ')
     }
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -249,6 +269,41 @@ function Start-LoginBulk {
     Start-Process powershell.exe -ArgumentList '-NoExit', '-Command', 'cdx login --bulk'
 }
 
+function Invoke-SelfTest {
+    $accounts = @(Invoke-CdxJson -Arguments @('list', '--all', '--json'))
+    $active = Try-CdxJson -Arguments @('active', '--json')
+    $desktop = Try-CdxJson -Arguments @('app', 'status', '--json')
+    $usage = Try-CdxJson -Arguments @('usage', '--all', '--cached', '--json')
+
+    $Script:Accounts = $accounts
+    $Script:ActiveCliAccount = if ($active) { $active.account } else { $null }
+    $Script:DesktopStatus = $desktop
+    if ($usage -and $usage.rows) {
+        $Script:UsageRows = @($usage.rows)
+    } else {
+        $Script:UsageRows = @()
+    }
+    $suggested = Suggested-Account
+
+    [pscustomobject]@{
+        ok = $true
+        cdx_path = $Script:CdxPath
+        winforms_loaded = $null -ne ([System.Windows.Forms.Form])
+        account_count = @($accounts).Count
+        active_cli_account = $Script:ActiveCliAccount
+        desktop_status_available = $null -ne $desktop
+        desktop_app_installed = if ($desktop) { $desktop.desktop_app_installed } else { $null }
+        desktop_auth_exists = if ($desktop) { $desktop.desktop_auth_exists } else { $null }
+        usage_rows = @($Script:UsageRows).Count
+        suggested_account = if ($suggested) { $suggested.Account.account } else { $null }
+    } | ConvertTo-Json -Depth 6
+}
+
+if ($SelfTest) {
+    Invoke-SelfTest
+    return
+}
+
 $dark = [System.Drawing.Color]::FromArgb(18, 18, 18)
 $panel = [System.Drawing.Color]::FromArgb(31, 31, 31)
 $panel2 = [System.Drawing.Color]::FromArgb(42, 42, 42)
@@ -441,7 +496,7 @@ function Set-Message {
 function Render-State {
     $usableCount = @($Script:Accounts | Where-Object { $_.state -eq 'usable' }).Count
     $desktopOn = if ($Script:DesktopStatus -and $Script:DesktopStatus.desktop_app_running) { 'Desktop on' } else { 'Desktop off' }
-    $statusLine.Text = "$usableCount/$($Script:Accounts.Count) usable - $desktopOn"
+    $statusLine.Text = "$usableCount/$(@($Script:Accounts).Count) usable - $desktopOn"
     $cliText = if ($Script:ActiveCliAccount) { $Script:ActiveCliAccount } else { 'unknown' }
     $desktopText = 'unknown'
     if ($Script:DesktopUsage) {
@@ -465,7 +520,7 @@ function Render-State {
     }
 
     $updated = if ($Script:LastUsageUpdatedAt) { $Script:LastUsageUpdatedAt.ToString('HH:mm') } else { 'cached' }
-    $usageStatus.Text = "Usage $updated - $($Script:UsageRows.Count) accounts"
+    $usageStatus.Text = "Usage $updated - $(@($Script:UsageRows).Count) accounts"
 
     $selected = Selected-AccountName
     $grid.Rows.Clear()

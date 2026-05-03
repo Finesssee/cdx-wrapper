@@ -161,6 +161,12 @@ Run:
 & "$env:LOCALAPPDATA\CDXSwitcher\CDXSwitcher.cmd"
 ```
 
+Headless validation:
+
+```powershell
+& "$env:LOCALAPPDATA\CDXSwitcher\CDXSwitcher.cmd" -SelfTest
+```
+
 Validation checklist:
 
 - The header shows active CLI and Desktop accounts.

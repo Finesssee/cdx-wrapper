@@ -66,6 +66,7 @@ For the Windows switcher UI, verify:
 
 ```powershell
 .\apps\CDXSwitcher.Windows\install.ps1
+& "$env:LOCALAPPDATA\CDXSwitcher\CDXSwitcher.cmd" -SelfTest
 & "$env:LOCALAPPDATA\CDXSwitcher\CDXSwitcher.cmd"
 ```
 
