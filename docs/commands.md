@@ -19,8 +19,8 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx status [--json]` | non-mutating snapshot of CLI active account, Desktop active account, Codex config, account counts, lock state, and key paths |
 | `cdx config guard [--json] [--check]` | enforce file auth, `gpt-5.5`, medium reasoning, fast mode off, fast opt-out, and clear Desktop service-tier overrides |
 | `cdx usage [--json]` | lock-protected active-account structured usage snapshot with per-account cache |
-| `cdx usage --all [--json]` | check every usable account, print 5h/7d limits in local time, and restore the original active account |
-| `cdx health --all [--json]` | check every usable account, flag exhausted/error accounts, and suggest the best next account |
+| `cdx usage --all [--json]` | check every usable account, downgrade newly free subscriptions to quarantine, print 5h/7d limits in local time, and restore the original active account |
+| `cdx health --all [--json]` | check every usable account, flag exhausted/error/quarantined accounts, and suggest the best next account |
 | `cdx explain <account> [--json]` | show one account's identity/workspace metadata and live 5h/7d usage when launchable |
 | `cdx <subcommand> --help` | focused help and copy-pasteable examples for that subcommand |
 | `cdxr` | select a usable account, activate it, verify the current paid plan, then run native `codex resume` |
@@ -34,9 +34,9 @@ survive across shell re-sources and stay unlinked from any shell functions.
 |---|---|
 | `cdx usage` | active-account Codex app-server rate-limit snapshot with Codex-style percent-left output |
 | `cdx usage --json` | write the structured snapshot shape as JSON |
-| `cdx usage --all` | sweep all usable accounts and print a local-time 5h/7d table |
+| `cdx usage --all` | sweep all usable accounts, quarantine newly free subscriptions, and print a local-time 5h/7d table |
 | `cdx usage --all --json` | write the all-account usage report as JSON |
-| `cdx health --all` | print health rows plus the best next account by the lower of 5h/7d remaining |
+| `cdx health --all` | print health rows plus the best next account by the lower of 5h/7d remaining; newly free subscriptions are reported as not usable |
 | `cdx app status` | show whether Codex.app, its bundled app-server, Desktop auth, and the control socket are present |
 | `cdx app usage` | copy Desktop `~/.codex/auth.json` into a temporary home and read Desktop-account app-server usage without writing back |
 | `cdx app use <account>` | copy one saved usable `cdx` account into Desktop `~/.codex/auth.json` after plan verification |

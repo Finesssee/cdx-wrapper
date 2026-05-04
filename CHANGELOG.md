@@ -20,6 +20,13 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
   create both Start Menu and Desktop shortcuts, falling back to
   `CDXSwitcher.cmd` only when the Windows C# compiler is unavailable.
 
+### Changed
+
+- Account filtering: live usage/health sweeps now immediately mark stale saved
+  Plus/Pro accounts as `quarantined:subscription_inactive` when Codex
+  app-server reports the plan has fallen back to free, and `cdx use` verifies
+  the current paid plan before activating a saved account.
+
 ## [0.1.0] - 2026-05-03
 
 ### Changed

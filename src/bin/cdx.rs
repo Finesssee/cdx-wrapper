@@ -13,7 +13,10 @@ use cdx_wrapper::atomic_write::atomic_write_bytes;
 use cdx_wrapper::ensure_owner_only_file;
 use cdx_wrapper::v2::{
     Env,
-    accounts::{Account, discover, discover_all},
+    accounts::{
+        Account, discover, discover_all, normalize_lane_key, quarantine_account,
+        update_account_plan,
+    },
     desktop, doctor,
     launch::{
         activate_account, active_lock_metadata, ensure_shared_codex, native_codex_exists,
@@ -21,7 +24,7 @@ use cdx_wrapper::v2::{
     },
     usage::{
         UsageAllReport, codex_rate_limit, local_reset_time, probe_account_usage_live,
-        probe_all_usage_live,
+        probe_all_usage_live, report_plan_type, run_app_server_usage_for_home,
     },
 };
 
@@ -1169,6 +1172,8 @@ fn health_report_from_usage(usage: &UsageAllReport) -> HealthReport {
             let seven = parse_percent(row.seven_day_left.as_deref());
             let reason = if let Some(error) = &row.error {
                 Some(error.clone())
+            } else if row.state != "usable" {
+                Some(format!("not usable: {}", row.state))
             } else if five.is_some_and(|value| value <= 0.0) {
                 Some(format!(
                     "5h usage exhausted; resets {}",
@@ -1319,6 +1324,15 @@ fn run_use(env: &Env, options: &UseOptions) -> Result<i32> {
             );
         }
     };
+    verify_account_plan_before_use(env, account)?;
+
+    let accounts = discover(env)?;
+    let account = find_account(&accounts, &options.account).ok_or_else(|| {
+        anyhow::anyhow!(
+            "account {} is not usable after subscription verification\n  run: cdx list --all",
+            options.account
+        )
+    })?;
     activate_account(env, account)?;
     let active = read_marker(env, ".active_account");
     let touched = read_marker(env, ".touched_account");
@@ -1329,6 +1343,62 @@ fn run_use(env: &Env, options: &UseOptions) -> Result<i32> {
         println!("Active account set to: {}", account.key);
     }
     Ok(0)
+}
+
+fn verify_account_plan_before_use(env: &Env, account: &Account) -> Result<()> {
+    let temp_home = env
+        .base_home
+        .join("tmp")
+        .join(format!("cdx-use-plan-{}", uuid::Uuid::new_v4()));
+    let result = (|| {
+        fs::create_dir_all(&temp_home)
+            .with_context(|| format!("failed to create {}", temp_home.display()))?;
+        let temp_auth = temp_home.join("auth.json");
+        fs::copy(&account.auth_file, &temp_auth)
+            .with_context(|| format!("failed to copy {}", account.auth_file.display()))?;
+        ensure_owner_only_file(&temp_auth)?;
+
+        let report = run_app_server_usage_for_home(&temp_home).with_context(|| {
+            format!(
+                "failed to verify Codex account subscription before activating {}",
+                account.key
+            )
+        })?;
+        let plan_type = report_plan_type(&report).ok_or_else(|| {
+            anyhow::anyhow!(
+                "Codex account plan was not present in app-server account/rate-limit data; refusing to activate account {}",
+                account.key
+            )
+        })?;
+        let lane_key = normalize_lane_key(&plan_type);
+        if lane_key == "free" {
+            quarantine_account(env, &account.key, "subscription_inactive", Some(&plan_type))?;
+            bail!(
+                "account {} no longer has an active Codex subscription; quarantined and not activated",
+                account.key
+            );
+        }
+        if lane_key.is_empty() || lane_key == "unknown" {
+            bail!(
+                "Codex account plan is unknown ({plan_type}); refusing to activate account {}",
+                account.key
+            );
+        }
+        update_account_plan(env, &account.key, &plan_type, &lane_key)?;
+        Ok(())
+    })();
+    let cleanup = fs::remove_dir_all(&temp_home);
+    match (result, cleanup) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Ok(()), Err(err)) => {
+            eprintln!(
+                "cdx use: warning: temp plan-check home was left at {}: {err}",
+                temp_home.display()
+            );
+            Ok(())
+        }
+        (Err(err), _) => Err(err),
+    }
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1837,6 +1907,9 @@ fn unknown_account_error(command: &str, requested: &str, accounts: &[Account]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
@@ -1987,6 +2060,136 @@ mod tests {
         );
         assert!(parse_config_args(&args(&[])).is_err());
         assert!(parse_health_args(&args(&["--bad"])).is_err());
+    }
+
+    #[test]
+    fn health_report_warns_for_newly_quarantined_rows() {
+        let usage = UsageAllReport {
+            active_restored_to: None,
+            total_accounts_all: 2,
+            usable_accounts: 1,
+            quarantined_or_nonusable: 1,
+            rows: vec![
+                cdx_wrapper::v2::usage::UsageAllRow {
+                    account: "paid".to_string(),
+                    email: "paid@example.com".to_string(),
+                    plan: "team".to_string(),
+                    state: "usable".to_string(),
+                    source: Some("app_server_rpc".to_string()),
+                    five_hour_left: Some("100%".to_string()),
+                    five_hour_reset_local: Some("May 04 20:00".to_string()),
+                    seven_day_left: Some("70%".to_string()),
+                    seven_day_reset_local: Some("May 08 10:00".to_string()),
+                    error: None,
+                },
+                cdx_wrapper::v2::usage::UsageAllRow {
+                    account: "expired-plus".to_string(),
+                    email: "expired@example.com".to_string(),
+                    plan: "free".to_string(),
+                    state: "quarantined:subscription_inactive".to_string(),
+                    source: Some("app_server_rpc".to_string()),
+                    five_hour_left: Some("100%".to_string()),
+                    five_hour_reset_local: Some("May 04 20:00".to_string()),
+                    seven_day_left: Some("100%".to_string()),
+                    seven_day_reset_local: Some("May 08 10:00".to_string()),
+                    error: None,
+                },
+            ],
+        };
+
+        let report = health_report_from_usage(&usage);
+
+        assert_eq!(report.suggested_account.as_deref(), Some("paid"));
+        assert!(!report.ok);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("expired-plus: not usable"))
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn cdx_use_plan_check_quarantines_free_without_activating() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env {
+            base_home: dir.path().to_path_buf(),
+            accounts_root: dir.path().join(".codex-accounts"),
+            shared_codex_dir: dir.path().join(".codex-cli"),
+            shared_auth_file: dir.path().join(".codex-cli/auth.json"),
+            session_index_file: dir.path().join(".codex-cli/session_index.jsonl"),
+        };
+        let account = Account {
+            key: "expired-plus".to_string(),
+            root: env.accounts_root.join("expired-plus"),
+            auth_file: env
+                .accounts_root
+                .join("expired-plus")
+                .join(".codex/auth.json"),
+            metadata: cdx_wrapper::v2::accounts::AccountMetadata {
+                lane_key: "plus".to_string(),
+                auth_source: "fresh_login".to_string(),
+                ..cdx_wrapper::v2::accounts::AccountMetadata::default()
+            },
+        };
+        fs::create_dir_all(account.auth_file.parent().unwrap()).unwrap();
+        fs::write(
+            &account.auth_file,
+            "{\"agent_identity\":{\"account_id\":\"acct-expired\"},\"tokens\":{}}\n",
+        )
+        .unwrap();
+        fs::write(
+            env.accounts_root.join("expired-plus/.codex-account.json"),
+            r#"{"label":"expired-plus","lane_key":"plus","auth_source":"fresh_login"}"#,
+        )
+        .unwrap();
+        let fake_codex = dir.path().join("fake-bin/codex");
+        fs::create_dir_all(fake_codex.parent().unwrap()).unwrap();
+        fs::write(
+            &fake_codex,
+            r#"#!/bin/sh
+set -eu
+if [ "${*#*app-server}" != "$*" ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+      *'"method":"account/read"'*) printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt","email":"expired@example.com","planType":"free"}}}' ;;
+      *'"method":"account/rateLimits/read"'*) printf '%s\n' '{"id":3,"result":{"rateLimitsByLimitId":{"codex":{"limitId":"codex","planType":"free","primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":1775167629}}}}}' ;;
+    esac
+  done
+  exit 0
+fi
+exit 1
+"#,
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&fake_codex).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_codex, perms).unwrap();
+        let previous = std::env::var_os("REAL_CODEX_BIN");
+        unsafe {
+            std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+        }
+
+        let error = verify_account_plan_before_use(&env, &account)
+            .expect_err("free account should not activate")
+            .to_string();
+
+        match previous {
+            Some(value) => unsafe { std::env::set_var("REAL_CODEX_BIN", value) },
+            None => unsafe { std::env::remove_var("REAL_CODEX_BIN") },
+        }
+        assert!(error.contains("no longer has an active Codex subscription"));
+        assert!(!env.shared_auth_file.exists());
+        assert!(!env.accounts_root.join(".active_account").exists());
+        let metadata =
+            fs::read_to_string(env.accounts_root.join("expired-plus/.codex-account.json")).unwrap();
+        assert!(metadata.contains(r#""lane_key": "free""#));
+        assert!(metadata.contains(r#""quarantine_reason": "subscription_inactive""#));
     }
 
     #[test]

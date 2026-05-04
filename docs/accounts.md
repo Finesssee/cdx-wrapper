@@ -59,10 +59,10 @@ different-identity collisions unless `--replace` is passed.
 
 ## Subscription quarantine
 
-Every `cdx` and `cdxr` launch runs the same structured Codex app-server plan
-check after account activation and before the TUI child starts. If the selected
-account now reports `free`, the wrapper writes quarantine metadata to that
-account:
+Every `cdx`, `cdxr`, `cdx use`, `cdx app use`, and live usage/health sweep uses
+structured Codex app-server plan data to catch subscription drift. If a saved
+Plus/Pro/Team account now reports `free`, the wrapper writes quarantine metadata
+to that account:
 
 ```json
 {
@@ -72,9 +72,13 @@ account:
 }
 ```
 
-Quarantined accounts remain on disk for recovery/audit, but normal `cdx` and
-`cdxr` selection ignores them. Probe failures or unknown-plan results block the
-current launch without quarantining, because quarantine requires Codex to
+Quarantined accounts remain on disk for recovery/audit, but normal `cdx`,
+`cdxr`, `cdx use`, CDX Switcher, and recommended-account selection ignore them.
+`cdx usage --all` and `cdx health --all` can downgrade stale saved Plus rows
+during the same refresh that discovers the free plan, so the just-expired
+account is shown as `quarantined:subscription_inactive` instead of being
+suggested as usable. Probe failures or unknown-plan results block direct
+activation/launch without quarantining, because quarantine requires Codex to
 confirm the account is actually free-tier.
 
 `cdx list --all` shows quarantined, free-tier, and imported saved rows. `cdx use

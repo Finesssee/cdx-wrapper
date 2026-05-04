@@ -190,11 +190,13 @@ pub fn probe_all_usage_live(env: &Env) -> Result<UsageAllReport> {
                 Err(err) => rows.push(usage_all_row(account, None, Some(err.to_string()))),
             }
         }
+        let usable_accounts = rows.iter().filter(|row| row.state == "usable").count();
+        let total_accounts_all = discover_all(env)?.len().max(all_accounts.len());
         Ok(UsageAllReport {
             active_restored_to: restore.clone(),
-            total_accounts_all: all_accounts.len(),
-            usable_accounts: accounts.len(),
-            quarantined_or_nonusable: all_accounts.len().saturating_sub(accounts.len()),
+            total_accounts_all,
+            usable_accounts,
+            quarantined_or_nonusable: total_accounts_all.saturating_sub(usable_accounts),
             rows,
         })
     })();
@@ -380,15 +382,16 @@ fn usage_all_row(
     let primary = codex.and_then(|limit| limit.primary.as_ref());
     let secondary = codex.and_then(|limit| limit.secondary.as_ref());
     let identity = snapshot.and_then(|snapshot| snapshot.account_identity.as_ref());
+    let plan = identity
+        .and_then(|identity| identity.plan_type.clone())
+        .unwrap_or_else(|| account.metadata.lane_key.trim().to_string());
     UsageAllRow {
         account: account.key.clone(),
         email: identity
             .and_then(|identity| identity.email.clone())
             .unwrap_or_else(|| account.metadata.email.trim().to_string()),
-        plan: identity
-            .and_then(|identity| identity.plan_type.clone())
-            .unwrap_or_else(|| account.metadata.lane_key.trim().to_string()),
-        state: account_state(account),
+        state: account_state_from_plan(account, &plan),
+        plan,
         source: snapshot.map(|snapshot| snapshot.source.clone()),
         five_hour_left: primary
             .and_then(|window| window.remaining_percent.map(render_percent_label)),
@@ -426,13 +429,13 @@ pub fn local_reset_time(window: &UsageRateWindow) -> Option<String> {
         .map(|time| time.with_timezone(&Local).format("%b %d %H:%M").to_string())
 }
 
-fn account_state(account: &Account) -> String {
+fn account_state_from_plan(account: &Account, plan_type: &str) -> String {
     let quarantine_reason = account.metadata.quarantine_reason.trim();
-    let plan = normalize_lane_key(&account.metadata.lane_key);
+    let plan = normalize_lane_key(plan_type);
     if !quarantine_reason.is_empty() {
         format!("quarantined:{quarantine_reason}")
     } else if plan == "free" {
-        "free".to_string()
+        "quarantined:subscription_inactive".to_string()
     } else if !account.metadata.imported_from.trim().is_empty()
         || matches!(
             account
@@ -1148,6 +1151,7 @@ fn print_snapshot(snapshot: &UsageSnapshot, json: bool) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn test_env(name: &str) -> Env {
@@ -1309,6 +1313,52 @@ mod tests {
             assert!(message.contains("terry@example.com"));
             assert!(message.contains("alice@example.com"));
         }
+    }
+
+    #[test]
+    fn usage_all_row_marks_live_free_plan_as_quarantined() {
+        let account = Account {
+            key: "alice-plus".to_string(),
+            root: PathBuf::from("/tmp/alice-plus"),
+            auth_file: PathBuf::from("/tmp/alice-plus/.codex/auth.json"),
+            metadata: crate::v2::accounts::AccountMetadata {
+                email: "alice@example.com".to_string(),
+                lane_key: "plus".to_string(),
+                auth_source: "fresh_login".to_string(),
+                ..crate::v2::accounts::AccountMetadata::default()
+            },
+        };
+        let snapshot = UsageSnapshot {
+            schema_version: 2,
+            account: "alice-plus".to_string(),
+            source: "app_server_rpc".to_string(),
+            captured_at: "2026-05-04T00:00:00Z".to_string(),
+            stale: false,
+            stale_reason: None,
+            account_identity: Some(UsageAccountIdentity {
+                auth_mode: Some("chatgpt".to_string()),
+                email: Some("alice@example.com".to_string()),
+                plan_type: Some("free".to_string()),
+            }),
+            rate_limits: vec![UsageRateLimit {
+                limit_id: Some("codex".to_string()),
+                plan_type: Some("free".to_string()),
+                primary: Some(UsageRateWindow {
+                    remaining_percent: Some(100.0),
+                    ..UsageRateWindow::default()
+                }),
+                ..UsageRateLimit::default()
+            }],
+            credits: None,
+            raw_summary: None,
+            error: None,
+            fallback_error: None,
+        };
+
+        let row = usage_all_row(&account, Some(&snapshot), None);
+
+        assert_eq!(row.plan, "free");
+        assert_eq!(row.state, "quarantined:subscription_inactive");
     }
 
     #[test]
