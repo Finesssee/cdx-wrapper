@@ -75,6 +75,10 @@ window resets back to a healthy level.
 The header also shows the current suggested account from the loaded usage rows.
 Accounts at `7d 0%` are temporarily locked out for switching and recommendation
 until their displayed 7d reset time.
+If a saved paid account later reports a Free plan during live usage refresh, the
+row is immediately treated as `quarantined:subscription_inactive`; both the CLI
+and Desktop switch buttons stay disabled even before the next full account-list
+refresh.
 
 Or open the bundle:
 

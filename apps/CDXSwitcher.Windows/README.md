@@ -75,6 +75,10 @@ The account list is sorted like the macOS switcher. `Recommended` puts usable
 accounts with the best combined 5h/7d availability first. A row marked
 `7d locked` is not switchable until the weekly reset; a row marked
 `5h waiting` is not switchable until the 5h reset.
+If live usage refresh discovers that a saved Plus/Pro/Team account has fallen
+back to a Free plan, the row is treated as
+`quarantined:subscription_inactive` immediately and both the CLI and App
+buttons stay disabled.
 
 The row `CLI` button changes the wrapper CLI account under
 `%USERPROFILE%\.codex-cli`.

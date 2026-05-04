@@ -211,7 +211,7 @@ struct SwitcherView: View {
     }
 
     private var statusLine: String {
-        let usable = model.state.accounts.filter { $0.state == "usable" }.count
+        let usable = model.state.accountDisplays.filter(\.isUsable).count
         let total = model.state.accounts.count
         let desktop = model.state.desktopStatus?.desktopAppRunning == true ? "Desktop on" : "Desktop off"
         return "\(usable)/\(total) usable · \(desktop)"
@@ -282,12 +282,12 @@ private struct AccountRowView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
 
-                    Text(item.account.plan)
+                    Text(item.effectivePlan)
                         .font(.caption2)
                         .foregroundStyle(planColor)
 
                     if !item.isUsable {
-                        Text(item.account.state)
+                        Text(item.effectiveState)
                             .font(.caption2)
                             .foregroundStyle(.orange)
                             .lineLimit(1)
@@ -360,7 +360,7 @@ private struct AccountRowView: View {
     }
 
     private var planColor: Color {
-        switch item.account.plan.lowercased() {
+        switch item.effectivePlan.lowercased() {
         case "team", "business":
             return .blue
         case "plus":

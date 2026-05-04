@@ -149,11 +149,27 @@ function Usage-ForAccount {
 
 function Account-IsUsable {
     param($Account, $Usage)
-    if ($Account.state -ne 'usable') { return $false }
+    if ((Effective-State -Account $Account -Usage $Usage) -ne 'usable') { return $false }
     if ($Usage -and $Usage.error) { return $false }
     if ((Parse-Percent $Usage.five_hour_left) -le 0) { return $false }
     if ((Parse-Percent $Usage.seven_day_left) -le 0) { return $false }
     return $true
+}
+
+function Effective-State {
+    param($Account, $Usage)
+    if ($Usage -and $Usage.state) {
+        return [string]$Usage.state
+    }
+    return [string]$Account.state
+}
+
+function Effective-Plan {
+    param($Account, $Usage)
+    if ($Usage -and $Usage.plan) {
+        return [string]$Usage.plan
+    }
+    return [string]$Account.plan
 }
 
 function Usage-Score {
@@ -169,6 +185,8 @@ function Sorted-Accounts {
         [pscustomobject]@{
             Account = $account
             Usage = $usage
+            EffectiveState = Effective-State -Account $account -Usage $usage
+            EffectivePlan = Effective-Plan -Account $account -Usage $usage
             IsUsable = Account-IsUsable -Account $account -Usage $usage
             Score = Usage-Score -Usage $usage
             Five = Parse-Percent $usage.five_hour_left
@@ -230,7 +248,7 @@ function Check-UsageNotifications {
     $suggested = Suggested-Account
     $suggestedName = if ($suggested) { $suggested.Account.account } else { 'none' }
     foreach ($item in (Sorted-Accounts -Mode 'Recommended')) {
-        if ($item.Account.state -ne 'usable' -or -not $item.Usage -or $item.Usage.error) { continue }
+        if (-not $item.IsUsable -or -not $item.Usage -or $item.Usage.error) { continue }
         foreach ($window in @('5h', '7d')) {
             $remaining = if ($window -eq '5h') { Parse-Percent $item.Usage.five_hour_left } else { Parse-Percent $item.Usage.seven_day_left }
             $remainingText = if ($window -eq '5h') { $item.Usage.five_hour_left } else { $item.Usage.seven_day_left }
@@ -389,7 +407,7 @@ function Item-StatusText {
         return ($labels -join ' + ')
     }
     if (-not $Item.IsUsable) {
-        return [string]$Item.Account.state
+        return [string]$Item.EffectiveState
     }
     if ($Item.Usage -and $Item.Usage.error) {
         return 'usage error'
@@ -412,8 +430,8 @@ function Item-StatusText {
 function Item-BlockedReason {
     param($Item)
     if (-not $Item) { return 'Select an account first.' }
-    if ($Item.Account.state -ne 'usable') {
-        return "Account state is $($Item.Account.state)."
+    if ($Item.EffectiveState -ne 'usable') {
+        return "Account state is $($Item.EffectiveState)."
     }
     if ($Item.Usage -and $Item.Usage.error) {
         return Short-Text -Value $Item.Usage.error -Max 80
@@ -678,7 +696,8 @@ function Set-Message {
 }
 
 function Render-State {
-    $usableCount = @($Script:Accounts | Where-Object { $_.state -eq 'usable' }).Count
+    $sortedItems = @(Sorted-Accounts -Mode $sortCombo.SelectedItem)
+    $usableCount = @($sortedItems | Where-Object { $_.IsUsable }).Count
     $desktopOn = if ($Script:DesktopStatus -and $Script:DesktopStatus.desktop_app_running) { 'Desktop on' } else { 'Desktop off' }
     $statusLine.Text = "$usableCount/$(@($Script:Accounts).Count) usable - $desktopOn"
     $cliText = if ($Script:ActiveCliAccount) { $Script:ActiveCliAccount } else { 'unknown' }
@@ -702,7 +721,7 @@ function Render-State {
 
     $selected = Selected-AccountName
     $grid.Rows.Clear()
-    foreach ($item in (Sorted-Accounts -Mode $sortCombo.SelectedItem)) {
+    foreach ($item in $sortedItems) {
         $usage = $item.Usage
         $email = if ($item.Account.email) { [string]$item.Account.email } else { '-' }
         $status = Item-StatusText -Item $item
@@ -711,7 +730,7 @@ function Render-State {
         $desktopActive = $desktopAccount -and $desktopAccount -eq $item.Account.account
         $rowIndex = $grid.Rows.Add(
             "$($item.Account.account)`r`n$email",
-            $item.Account.plan,
+            $item.EffectivePlan,
             $status,
             $(if ($usage) { $usage.five_hour_left } else { '?' }),
             $(if ($usage) { $usage.five_hour_reset_local } else { '?' }),

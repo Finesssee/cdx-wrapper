@@ -26,6 +26,9 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
   Plus/Pro accounts as `quarantined:subscription_inactive` when Codex
   app-server reports the plan has fallen back to free, and `cdx use` verifies
   the current paid plan before activating a saved account.
+- Desktop switchers: macOS and Windows CDX Switcher rows now honor live usage
+  row state/plan data, so accounts that become Free are disabled for both CLI
+  and Desktop switching as soon as the live refresh catches them.
 
 ## [0.1.0] - 2026-05-03
 

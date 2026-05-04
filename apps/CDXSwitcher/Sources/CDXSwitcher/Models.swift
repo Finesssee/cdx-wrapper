@@ -101,16 +101,26 @@ struct AccountDisplay: Identifiable {
     let usage: UsageRow?
 
     var isUsable: Bool {
-        account.state == "usable"
+        effectiveState == "usable"
     }
 
     var isSwitchable: Bool {
         isUsable && temporaryUnavailableReason == nil
     }
 
+    var effectivePlan: String {
+        let plan = usage?.plan.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return plan.isEmpty ? account.plan : plan
+    }
+
+    var effectiveState: String {
+        let state = usage?.state.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return state.isEmpty ? account.state : state
+    }
+
     var temporaryUnavailableReason: String? {
         if !isUsable {
-            return account.state
+            return effectiveState
         }
         if usage?.error != nil {
             return "token issue"
