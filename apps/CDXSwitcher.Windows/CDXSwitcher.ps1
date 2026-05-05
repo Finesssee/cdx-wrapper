@@ -316,21 +316,15 @@ function Restart-CodexDesktop {
     Open-CodexDesktop
 }
 
-function Wait-CdxLockCommand {
-    return '$lock = Join-Path $env:USERPROFILE ''.codex-accounts\.lock''; while (Test-Path $lock) { try { $metadata = Get-Content $lock -Raw | ConvertFrom-Json; $lockPid = $metadata.pid; $lockCommand = $metadata.command } catch { $lockPid = $null; $lockCommand = $null }; if ($lockCommand -ne ''cdxusage'' -or -not $lockPid -or -not (Get-Process -Id $lockPid -ErrorAction SilentlyContinue)) { break }; Write-Host ''Waiting for cdx usage refresh to finish...''; Start-Sleep -Seconds 1 }; '
-}
-
 function Start-LoginBulk {
-    $wait = Wait-CdxLockCommand
-    Start-Process powershell.exe -ArgumentList '-NoExit', '-Command', "$wait cdx login --bulk"
+    Start-Process powershell.exe -ArgumentList '-NoExit', '-Command', 'cdx login --bulk'
 }
 
 function Start-ReauthAccount {
     param([string]$Account)
     if (-not $Account) { Set-Message 'Select an account first.' 'warn'; return }
     $quoted = "'" + ($Account -replace "'", "''") + "'"
-    $wait = Wait-CdxLockCommand
-    Start-Process powershell.exe -ArgumentList '-NoExit', '-Command', "$wait cdx login --account $quoted"
+    Start-Process powershell.exe -ArgumentList '-NoExit', '-Command', "cdx login --account $quoted"
     Set-Message "Reauth started for $Account. Refresh after login finishes." 'ok'
 }
 
