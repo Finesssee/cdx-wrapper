@@ -94,6 +94,8 @@ shape, the account is marked:
 
 Re-login the affected account with `cdx login`; a successful paid-plan login
 clears the quarantine metadata.
+Human-facing CLI and CDX Switcher surfaces should render this as
+`re-login required: run cdx login`, not as a vague token issue.
 
 `cdx list --all` shows quarantined, free-tier, and imported saved rows. `cdx use
 <account>` only activates usable native paid accounts; it refuses quarantined,

@@ -120,10 +120,10 @@ struct AccountDisplay: Identifiable {
 
     var temporaryUnavailableReason: String? {
         if !isUsable {
-            return effectiveState
+            return stateRecoveryText
         }
         if usage?.error != nil {
-            return "token issue"
+            return "re-login required"
         }
         if sevenDayExhausted {
             return "7d exhausted until \(usage?.sevenDayResetLocal ?? "reset")"
@@ -132,6 +132,16 @@ struct AccountDisplay: Identifiable {
             return "5h exhausted until \(usage?.fiveHourResetLocal ?? "reset")"
         }
         return nil
+    }
+
+    var stateRecoveryText: String {
+        if effectiveState == "quarantined:auth_expired" {
+            return "re-login required: run cdx login"
+        }
+        if effectiveState == "quarantined:subscription_inactive" {
+            return "subscription inactive"
+        }
+        return effectiveState
     }
 
     var fiveHourExhausted: Bool {

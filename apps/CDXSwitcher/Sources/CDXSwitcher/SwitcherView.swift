@@ -230,7 +230,7 @@ struct SwitcherView: View {
         if errorCount == 0 {
             return "\(prefix) · \(model.state.usageRows.count) accounts"
         }
-        return "\(prefix) · \(errorCount) token issue"
+        return "\(prefix) · \(errorCount) re-login needed"
     }
 }
 
@@ -287,7 +287,7 @@ private struct AccountRowView: View {
                         .foregroundStyle(planColor)
 
                     if !item.isUsable {
-                        Text(item.effectiveState)
+                        Text(item.stateRecoveryText)
                             .font(.caption2)
                             .foregroundStyle(.orange)
                             .lineLimit(1)
@@ -373,8 +373,12 @@ private struct AccountRowView: View {
     }
 
     private func shortError(_ error: String) -> String {
-        if error.contains("token_invalidated") || error.contains("authentication token has been invalidated") {
-            return "token invalidated, re-login needed"
+        if error.contains("token_expired")
+            || error.contains("token_invalidated")
+            || error.contains("401 Unauthorized")
+            || error.contains("authentication token has been invalidated")
+        {
+            return "re-login required: run cdx login"
         }
         return error
     }

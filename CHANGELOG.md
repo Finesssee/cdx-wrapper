@@ -32,6 +32,9 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 - Account filtering: expired or revoked saved auth detected through live usage,
   launch, `cdx use`, or `cdx app use` is now quarantined as `auth_expired`
   instead of remaining in the usable account pool.
+- UX: `auth_expired` rows now explicitly say to re-login with `cdx login` in
+  CLI health/list context and both desktop switchers instead of showing a vague
+  token issue.
 
 ## [0.1.0] - 2026-05-03
 

@@ -172,6 +172,26 @@ function Effective-Plan {
     return [string]$Account.plan
 }
 
+function State-RecoveryText {
+    param([string]$State)
+    if ($State -eq 'quarantined:auth_expired') {
+        return 're-login required: run cdx login'
+    }
+    if ($State -eq 'quarantined:subscription_inactive') {
+        return 'subscription inactive'
+    }
+    return $State
+}
+
+function Usage-ErrorText {
+    param([string]$ErrorText)
+    if (-not $ErrorText) { return '' }
+    if ($ErrorText -like '*token_expired*' -or $ErrorText -like '*token_invalidated*' -or $ErrorText -like '*401 Unauthorized*' -or $ErrorText -like '*authentication token*') {
+        return 're-login required: run cdx login'
+    }
+    return Short-Text -Value $ErrorText -Max 80
+}
+
 function Usage-Score {
     param($Usage)
     if (-not $Usage) { return 0.0 }
@@ -407,10 +427,10 @@ function Item-StatusText {
         return ($labels -join ' + ')
     }
     if (-not $Item.IsUsable) {
-        return [string]$Item.EffectiveState
+        return State-RecoveryText -State $Item.EffectiveState
     }
     if ($Item.Usage -and $Item.Usage.error) {
-        return 'usage error'
+        return 're-login needed'
     }
     if ($Item.Seven -le 0) {
         return '7d locked'
@@ -431,10 +451,10 @@ function Item-BlockedReason {
     param($Item)
     if (-not $Item) { return 'Select an account first.' }
     if ($Item.EffectiveState -ne 'usable') {
-        return "Account state is $($Item.EffectiveState)."
+        return State-RecoveryText -State $Item.EffectiveState
     }
     if ($Item.Usage -and $Item.Usage.error) {
-        return Short-Text -Value $Item.Usage.error -Max 80
+        return Usage-ErrorText -ErrorText $Item.Usage.error
     }
     if ($Item.Seven -le 0) {
         $reset = if ($Item.Usage) { $Item.Usage.seven_day_reset_local } else { 'unknown' }

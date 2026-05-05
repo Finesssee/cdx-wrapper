@@ -1171,9 +1171,9 @@ fn health_report_from_usage(usage: &UsageAllReport) -> HealthReport {
             let five = parse_percent(row.five_hour_left.as_deref());
             let seven = parse_percent(row.seven_day_left.as_deref());
             let reason = if let Some(error) = &row.error {
-                Some(error.clone())
+                Some(usage_error_recovery_message(&row.state, error))
             } else if row.state != "usable" {
-                Some(format!("not usable: {}", row.state))
+                Some(state_recovery_message(&row.state))
             } else if five.is_some_and(|value| value <= 0.0) {
                 Some(format!(
                     "5h usage exhausted; resets {}",
@@ -1229,6 +1229,29 @@ fn health_report_from_usage(usage: &UsageAllReport) -> HealthReport {
         suggested_account,
         warnings,
         rows,
+    }
+}
+
+fn state_recovery_message(state: &str) -> String {
+    match state {
+        "quarantined:auth_expired" => {
+            "re-login required: run `cdx login` for this account".to_string()
+        }
+        "quarantined:subscription_inactive" => {
+            "subscription inactive; account is not usable".to_string()
+        }
+        "quarantined:free_plan" | "free" => "free plan; account is not usable".to_string(),
+        other => format!("not usable: {other}"),
+    }
+}
+
+fn usage_error_recovery_message(state: &str, error: &str) -> String {
+    if state == "quarantined:auth_expired"
+        || cdx_wrapper::v2::launch::auth_error_is_invalidated(error)
+    {
+        "re-login required: run `cdx login` for this account".to_string()
+    } else {
+        error.to_string()
     }
 }
 
@@ -1455,12 +1478,19 @@ fn list_row(account: &Account, active: Option<&str>, touched: Option<&str>) -> L
     } else {
         "usable".to_string()
     };
+    let context = if state == "quarantined:auth_expired" {
+        "run cdx login".to_string()
+    } else if state == "quarantined:subscription_inactive" {
+        "subscription inactive".to_string()
+    } else {
+        String::new()
+    };
     ListRow {
         account: account.key.clone(),
         email: metadata.email.trim().to_string(),
         plan,
         state,
-        context: String::new(),
+        context,
         markers,
         last_plan_seen_at: metadata.last_plan_seen_at.trim().to_string(),
     }
@@ -1476,7 +1506,7 @@ fn annotate_duplicate_contexts(rows: &mut [ListRow]) {
     }
     for row in rows {
         let email = row.email.trim().to_ascii_lowercase();
-        if counts.get(&email).copied().unwrap_or(0) > 1 {
+        if counts.get(&email).copied().unwrap_or(0) > 1 && row.context.trim().is_empty() {
             row.context = row
                 .account
                 .split_once("--")
@@ -2118,7 +2148,7 @@ mod tests {
             report
                 .warnings
                 .iter()
-                .any(|warning| warning.contains("expired-plus: not usable"))
+                .any(|warning| warning.contains("expired-plus: subscription inactive"))
         );
     }
 
@@ -2151,7 +2181,7 @@ mod tests {
             report
                 .warnings
                 .iter()
-                .any(|warning| warning.contains("expired-auth: 401 Unauthorized token_expired"))
+                .any(|warning| warning.contains("expired-auth: re-login required"))
         );
     }
 
