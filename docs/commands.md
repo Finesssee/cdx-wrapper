@@ -18,8 +18,8 @@ survive across shell re-sources and stay unlinked from any shell functions.
 | `cdx login --account <account>` | override the auto-derived account label |
 | `cdx status [--json]` | non-mutating snapshot of CLI active account, Desktop active account, Codex config, account counts, lock state, and key paths |
 | `cdx config guard [--json] [--check]` | enforce file auth, `gpt-5.5`, medium reasoning, fast mode off, fast opt-out, and clear Desktop service-tier overrides |
-| `cdx usage [--json]` | lock-protected active-account structured usage snapshot with per-account cache |
-| `cdx usage --all [--json]` | check every usable account, downgrade newly free subscriptions to quarantine, print 5h/7d limits in local time, and restore the original active account |
+| `cdx usage [--json]` | active-account structured usage snapshot with per-account cache |
+| `cdx usage --all [--json]` | check every usable account through isolated temp auth homes, downgrade newly free subscriptions to quarantine, and print 5h/7d limits in local time |
 | `cdx health --all [--json]` | check every usable account, flag exhausted/error/quarantined accounts, and suggest the best next account |
 | `cdx explain <account> [--json]` | show one account's identity/workspace metadata and live 5h/7d usage when launchable |
 | `cdx <subcommand> --help` | focused help and copy-pasteable examples for that subcommand |
@@ -47,6 +47,9 @@ RPC fails. It never selects accounts and never blocks `cdx` / `cdxr` when usage
 probing fails. When a live `cdx` session already holds the lock for the same
 account, `cdx usage` reads fresh app-server limits from the active wrapper CLI auth
 instead of returning stale cache.
+`cdx usage --all` and explicit account usage do not take the global launch lock
+and do not activate saved accounts into `~/.codex-cli/auth.json`; each account is
+probed through a private temporary `CODEX_HOME`.
 
 Do not launch a second full `cdx` / `cdxr` TUI to check usage. The wrapper
 blocks that path because a second interactive Codex process can perturb shared

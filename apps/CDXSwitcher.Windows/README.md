@@ -80,9 +80,8 @@ back to a Free plan, the row is treated as
 `quarantined:subscription_inactive` immediately and both the CLI and App
 buttons stay disabled.
 If a row is `auth_expired`, the row action buttons become `Login` actions that
-wait for any active usage refresh lock, then open
-`cdx login --account <account>` in a PowerShell window. Refresh after the login
-finishes and the normal CLI/App buttons return.
+open `cdx login --account <account>` in a PowerShell window. Refresh after the
+login finishes and the normal CLI/App buttons return.
 
 The row `CLI` button changes the wrapper CLI account under
 `%USERPROFILE%\.codex-cli`.
@@ -94,4 +93,6 @@ Desktop. That warning is intentional because current Desktop builds do not
 guarantee a live auth reload.
 
 Usage refreshes once when the app opens and then every five minutes. The first
-open reads cached usage quickly, then refreshes live usage.
+open reads cached usage quickly, then refreshes live usage through isolated
+temporary auth homes so Login/Reauth and account switching are not blocked by
+the refresh.

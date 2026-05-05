@@ -66,7 +66,9 @@ The bundled app icon and menu-bar mark are generated raster assets stored in
 
 Opening the menu refreshes account and active-state data, shows cached 5h/7d
 usage when available, then loads the slower live all-account sweep in the
-background. Use `Refresh Usage` to retry the live sweep.
+background. The live sweep probes isolated temporary auth homes, so it does not
+block Login/Reauth or mutate the active CLI account. Use `Refresh Usage` to
+retry the live sweep.
 While running, the app refreshes usage about every five minutes. If a usable
 account reaches an exhausted 5h or 7d window, it plays a notification sound and
 sends a macOS notification with the reset time and the suggested next account.
@@ -80,9 +82,8 @@ row is immediately treated as `quarantined:subscription_inactive`; both the CLI
 and Desktop switch buttons stay disabled even before the next full account-list
 refresh.
 If a row is `auth_expired`, its normal CLI/Desktop actions become a Reauth
-button that waits for any active usage refresh lock, then opens
-`cdx login --account <account>` in Terminal. After login finishes, refresh the
-switcher and the normal CLI/Desktop buttons return.
+button that opens `cdx login --account <account>` in Terminal. After login
+finishes, refresh the switcher and the normal CLI/Desktop buttons return.
 
 Or open the bundle:
 

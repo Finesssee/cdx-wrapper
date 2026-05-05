@@ -41,6 +41,9 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 - Login UX: `cdx login` now waits for an active `cdxusage` refresh lock before
   failing, and macOS/Windows switcher Login/Reauth actions wait for the same
   lock before opening the native login command.
+- Usage refresh: all-account and explicit-account live usage now probe each
+  saved account through an isolated temporary `CODEX_HOME`, so usage refresh no
+  longer takes the global launch/login lock or mutates `~/.codex-cli/auth.json`.
 
 ## [0.1.0] - 2026-05-03
 

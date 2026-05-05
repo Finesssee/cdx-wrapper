@@ -11,6 +11,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use chrono::{Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::{
     Env,
@@ -154,61 +155,37 @@ pub fn probe_active_usage_live(env: &Env) -> Result<UsageSnapshot> {
 
 pub fn probe_account_usage_live(env: &Env, account: &str) -> Result<UsageSnapshot> {
     ensure_shared_codex(env)?;
-    let restore = active_account(env);
-    let result = match LaunchLock::acquire(env, account, "cdxusage") {
-        Ok(_lock) => {
-            let snapshot = capture_usage(env, account)?;
-            write_cache(env, account, &snapshot)?;
-            reconcile_account_plan_from_snapshot(env, account, &snapshot)?;
-            Ok(snapshot)
-        }
-        Err(err) => Err(err),
-    };
-    let restore_result = restore_active_account(env, restore.as_deref());
-    match (result, restore_result) {
-        (Ok(snapshot), Ok(())) => Ok(snapshot),
-        (Err(err), Ok(())) => Err(err),
-        (Ok(_), Err(err)) | (Err(_), Err(err)) => Err(err),
-    }
+    let snapshot = capture_usage_isolated(env, account)?;
+    write_cache(env, account, &snapshot)?;
+    reconcile_account_plan_from_snapshot(env, account, &snapshot)?;
+    Ok(snapshot)
 }
 
 pub fn probe_all_usage_live(env: &Env) -> Result<UsageAllReport> {
     ensure_shared_codex(env)?;
     let restore = active_account(env);
-    let result = (|| {
-        let _lock = LaunchLock::acquire(env, "usage-all", "cdxusage")?;
-        let all_accounts = discover_all(env)?;
-        let accounts = discover(env)?;
-        let mut rows = Vec::new();
-        for account in &accounts {
-            match capture_usage(env, &account.key) {
-                Ok(snapshot) => {
-                    write_cache(env, &account.key, &snapshot)?;
-                    reconcile_account_plan_from_snapshot(env, &account.key, &snapshot)?;
-                    rows.push(usage_all_row(account, Some(&snapshot), None));
-                }
-                Err(err) => rows.push(usage_all_row(account, None, Some(err.to_string()))),
+    let all_accounts = discover_all(env)?;
+    let accounts = discover(env)?;
+    let mut rows = Vec::new();
+    for account in &accounts {
+        match capture_usage_isolated(env, &account.key) {
+            Ok(snapshot) => {
+                write_cache(env, &account.key, &snapshot)?;
+                reconcile_account_plan_from_snapshot(env, &account.key, &snapshot)?;
+                rows.push(usage_all_row(account, Some(&snapshot), None));
             }
+            Err(err) => rows.push(usage_all_row(account, None, Some(err.to_string()))),
         }
-        let usable_accounts = rows.iter().filter(|row| row.state == "usable").count();
-        let total_accounts_all = discover_all(env)?.len().max(all_accounts.len());
-        Ok(UsageAllReport {
-            active_restored_to: restore.clone(),
-            total_accounts_all,
-            usable_accounts,
-            quarantined_or_nonusable: total_accounts_all.saturating_sub(usable_accounts),
-            rows,
-        })
-    })();
-    let restore_result = restore_active_account(env, restore.as_deref());
-    match (result, restore_result) {
-        (Ok(mut report), Ok(())) => {
-            report.active_restored_to = active_account(env);
-            Ok(report)
-        }
-        (Err(err), Ok(())) => Err(err),
-        (Ok(_), Err(err)) | (Err(_), Err(err)) => Err(err),
     }
+    let usable_accounts = rows.iter().filter(|row| row.state == "usable").count();
+    let total_accounts_all = discover_all(env)?.len().max(all_accounts.len());
+    Ok(UsageAllReport {
+        active_restored_to: restore,
+        total_accounts_all,
+        usable_accounts,
+        quarantined_or_nonusable: total_accounts_all.saturating_sub(usable_accounts),
+        rows,
+    })
 }
 
 pub fn probe_all_usage_cached(env: &Env) -> Result<UsageAllReport> {
@@ -266,19 +243,6 @@ fn run_usage_while_locked(env: &Env, account: &str, json: bool) -> Result<i32> {
         return Ok(0);
     }
     bail!("usage unavailable while cdx session is active");
-}
-
-fn restore_active_account(env: &Env, account: Option<&str>) -> Result<()> {
-    let Some(account_key) = account else {
-        return Ok(());
-    };
-    if let Some(account) = discover_all(env)?
-        .into_iter()
-        .find(|candidate| candidate.key == account_key)
-    {
-        activate_account(env, &account)?;
-    }
-    Ok(())
 }
 
 fn lock_belongs_to_account(env: &Env, account: &str) -> bool {
@@ -351,6 +315,98 @@ fn capture_usage(env: &Env, account_key: &str) -> Result<UsageSnapshot> {
             Ok(snapshot)
         }
     }
+}
+
+fn capture_usage_isolated(env: &Env, account_key: &str) -> Result<UsageSnapshot> {
+    let account = discover_all(env)?
+        .into_iter()
+        .find(|account| account.key == account_key)
+        .ok_or_else(|| anyhow!("active account not found: {account_key}"))?;
+    let temp_home = create_temp_usage_home(env)?;
+    let result = (|| {
+        fs::copy(&account.auth_file, temp_home.join("auth.json")).with_context(|| {
+            format!(
+                "failed to copy {} into isolated usage home",
+                account.auth_file.display()
+            )
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                temp_home.join("auth.json"),
+                fs::Permissions::from_mode(0o600),
+            )?;
+        }
+        let captured_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let report = run_app_server_usage_for_home(&temp_home)?;
+        let raw_summary = render_app_server_summary(&report);
+        Ok(UsageSnapshot {
+            schema_version: 2,
+            account: account_key.to_string(),
+            source: "app_server_rpc".to_string(),
+            captured_at,
+            stale: false,
+            stale_reason: None,
+            account_identity: report.account_identity,
+            rate_limits: report.rate_limits,
+            credits: report.credits,
+            raw_summary: Some(raw_summary),
+            error: None,
+            fallback_error: None,
+        })
+    })();
+    let cleanup = cleanup_temp_usage_home(&temp_home);
+    match (result, cleanup) {
+        (Ok(snapshot), Ok(())) => Ok(snapshot),
+        (Err(err), Ok(())) => Err(err),
+        (Ok(snapshot), Err(err)) => {
+            eprintln!(
+                "cdxusage: warning: temp usage home was left at {}: {err}",
+                temp_home.display()
+            );
+            Ok(snapshot)
+        }
+        (Err(err), Err(cleanup_err)) => {
+            eprintln!(
+                "cdxusage: warning: temp usage home was left at {}: {cleanup_err}",
+                temp_home.display()
+            );
+            Err(err)
+        }
+    }
+}
+
+fn create_temp_usage_home(env: &Env) -> Result<std::path::PathBuf> {
+    let dir = env
+        .shared_codex_dir
+        .join("tmp")
+        .join(format!("cdx-usage-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
+fn cleanup_temp_usage_home(path: &Path) -> std::io::Result<()> {
+    let mut first_error = None;
+    for _ in 0..10 {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+                thread::sleep(Duration::from_millis(250));
+            }
+        }
+    }
+    Err(first_error
+        .unwrap_or_else(|| std::io::Error::other(format!("failed to remove {}", path.display()))))
 }
 
 fn capture_current_shared_usage(env: &Env, account_key: &str) -> Result<UsageSnapshot> {
@@ -1522,5 +1578,103 @@ exit 1
         assert!(cache.contains(r#""stale": false"#) || !cache.contains(r#""stale""#));
         assert!(cache.contains(r#""remaining_percent": 99.0"#));
         assert!(cache.contains("alice@example.com"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn all_usage_uses_isolated_auth_home_without_shared_lock_or_activation() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let env = test_env("all-isolated");
+        let account_auth = env.accounts_root.join("alice/.codex/auth.json");
+        fs::create_dir_all(account_auth.parent().unwrap()).unwrap();
+        fs::write(
+            &account_auth,
+            "{\"agent_identity\":{\"account_id\":\"acct-alice\"},\"tokens\":{\"refresh_token\":\"account-token\"}}\n",
+        )
+        .unwrap();
+        fs::write(
+            env.accounts_root.join("alice/.codex-account.json"),
+            r#"{"label":"alice","email":"alice@example.com","lane_key":"team","auth_source":"fresh_login"}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(&env.shared_codex_dir).unwrap();
+        fs::write(&env.shared_auth_file, "shared-auth-should-not-change\n").unwrap();
+        fs::write(env.accounts_root.join(".active_account"), "alice\n").unwrap();
+        fs::write(
+            env.accounts_root.join(".lock"),
+            format!(
+                r#"{{
+                  "pid": {},
+                  "account": "login",
+                  "command": "cdxlogin",
+                  "started_at": "2026-05-05T00:00:00Z"
+                }}"#,
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        let seen_home = env.base_home.join("seen-home");
+        let fake_codex = env.base_home.join("fake-bin/codex");
+        write_executable(
+            &fake_codex,
+            &format!(
+                r#"#!/bin/sh
+set -eu
+printf '%s\n' "$CODEX_HOME" >> {}
+if [ ! -f "$CODEX_HOME/auth.json" ]; then
+  echo missing-isolated-auth >&2
+  exit 2
+fi
+if [ "${{CODEX_HOME}}" = "{}" ]; then
+  echo touched-shared-home >&2
+  exit 3
+fi
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{{"id":1,"result":{{}}}}' ;;
+    *'"method":"account/read"'*) printf '%s\n' '{{"id":2,"result":{{"account":{{"type":"chatgpt","email":"alice@example.com","planType":"team"}}}}}}' ;;
+    *'"method":"account/rateLimits/read"'*) printf '%s\n' '{{"id":3,"result":{{"rateLimitsByLimitId":{{"codex":{{"limitId":"codex","planType":"team","primary":{{"usedPercent":5,"windowDurationMins":300,"resetsAt":1775167629}},"secondary":{{"usedPercent":10,"windowDurationMins":10080,"resetsAt":1775500000}}}}}}}}}}' ;;
+  esac
+done
+"#,
+                seen_home.display(),
+                env.shared_codex_dir.display()
+            ),
+        );
+        let previous = std::env::var_os("REAL_CODEX_BIN");
+        unsafe {
+            std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+        }
+        let report = probe_all_usage_live(&env).unwrap();
+        match previous {
+            Some(value) => unsafe { std::env::set_var("REAL_CODEX_BIN", value) },
+            None => unsafe { std::env::remove_var("REAL_CODEX_BIN") },
+        }
+
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].account, "alice");
+        assert_eq!(report.rows[0].five_hour_left.as_deref(), Some("95%"));
+        assert_eq!(
+            fs::read_to_string(&env.shared_auth_file).unwrap(),
+            "shared-auth-should-not-change\n"
+        );
+        assert!(env.accounts_root.join(".lock").exists());
+        let seen = fs::read_to_string(seen_home).unwrap();
+        assert!(seen.contains(".codex-cli/tmp/cdx-usage-"));
+        let leftover_usage_homes = fs::read_dir(env.shared_codex_dir.join("tmp"))
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("cdx-usage-")
+            })
+            .count();
+        assert_eq!(leftover_usage_homes, 0);
     }
 }
