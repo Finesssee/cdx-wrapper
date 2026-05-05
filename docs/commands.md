@@ -121,11 +121,11 @@ semantics.
 | command | behavior |
 |---|---|
 | `cdx migrate` | one-time auth-only import from legacy `~/.codex-cdx` |
-| `cdx list [--json] [--all]` | native account list with account, email, plan, state, and active/touched markers; `--all` includes quarantined/free/imported saved accounts |
+| `cdx list [--json] [--all]` | native account list with account, email, plan, state, and active/touched markers; `--all` includes quarantined/free/auth-expired/imported saved accounts |
 | `cdx active [--json]` | native active-account printout; JSON returns the same row shape as `cdx list --json` when metadata exists |
 | `cdx use <account> [--json]` | natively activate a usable account by copying only its `auth.json` into `~/.codex-cli/auth.json`; quarantined/free/imported rows are refused |
 | `cdx explain <account> [--json]` | inspect account metadata, duplicate-email context, and live usage for one account |
-| `cdx doctor [--json] [--deep]` | textual health report / structured output, including quarantined-account count, friendly invalid-auth errors, and optional Codex Desktop readiness/usage checks |
+| `cdx doctor [--json] [--deep]` | textual health report / structured output, including quarantined/auth-expired account count, friendly invalid-auth errors, and optional Codex Desktop readiness/usage checks |
 | `cdx install` / `cdx uninstall` | shell-profile + launcher wiring |
 
 ## Repo layout

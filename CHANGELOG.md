@@ -29,6 +29,9 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 - Desktop switchers: macOS and Windows CDX Switcher rows now honor live usage
   row state/plan data, so accounts that become Free are disabled for both CLI
   and Desktop switching as soon as the live refresh catches them.
+- Account filtering: expired or revoked saved auth detected through live usage,
+  launch, `cdx use`, or `cdx app use` is now quarantined as `auth_expired`
+  instead of remaining in the usable account pool.
 
 ## [0.1.0] - 2026-05-03
 

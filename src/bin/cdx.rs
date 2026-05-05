@@ -19,8 +19,8 @@ use cdx_wrapper::v2::{
     },
     desktop, doctor,
     launch::{
-        activate_account, active_lock_metadata, ensure_shared_codex, native_codex_exists,
-        run_selected_account_codex,
+        activate_account, active_lock_metadata, auth_error_is_invalidated, ensure_shared_codex,
+        native_codex_exists, run_selected_account_codex,
     },
     usage::{
         UsageAllReport, codex_rate_limit, local_reset_time, probe_account_usage_live,
@@ -1358,12 +1358,25 @@ fn verify_account_plan_before_use(env: &Env, account: &Account) -> Result<()> {
             .with_context(|| format!("failed to copy {}", account.auth_file.display()))?;
         ensure_owner_only_file(&temp_auth)?;
 
-        let report = run_app_server_usage_for_home(&temp_home).with_context(|| {
-            format!(
-                "failed to verify Codex account subscription before activating {}",
-                account.key
-            )
-        })?;
+        let report = match run_app_server_usage_for_home(&temp_home) {
+            Ok(report) => report,
+            Err(err) => {
+                let message = err.to_string();
+                if auth_error_is_invalidated(&message) {
+                    quarantine_account(env, &account.key, "auth_expired", None)?;
+                    bail!(
+                        "saved auth for account {} is expired or revoked; quarantined until you run `cdx login` for it",
+                        account.key
+                    );
+                }
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to verify Codex account subscription before activating {}",
+                        account.key
+                    )
+                });
+            }
+        };
         let plan_type = report_plan_type(&report).ok_or_else(|| {
             anyhow::anyhow!(
                 "Codex account plan was not present in app-server account/rate-limit data; refusing to activate account {}",
@@ -2106,6 +2119,39 @@ mod tests {
                 .warnings
                 .iter()
                 .any(|warning| warning.contains("expired-plus: not usable"))
+        );
+    }
+
+    #[test]
+    fn health_report_warns_for_expired_auth_rows() {
+        let usage = UsageAllReport {
+            active_restored_to: None,
+            total_accounts_all: 1,
+            usable_accounts: 0,
+            quarantined_or_nonusable: 1,
+            rows: vec![cdx_wrapper::v2::usage::UsageAllRow {
+                account: "expired-auth".to_string(),
+                email: "expired@example.com".to_string(),
+                plan: "team".to_string(),
+                state: "quarantined:auth_expired".to_string(),
+                source: Some("status_stdin_fallback".to_string()),
+                five_hour_left: None,
+                five_hour_reset_local: None,
+                seven_day_left: None,
+                seven_day_reset_local: None,
+                error: Some("401 Unauthorized token_expired".to_string()),
+            }],
+        };
+
+        let report = health_report_from_usage(&usage);
+
+        assert_eq!(report.suggested_account, None);
+        assert!(!report.ok);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("expired-auth: 401 Unauthorized token_expired"))
         );
     }
 

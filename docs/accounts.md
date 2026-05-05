@@ -81,6 +81,20 @@ suggested as usable. Probe failures or unknown-plan results block direct
 activation/launch without quarantining, because quarantine requires Codex to
 confirm the account is actually free-tier.
 
+Auth expiry is also treated as a quarantine condition. If the app-server usage
+probe returns `401 Unauthorized`, `token_expired`, or another invalidated-auth
+shape, the account is marked:
+
+```json
+{
+  "quarantine_reason": "auth_expired",
+  "route_blocked_reason": "auth_expired"
+}
+```
+
+Re-login the affected account with `cdx login`; a successful paid-plan login
+clears the quarantine metadata.
+
 `cdx list --all` shows quarantined, free-tier, and imported saved rows. `cdx use
 <account>` only activates usable native paid accounts; it refuses quarantined,
 free-tier, and legacy-import rows instead of changing the active CLI auth.

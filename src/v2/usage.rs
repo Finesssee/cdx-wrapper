@@ -19,8 +19,8 @@ use super::{
         update_account_plan,
     },
     launch::{
-        LaunchLock, activate_account, active_lock_metadata, ensure_shared_codex,
-        reconcile_active_account_auth,
+        LaunchLock, activate_account, active_lock_metadata, auth_error_is_invalidated,
+        ensure_shared_codex, reconcile_active_account_auth,
     },
 };
 use crate::provider_env::scrub_provider_env;
@@ -385,12 +385,14 @@ fn usage_all_row(
     let plan = identity
         .and_then(|identity| identity.plan_type.clone())
         .unwrap_or_else(|| account.metadata.lane_key.trim().to_string());
+    let error = error.or_else(|| snapshot.and_then(|snapshot| snapshot.error.clone()));
+    let state = account_state_from_plan_and_error(account, &plan, error.as_deref());
     UsageAllRow {
         account: account.key.clone(),
         email: identity
             .and_then(|identity| identity.email.clone())
             .unwrap_or_else(|| account.metadata.email.trim().to_string()),
-        state: account_state_from_plan(account, &plan),
+        state,
         plan,
         source: snapshot.map(|snapshot| snapshot.source.clone()),
         five_hour_left: primary
@@ -399,7 +401,7 @@ fn usage_all_row(
         seven_day_left: secondary
             .and_then(|window| window.remaining_percent.map(render_percent_label)),
         seven_day_reset_local: secondary.and_then(local_reset_time),
-        error: error.or_else(|| snapshot.and_then(|snapshot| snapshot.error.clone())),
+        error,
     }
 }
 
@@ -429,11 +431,17 @@ pub fn local_reset_time(window: &UsageRateWindow) -> Option<String> {
         .map(|time| time.with_timezone(&Local).format("%b %d %H:%M").to_string())
 }
 
-fn account_state_from_plan(account: &Account, plan_type: &str) -> String {
+fn account_state_from_plan_and_error(
+    account: &Account,
+    plan_type: &str,
+    error: Option<&str>,
+) -> String {
     let quarantine_reason = account.metadata.quarantine_reason.trim();
     let plan = normalize_lane_key(plan_type);
     if !quarantine_reason.is_empty() {
         format!("quarantined:{quarantine_reason}")
+    } else if error.is_some_and(auth_error_is_invalidated) {
+        "quarantined:auth_expired".to_string()
     } else if plan == "free" {
         "quarantined:subscription_inactive".to_string()
     } else if !account.metadata.imported_from.trim().is_empty()
@@ -588,6 +596,14 @@ fn reconcile_account_plan_from_snapshot(
     account: &str,
     snapshot: &UsageSnapshot,
 ) -> Result<()> {
+    if snapshot
+        .error
+        .as_deref()
+        .is_some_and(auth_error_is_invalidated)
+    {
+        quarantine_account(env, account, "auth_expired", None)?;
+        return Ok(());
+    }
     let Some(plan_type) = snapshot_plan_type(snapshot) else {
         return Ok(());
     };
@@ -1359,6 +1375,43 @@ mod tests {
 
         assert_eq!(row.plan, "free");
         assert_eq!(row.state, "quarantined:subscription_inactive");
+    }
+
+    #[test]
+    fn usage_all_row_marks_expired_auth_error_as_quarantined() {
+        let account = Account {
+            key: "alice-expired".to_string(),
+            root: PathBuf::from("/tmp/alice-expired"),
+            auth_file: PathBuf::from("/tmp/alice-expired/.codex/auth.json"),
+            metadata: crate::v2::accounts::AccountMetadata {
+                email: "alice@example.com".to_string(),
+                lane_key: "team".to_string(),
+                auth_source: "fresh_login".to_string(),
+                ..crate::v2::accounts::AccountMetadata::default()
+            },
+        };
+        let snapshot = UsageSnapshot {
+            schema_version: 2,
+            account: "alice-expired".to_string(),
+            source: "status_stdin_fallback".to_string(),
+            captured_at: "2026-05-05T00:00:00Z".to_string(),
+            stale: false,
+            stale_reason: None,
+            account_identity: None,
+            rate_limits: Vec::new(),
+            credits: None,
+            raw_summary: None,
+            error: Some(
+                "GET https://chatgpt.com/backend-api/wham/usage failed: 401 Unauthorized; code: token_expired"
+                    .to_string(),
+            ),
+            fallback_error: None,
+        };
+
+        let row = usage_all_row(&account, Some(&snapshot), None);
+
+        assert_eq!(row.plan, "team");
+        assert_eq!(row.state, "quarantined:auth_expired");
     }
 
     #[test]

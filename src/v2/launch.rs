@@ -214,8 +214,16 @@ pub fn run_selected_account_codex_command(
 }
 
 fn verify_account_subscription(env: &Env, account: &str) -> Result<()> {
-    let report = run_app_server_usage_for_home(&env.shared_codex_dir)
-        .map_err(|err| anyhow!(friendly_auth_probe_error(account, &err.to_string())))?;
+    let report = match run_app_server_usage_for_home(&env.shared_codex_dir) {
+        Ok(report) => report,
+        Err(err) => {
+            let message = err.to_string();
+            if auth_error_is_invalidated(&message) {
+                quarantine_account(env, account, "auth_expired", None)?;
+            }
+            return Err(anyhow!(friendly_auth_probe_error(account, &message)));
+        }
+    };
     let plan_type = report_plan_type(&report).ok_or_else(|| {
         anyhow!("Codex account plan was not present in app-server account/rate-limit data")
     })?;
@@ -243,7 +251,7 @@ pub(crate) fn friendly_auth_probe_error(account: &str, error: &str) -> String {
     }
 }
 
-pub(crate) fn auth_error_is_invalidated(error: &str) -> bool {
+pub fn auth_error_is_invalidated(error: &str) -> bool {
     let error = error.to_ascii_lowercase();
     error.contains("token_invalidated")
         || error.contains("token has been invalidated")

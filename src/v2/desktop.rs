@@ -23,6 +23,7 @@ use super::{
     },
 };
 use crate::ensure_owner_only_file;
+use crate::v2::launch::auth_error_is_invalidated;
 
 const DESKTOP_BUNDLED_PLUGIN_IDS: &[&str] =
     &["browser-use@openai-bundled", "computer-use@openai-bundled"];
@@ -287,7 +288,21 @@ pub fn desktop_usage(env: &Env) -> Result<DesktopUsageSnapshot> {
         fs::copy(&auth, &temp_auth)
             .with_context(|| format!("failed to copy {}", auth.display()))?;
         ensure_owner_only_file(&temp_auth)?;
-        let report = run_app_server_usage_for_home_with_codex(&temp_home, &codex)?;
+        let report = match run_app_server_usage_for_home_with_codex(&temp_home, &codex) {
+            Ok(report) => report,
+            Err(err) => {
+                let message = err.to_string();
+                if auth_error_is_invalidated(&message) {
+                    if let Some(account) = account_match.account.as_deref() {
+                        quarantine_account(env, account, "auth_expired", None)?;
+                    }
+                    bail!(
+                        "Desktop saved auth is expired or revoked; run `cdx login` for the matching account"
+                    );
+                }
+                return Err(err);
+            }
+        };
         let codex_limit = report.rate_limits.iter().find(|limit| {
             limit
                 .limit_id
@@ -351,7 +366,20 @@ fn verify_saved_account_plan_for_desktop(env: &Env, account: &Account) -> Result
         fs::copy(&account.auth_file, &temp_auth)
             .with_context(|| format!("failed to copy {}", account.auth_file.display()))?;
         ensure_owner_only_file(&temp_auth)?;
-        let report = run_app_server_usage_for_home_with_codex(&temp_home, &codex)?;
+        let report = match run_app_server_usage_for_home_with_codex(&temp_home, &codex) {
+            Ok(report) => report,
+            Err(err) => {
+                let message = err.to_string();
+                if auth_error_is_invalidated(&message) {
+                    quarantine_account(env, &account.key, "auth_expired", None)?;
+                    bail!(
+                        "saved auth for account {} is expired or revoked; quarantined until you run `cdx login` for it",
+                        account.key
+                    );
+                }
+                return Err(err);
+            }
+        };
         let plan_type = report_plan_type(&report).ok_or_else(|| {
             anyhow!("Codex account plan was not present in app-server account/rate-limit data")
         })?;
