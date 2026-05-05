@@ -35,6 +35,9 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 - UX: `auth_expired` rows now explicitly say to re-login with `cdx login` in
   CLI health/list context and both desktop switchers instead of showing a vague
   token issue.
+- Desktop switchers: `auth_expired` rows now expose a Reauth/Login action that
+  opens `cdx login --account <account>` instead of leaving disabled CLI/Desktop
+  buttons on the row.
 
 ## [0.1.0] - 2026-05-03
 

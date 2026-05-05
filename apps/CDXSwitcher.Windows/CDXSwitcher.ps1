@@ -192,6 +192,11 @@ function Usage-ErrorText {
     return Short-Text -Value $ErrorText -Max 80
 }
 
+function Item-IsAuthExpired {
+    param($Item)
+    return [bool]($Item -and $Item.EffectiveState -eq 'quarantined:auth_expired')
+}
+
 function Usage-Score {
     param($Usage)
     if (-not $Usage) { return 0.0 }
@@ -313,6 +318,14 @@ function Restart-CodexDesktop {
 
 function Start-LoginBulk {
     Start-Process powershell.exe -ArgumentList '-NoExit', '-Command', 'cdx login --bulk'
+}
+
+function Start-ReauthAccount {
+    param([string]$Account)
+    if (-not $Account) { Set-Message 'Select an account first.' 'warn'; return }
+    $quoted = "'" + ($Account -replace "'", "''") + "'"
+    Start-Process powershell.exe -ArgumentList '-NoExit', '-Command', "cdx login --account $quoted"
+    Set-Message "Reauth started for $Account. Refresh after login finishes." 'ok'
 }
 
 function Invoke-SelfTest {
@@ -691,11 +704,20 @@ function Update-ActionButtons {
     $desktopAccount = Desktop-AccountName
     $desktopActive = $account -and $desktopAccount -and $desktopAccount -eq $account
     $reason = Item-BlockedReason -Item $item
+    $authExpired = Item-IsAuthExpired -Item $item
 
-    Set-ActionButtonState -Button $useCliButton -Enabled ($switchable -and (-not $cliActive)) -Text $(if ($cliActive) { 'CLI on' } else { 'CLI' }) -BackColor $panel2 -ForeColor $text
-    Set-ActionButtonState -Button $useDesktopButton -Enabled ($switchable -and (-not $desktopActive)) -Text $(if ($desktopActive) { 'App on' } else { 'Desktop' }) -BackColor $accent -ForeColor ([System.Drawing.Color]::White)
+    if ($authExpired) {
+        Set-ActionButtonState -Button $useCliButton -Enabled $true -Text 'Reauth' -BackColor $accent -ForeColor ([System.Drawing.Color]::White)
+        Set-ActionButtonState -Button $useDesktopButton -Enabled $true -Text 'Reauth' -BackColor $accent -ForeColor ([System.Drawing.Color]::White)
+    } else {
+        Set-ActionButtonState -Button $useCliButton -Enabled ($switchable -and (-not $cliActive)) -Text $(if ($cliActive) { 'CLI on' } else { 'CLI' }) -BackColor $panel2 -ForeColor $text
+        Set-ActionButtonState -Button $useDesktopButton -Enabled ($switchable -and (-not $desktopActive)) -Text $(if ($desktopActive) { 'App on' } else { 'Desktop' }) -BackColor $accent -ForeColor ([System.Drawing.Color]::White)
+    }
 
-    if ($reason) {
+    if ($authExpired) {
+        $tooltips.SetToolTip($useCliButton, 'Re-login this account with cdx login')
+        $tooltips.SetToolTip($useDesktopButton, 'Re-login this account with cdx login')
+    } elseif ($reason) {
         $tooltips.SetToolTip($useCliButton, $reason)
         $tooltips.SetToolTip($useDesktopButton, $reason)
     } else {
@@ -748,6 +770,7 @@ function Render-State {
         $desktopAccount = Desktop-AccountName
         $cliActive = $Script:ActiveCliAccount -and $Script:ActiveCliAccount -eq $item.Account.account
         $desktopActive = $desktopAccount -and $desktopAccount -eq $item.Account.account
+        $authExpired = Item-IsAuthExpired -Item $item
         $rowIndex = $grid.Rows.Add(
             "$($item.Account.account)`r`n$email",
             $item.EffectivePlan,
@@ -756,8 +779,8 @@ function Render-State {
             $(if ($usage) { $usage.five_hour_reset_local } else { '?' }),
             $(if ($usage) { $usage.seven_day_left } else { '?' }),
             $(if ($usage) { $usage.seven_day_reset_local } else { '?' }),
-            $(if ($cliActive) { 'On' } else { 'CLI' }),
-            $(if ($desktopActive) { 'On' } else { 'App' })
+            $(if ($authExpired) { 'Login' } elseif ($cliActive) { 'On' } else { 'CLI' }),
+            $(if ($authExpired) { 'Login' } elseif ($desktopActive) { 'On' } else { 'App' })
         )
         $row = $grid.Rows[$rowIndex]
         $row.Tag = $item
@@ -853,6 +876,10 @@ function Use-DesktopAccount {
 function Invoke-RowAction {
     param($Item, [string]$Target)
     if (-not $Item) { Set-Message 'Select an account first.' 'warn'; return }
+    if (Item-IsAuthExpired -Item $Item) {
+        Start-ReauthAccount -Account $Item.Account.account
+        return
+    }
     $reason = Item-BlockedReason -Item $Item
     if (-not (Item-IsSwitchable -Item $Item)) {
         if (-not $reason) { $reason = 'This account is not currently switchable.' }

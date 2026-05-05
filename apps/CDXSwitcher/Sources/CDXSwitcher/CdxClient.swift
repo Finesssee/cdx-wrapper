@@ -113,17 +113,32 @@ struct CdxClient {
         try? process.run()
     }
 
+    func reauthAccount(_ account: String) {
+        openTerminal(command: "cdx login --account \(shellQuoted(account))")
+    }
+
     func addAccounts() {
+        openTerminal(command: "cdx login --bulk")
+    }
+
+    private func openTerminal(command: String) {
+        let escaped = command
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
         let script = """
         tell application "Terminal"
           activate
-          do script "cdx login --bulk"
+          do script "\(escaped)"
         end tell
         """
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", script]
         try? process.run()
+    }
+
+    private func shellQuoted(_ value: String) -> String {
+        "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 
     private func decode<T: Decodable>(_ type: T.Type, args: [String]) async throws -> T {

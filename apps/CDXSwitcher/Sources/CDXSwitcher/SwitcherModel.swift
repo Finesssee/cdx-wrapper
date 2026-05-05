@@ -141,6 +141,11 @@ final class SwitcherModel: ObservableObject {
         }
     }
 
+    func reauth(_ account: String) {
+        client.reauthAccount(account)
+        message = "Reauth started for \(account). Refresh after login finishes."
+    }
+
     func openCodexApp() {
         client.openCodexApp()
     }

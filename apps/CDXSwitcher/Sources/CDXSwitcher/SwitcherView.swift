@@ -117,6 +117,9 @@ struct SwitcherView: View {
                         },
                         useDesktop: {
                             Task { await model.useDesktop(item.account.account) }
+                        },
+                        reauth: {
+                            model.reauth(item.account.account)
                         }
                     )
                     if item.id != model.sortedAccounts.last?.id {
@@ -264,6 +267,7 @@ private struct AccountRowView: View {
     let isLoading: Bool
     let useCli: () -> Void
     let useDesktop: () -> Void
+    let reauth: () -> Void
 
     private var isCliActive: Bool {
         activeCliAccount == item.account.account
@@ -335,6 +339,25 @@ private struct AccountRowView: View {
             )
             .frame(width: 128, alignment: .trailing)
 
+            actionButtons
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .opacity(item.isSwitchable || item.isAuthExpired ? 1 : 0.55)
+    }
+
+    @ViewBuilder
+    private var actionButtons: some View {
+        if item.isAuthExpired {
+            Button(action: reauth) {
+                Label("Reauth", systemImage: "key")
+                    .frame(width: 74, height: 22)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(isLoading)
+            .help("Re-login this account with cdx login")
+        } else {
             HStack(spacing: 6) {
                 AccountActionButton(
                     title: "CLI",
@@ -354,9 +377,6 @@ private struct AccountRowView: View {
                 )
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .opacity(item.isSwitchable ? 1 : 0.55)
     }
 
     private var planColor: Color {

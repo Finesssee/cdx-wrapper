@@ -118,6 +118,10 @@ struct AccountDisplay: Identifiable {
         return state.isEmpty ? account.state : state
     }
 
+    var isAuthExpired: Bool {
+        effectiveState == "quarantined:auth_expired"
+    }
+
     var temporaryUnavailableReason: String? {
         if !isUsable {
             return stateRecoveryText
