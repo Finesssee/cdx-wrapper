@@ -38,6 +38,9 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 - Desktop switchers: `auth_expired` rows now expose a Reauth/Login action that
   opens `cdx login --account <account>` instead of leaving disabled CLI/Desktop
   buttons on the row.
+- Login UX: `cdx login` now waits for an active `cdxusage` refresh lock before
+  failing, and macOS/Windows switcher Login/Reauth actions wait for the same
+  lock before opening the native login command.
 
 ## [0.1.0] - 2026-05-03
 

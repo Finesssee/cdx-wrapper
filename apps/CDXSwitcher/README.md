@@ -80,8 +80,9 @@ row is immediately treated as `quarantined:subscription_inactive`; both the CLI
 and Desktop switch buttons stay disabled even before the next full account-list
 refresh.
 If a row is `auth_expired`, its normal CLI/Desktop actions become a Reauth
-button that opens `cdx login --account <account>` in Terminal. After login
-finishes, refresh the switcher and the normal CLI/Desktop buttons return.
+button that waits for any active usage refresh lock, then opens
+`cdx login --account <account>` in Terminal. After login finishes, refresh the
+switcher and the normal CLI/Desktop buttons return.
 
 Or open the bundle:
 

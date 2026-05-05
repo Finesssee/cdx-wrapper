@@ -2,7 +2,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::process::Stdio;
+use std::thread;
 use std::time::Duration;
+use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
@@ -14,7 +16,7 @@ use super::{
     Env,
     accounts::{Account, AccountMetadata, validate_account_key},
     ensure_parent,
-    launch::{LaunchLock, activate_account, reconcile_active_account_auth},
+    launch::{LaunchLock, activate_account, active_lock_metadata, reconcile_active_account_auth},
     usage::{AppServerUsageReport, run_app_server_usage_for_home},
 };
 use crate::provider_env::scrub_provider_env;
@@ -59,7 +61,7 @@ pub fn run_login(env: &Env, options: LoginOptions) -> Result<LoginResult> {
     fs::create_dir_all(env.accounts_root.join(".recovered"))?;
 
     let lock_account = options.account_label.as_deref().unwrap_or("login");
-    let _lock = LaunchLock::acquire(env, lock_account, "cdxlogin")?;
+    let _lock = acquire_login_lock(env, lock_account)?;
     reconcile_active_account_auth(env)?;
 
     let temp_home = create_temp_login_home(env)?;
@@ -75,6 +77,31 @@ pub fn run_login(env: &Env, options: LoginOptions) -> Result<LoginResult> {
             Ok(result)
         }
         (Err(err), _) => Err(err),
+    }
+}
+
+fn acquire_login_lock(env: &Env, account: &str) -> Result<LaunchLock> {
+    let started = Instant::now();
+    let timeout = Duration::from_secs(90);
+    let mut printed_wait = false;
+    loop {
+        match LaunchLock::acquire(env, account, "cdxlogin") {
+            Ok(lock) => return Ok(lock),
+            Err(err) => {
+                let is_usage_probe = active_lock_metadata(env)
+                    .as_ref()
+                    .and_then(|metadata| metadata.command.as_deref())
+                    .is_some_and(|command| command == "cdxusage");
+                if !is_usage_probe || started.elapsed() >= timeout {
+                    return Err(err);
+                }
+                if !printed_wait {
+                    eprintln!("cdxlogin: waiting for active usage refresh to finish...");
+                    printed_wait = true;
+                }
+                thread::sleep(Duration::from_secs(1));
+            }
+        }
     }
 }
 

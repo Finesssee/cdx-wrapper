@@ -114,11 +114,15 @@ struct CdxClient {
     }
 
     func reauthAccount(_ account: String) {
-        openTerminal(command: "cdx login --account \(shellQuoted(account))")
+        openTerminal(command: "\(waitForCdxLockCommand())cdx login --account \(shellQuoted(account))")
     }
 
     func addAccounts() {
-        openTerminal(command: "cdx login --bulk")
+        openTerminal(command: "\(waitForCdxLockCommand())cdx login --bulk")
+    }
+
+    private func waitForCdxLockCommand() -> String {
+        #"while [ -f "$HOME/.codex-accounts/.lock" ]; do command=$(sed -n 's/.*"command"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$HOME/.codex-accounts/.lock" | head -1); pid=$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$HOME/.codex-accounts/.lock" | head -1); if [ "$command" != "cdxusage" ] || [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then break; fi; echo "Waiting for cdx usage refresh to finish..."; sleep 1; done; "#
     }
 
     private func openTerminal(command: String) {
