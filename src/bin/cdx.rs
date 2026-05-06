@@ -1376,6 +1376,12 @@ fn verify_account_plan_before_use(env: &Env, account: &Account) -> Result<()> {
     let result = (|| {
         fs::create_dir_all(&temp_home)
             .with_context(|| format!("failed to create {}", temp_home.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&temp_home, fs::Permissions::from_mode(0o700))
+                .with_context(|| format!("failed to chmod {}", temp_home.display()))?;
+        }
         let temp_auth = temp_home.join("auth.json");
         fs::copy(&account.auth_file, &temp_auth)
             .with_context(|| format!("failed to copy {}", account.auth_file.display()))?;
@@ -1433,7 +1439,14 @@ fn verify_account_plan_before_use(env: &Env, account: &Account) -> Result<()> {
             );
             Ok(())
         }
-        (Err(err), _) => Err(err),
+        (Err(err), Ok(())) => Err(err),
+        (Err(err), Err(cleanup_err)) => {
+            eprintln!(
+                "cdx use: warning: temp plan-check home was left at {}: {cleanup_err}",
+                temp_home.display()
+            );
+            Err(err)
+        }
     }
 }
 
@@ -2266,6 +2279,20 @@ exit 1
             fs::read_to_string(env.accounts_root.join("expired-plus/.codex-account.json")).unwrap();
         assert!(metadata.contains(r#""lane_key": "free""#));
         assert!(metadata.contains(r#""quarantine_reason": "subscription_inactive""#));
+        let leftover_plan_homes = fs::read_dir(dir.path().join("tmp"))
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with("cdx-use-plan-")
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        assert_eq!(leftover_plan_homes, 0);
     }
 
     #[test]
