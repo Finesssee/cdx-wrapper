@@ -6,6 +6,12 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-05-06
+
+### Fixed
+
+- macOS CDX Switcher app bundle now uses the crate release version for `CFBundleShortVersionString` and `CFBundleVersion` instead of a stale hard-coded value.
+
 ## [0.1.1] - 2026-05-06
 
 ### Added
