@@ -214,7 +214,7 @@ struct SwitcherView: View {
     }
 
     private var statusLine: String {
-        let usable = model.state.accountDisplays.filter(\.isUsable).count
+        let usable = model.state.durableUsableAccountCount
         let total = model.state.accounts.count
         let desktop = model.state.desktopStatus?.desktopAppRunning == true ? "Desktop on" : "Desktop off"
         return "\(usable)/\(total) usable · \(desktop)"

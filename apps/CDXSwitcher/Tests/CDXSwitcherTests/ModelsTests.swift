@@ -31,6 +31,7 @@ final class ModelsTests: XCTestCase {
         XCTAssertEqual(displays["expired-b"]?.isAuthExpired, true)
         XCTAssertEqual(displays["expired-a"]?.isSwitchable, false)
         XCTAssertEqual(displays["expired-b"]?.isSwitchable, false)
+        XCTAssertEqual(state.durableUsableAccountCount, 1)
     }
 
     func testUsageQuarantineAppliesWhenAccountListHasNotReloadedYet() {

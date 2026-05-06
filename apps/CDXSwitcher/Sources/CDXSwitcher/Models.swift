@@ -12,6 +12,10 @@ struct SwitcherState {
         return accounts.map { AccountDisplay(account: $0, usage: usageByAccount[$0.account]) }
     }
 
+    var durableUsableAccountCount: Int {
+        accounts.filter { $0.state.trimmingCharacters(in: .whitespacesAndNewlines) == "usable" }.count
+    }
+
     var usableAccounts: [AccountDisplay] {
         accountDisplays.sorted(by: AccountSortMode.recommended.compare)
     }
