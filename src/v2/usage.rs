@@ -172,9 +172,17 @@ pub fn probe_all_usage_live(env: &Env) -> Result<UsageAllReport> {
             Ok(snapshot) => {
                 write_cache(env, &account.key, &snapshot)?;
                 reconcile_account_plan_from_snapshot(env, &account.key, &snapshot)?;
-                rows.push(usage_all_row(account, Some(&snapshot), None));
+                let account = refreshed_account(env, account);
+                rows.push(usage_all_row(&account, Some(&snapshot), None));
             }
-            Err(err) => rows.push(usage_all_row(account, None, Some(err.to_string()))),
+            Err(err) => {
+                let error = err.to_string();
+                if auth_error_is_invalidated(&error) {
+                    quarantine_account(env, &account.key, "auth_expired", None)?;
+                }
+                let account = refreshed_account(env, account);
+                rows.push(usage_all_row(&account, None, Some(error)));
+            }
         }
     }
     let usable_accounts = rows.iter().filter(|row| row.state == "usable").count();
@@ -186,6 +194,17 @@ pub fn probe_all_usage_live(env: &Env) -> Result<UsageAllReport> {
         quarantined_or_nonusable: total_accounts_all.saturating_sub(usable_accounts),
         rows,
     })
+}
+
+fn refreshed_account(env: &Env, account: &Account) -> Account {
+    discover_all(env)
+        .ok()
+        .and_then(|accounts| {
+            accounts
+                .into_iter()
+                .find(|candidate| candidate.key == account.key)
+        })
+        .unwrap_or_else(|| account.clone())
 }
 
 pub fn probe_all_usage_cached(env: &Env) -> Result<UsageAllReport> {
@@ -1676,5 +1695,78 @@ done
             })
             .count();
         assert_eq!(leftover_usage_homes, 0);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn all_usage_rows_reflect_quarantine_created_during_refresh() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let env = test_env("all-refresh-quarantine");
+        for account in ["expired-a", "expired-b"] {
+            let account_auth = env.accounts_root.join(account).join(".codex/auth.json");
+            fs::create_dir_all(account_auth.parent().unwrap()).unwrap();
+            fs::write(
+                &account_auth,
+                format!(
+                    "{{\"agent_identity\":{{\"account_id\":\"acct-{account}\"}},\"tokens\":{{\"refresh_token\":\"token\"}}}}\n"
+                ),
+            )
+            .unwrap();
+            fs::write(
+                env.accounts_root.join(account).join(".codex-account.json"),
+                format!(
+                    r#"{{"label":"{account}","email":"{account}@example.com","lane_key":"team","auth_source":"fresh_login"}}"#
+                ),
+            )
+            .unwrap();
+        }
+        fs::create_dir_all(&env.shared_codex_dir).unwrap();
+        let fake_codex = env.base_home.join("fake-bin/codex");
+        write_executable(
+            &fake_codex,
+            r#"#!/bin/sh
+set -eu
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+    *'"method":"account/read"'*) printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt","email":"expired@example.com","planType":"team"}}}' ;;
+    *'"method":"account/rateLimits/read"'*) printf '%s\n' '{"id":3,"error":{"message":"GET https://chatgpt.com/backend-api/wham/usage failed: 401 Unauthorized; code: token_expired"}}' ;;
+  esac
+done
+"#,
+        );
+        let previous = std::env::var_os("REAL_CODEX_BIN");
+        unsafe {
+            std::env::set_var("REAL_CODEX_BIN", &fake_codex);
+        }
+        let report = probe_all_usage_live(&env).unwrap();
+        match previous {
+            Some(value) => unsafe { std::env::set_var("REAL_CODEX_BIN", value) },
+            None => unsafe { std::env::remove_var("REAL_CODEX_BIN") },
+        }
+
+        assert_eq!(report.rows.len(), 2);
+        assert!(
+            report
+                .rows
+                .iter()
+                .all(|row| row.state == "quarantined:auth_expired"),
+            "{:?}",
+            report.rows
+        );
+        for account in ["expired-a", "expired-b"] {
+            let metadata =
+                fs::read_to_string(env.accounts_root.join(account).join(".codex-account.json"))
+                    .unwrap();
+            let metadata: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+            assert_eq!(
+                metadata
+                    .get("quarantine_reason")
+                    .and_then(serde_json::Value::as_str),
+                Some("auth_expired")
+            );
+        }
     }
 }
