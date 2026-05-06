@@ -6,6 +6,12 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-05-06
+
+### Fixed
+
+- CDX Switcher now reloads the base account list after live usage refreshes, so accounts quarantined during the refresh stay visible as Reauth/free-plan rows instead of snapping back to normal from stale in-memory account state.
+
 ## [0.1.3] - 2026-05-06
 
 ### Fixed

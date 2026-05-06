@@ -832,6 +832,7 @@ function Refresh-LiveUsage {
     try {
         Set-Message 'Refreshing live usage...'
         Load-LiveUsage
+        Load-BaseState
         Render-State
         Check-UsageNotifications
         Set-Message "Usage updated $(Get-Date -Format 'HH:mm')" 'ok'

@@ -14,6 +14,11 @@ let package = Package(
         .executableTarget(
             name: "CDXSwitcher",
             path: "Sources/CDXSwitcher"
+        ),
+        .testTarget(
+            name: "CDXSwitcherTests",
+            dependencies: ["CDXSwitcher"],
+            path: "Tests/CDXSwitcherTests"
         )
     ]
 )

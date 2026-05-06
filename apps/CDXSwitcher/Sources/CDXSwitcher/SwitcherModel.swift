@@ -100,12 +100,13 @@ final class SwitcherModel: ObservableObject {
         }
         do {
             let rows = try await client.usageRows()
+            let base = try await client.loadBaseState()
             state = SwitcherState(
-                accounts: state.accounts,
+                accounts: base.accounts,
                 usageRows: rows,
-                activeCliAccount: state.activeCliAccount,
-                desktopUsage: state.desktopUsage,
-                desktopStatus: state.desktopStatus
+                activeCliAccount: base.activeCliAccount,
+                desktopUsage: base.desktopUsage,
+                desktopStatus: base.desktopStatus
             )
             lastUsageUpdatedAt = Date()
             if updateMessage {
