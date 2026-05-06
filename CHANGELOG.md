@@ -6,6 +6,8 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-05-06
+
 ### Added
 
 - Windows app: add `apps/CDXSwitcher.Windows`, a WinForms CDX Switcher that

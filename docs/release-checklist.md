@@ -28,7 +28,7 @@ cdx doctor
 cdx doctor --deep
 cdx list
 cdx usage --cached
-cdx health --all --cached
+cdx health --all
 cdx app status --json
 ```
 
