@@ -158,10 +158,14 @@ function Account-IsUsable {
 
 function Effective-State {
     param($Account, $Usage)
+    $accountState = [string]$Account.state
+    if ($accountState -like 'quarantined:*' -or $accountState -eq 'free' -or $accountState -eq 'imported') {
+        return $accountState
+    }
     if ($Usage -and $Usage.state) {
         return [string]$Usage.state
     }
-    return [string]$Account.state
+    return $accountState
 }
 
 function Effective-Plan {

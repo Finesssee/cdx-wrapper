@@ -114,8 +114,16 @@ struct AccountDisplay: Identifiable {
     }
 
     var effectiveState: String {
+        let accountState = account.state.trimmingCharacters(in: .whitespacesAndNewlines)
+        if AccountDisplay.accountStateShouldWin(accountState) {
+            return accountState
+        }
         let state = usage?.state.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return state.isEmpty ? account.state : state
+        return state.isEmpty ? accountState : state
+    }
+
+    private static func accountStateShouldWin(_ state: String) -> Bool {
+        state.hasPrefix("quarantined:") || state == "free" || state == "imported"
     }
 
     var isAuthExpired: Bool {

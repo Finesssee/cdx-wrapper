@@ -6,6 +6,12 @@ All notable changes to `cdx-wrapper` are documented here. This project adheres t
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-05-06
+
+### Fixed
+
+- CDX Switcher now keeps account-level quarantines such as `auth_expired` authoritative over stale cached usage rows, so rows keep showing Reauth until a successful login clears the quarantine.
+
 ## [0.1.2] - 2026-05-06
 
 ### Fixed
