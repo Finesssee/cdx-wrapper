@@ -44,12 +44,52 @@ final class ModelsTests: XCTestCase {
         XCTAssertEqual(display.isAuthExpired, true)
         XCTAssertEqual(display.isSwitchable, false)
     }
+
+    func testDuplicateUsableLabelsShareCanonicalUsageRow() {
+        let state = SwitcherState(
+            accounts: [
+                account("chatgpt-com-p2063", email: "chatgpt.com.p2063@southernwind.xyz", state: "usable"),
+                account(
+                    "chatgpt-com-p2063--team-personal-org-5edxe",
+                    email: "chatgpt.com.p2063@southernwind.xyz",
+                    state: "usable"
+                )
+            ],
+            usageRows: [
+                usage(
+                    "chatgpt-com-p2063--team-personal-org-5edxe",
+                    email: "chatgpt.com.p2063@southernwind.xyz",
+                    state: "usable"
+                )
+            ],
+            activeCliAccount: nil,
+            desktopUsage: nil,
+            desktopStatus: nil
+        )
+
+        let displays = Dictionary(uniqueKeysWithValues: state.accountDisplays.map { ($0.account.account, $0) })
+
+        XCTAssertEqual(displays["chatgpt-com-p2063"]?.usage?.fiveHourLeft, "100%")
+        XCTAssertEqual(
+            displays["chatgpt-com-p2063"]?.usage?.account,
+            "chatgpt-com-p2063--team-personal-org-5edxe"
+        )
+        XCTAssertEqual(
+            displays["chatgpt-com-p2063--team-personal-org-5edxe"]?.usage?.account,
+            "chatgpt-com-p2063--team-personal-org-5edxe"
+        )
+    }
 }
 
-private func account(_ name: String, plan: String = "team", state: String) -> AccountRow {
+private func account(
+    _ name: String,
+    email: String? = nil,
+    plan: String = "team",
+    state: String
+) -> AccountRow {
     AccountRow(
         account: name,
-        email: "\(name)@example.com",
+        email: email ?? "\(name)@example.com",
         plan: plan,
         state: state,
         context: nil,
@@ -58,10 +98,15 @@ private func account(_ name: String, plan: String = "team", state: String) -> Ac
     )
 }
 
-private func usage(_ name: String, plan: String = "team", state: String) -> UsageRow {
+private func usage(
+    _ name: String,
+    email: String? = nil,
+    plan: String = "team",
+    state: String
+) -> UsageRow {
     UsageRow(
         account: name,
-        email: "\(name)@example.com",
+        email: email ?? "\(name)@example.com",
         plan: plan,
         state: state,
         source: "test",

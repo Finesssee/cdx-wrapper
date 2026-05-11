@@ -9,7 +9,14 @@ struct SwitcherState {
 
     var accountDisplays: [AccountDisplay] {
         let usageByAccount = Dictionary(uniqueKeysWithValues: usageRows.map { ($0.account, $0) })
-        return accounts.map { AccountDisplay(account: $0, usage: usageByAccount[$0.account]) }
+        let usageByLane = Dictionary(grouping: usageRows, by: { $0.laneKey })
+        return accounts.map { account in
+            AccountDisplay(
+                account: account,
+                usage: usageByAccount[account.account]
+                    ?? fallbackUsage(for: account, usageByLane: usageByLane)
+            )
+        }
     }
 
     var durableUsableAccountCount: Int {
@@ -34,6 +41,20 @@ struct SwitcherState {
             if display.usage?.error != nil { return true }
             return display.fiveHourRemaining <= 0 || display.sevenDayRemaining <= 0
         }
+    }
+
+    private func fallbackUsage(for account: AccountRow, usageByLane: [String: [UsageRow]]) -> UsageRow? {
+        guard account.state.trimmingCharacters(in: .whitespacesAndNewlines) == "usable" else {
+            return nil
+        }
+        return usageByLane[account.laneKey]?
+            .filter { $0.error == nil }
+            .sorted { left, right in
+                left.account.count == right.account.count
+                    ? left.account.localizedCaseInsensitiveCompare(right.account) == .orderedAscending
+                    : left.account.count > right.account.count
+            }
+            .first
     }
 }
 
@@ -247,6 +268,14 @@ struct AccountRow: Codable, Identifiable {
         case markers
         case lastPlanSeenAt = "last_plan_seen_at"
     }
+
+    var laneKey: String {
+        [
+            email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            plan.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        ].joined(separator: "|")
+    }
 }
 
 struct UsageAllReport: Codable {
@@ -288,6 +317,14 @@ struct UsageRow: Codable {
         case sevenDayLeft = "seven_day_left"
         case sevenDayResetLocal = "seven_day_reset_local"
         case error
+    }
+
+    var laneKey: String {
+        [
+            email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            plan.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        ].joined(separator: "|")
     }
 }
 
