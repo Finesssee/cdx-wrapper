@@ -1,8 +1,10 @@
 # Command reference
 
 The shell surface is organized around `cdx*` for Codex.
-Installed launchers are real executables generated from Rust — they
-survive across shell re-sources and stay unlinked from any shell functions.
+Installed launchers are generated from Rust and point at stable binary copies
+under `~/.local/share/cdx-wrapper/bin` by default. They survive across shell
+re-sources, stay unlinked from any shell functions, and do not depend on the
+repo `target/` directory remaining present after install.
 
 ## Codex launchers
 

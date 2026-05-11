@@ -55,7 +55,10 @@ Env overrides: `CDX_WRAPPER_BIN_DIR`, `CDX_WRAPPER_RC_FILE`,
 
 Installed `cdx*` launchers are generated from Rust rather than symlinked from
 the repo Bash scripts, so they travel cleanly across machines and never get
-stuck behind stale in-memory shell functions.
+stuck behind stale in-memory shell functions. The compiled binaries are copied
+to `~/.local/share/cdx-wrapper/bin` by default and the launchers point there,
+so cleanup of the repo `target/` directory does not break installed tools or
+CDXSwitcher.
 
 ## Shell support
 

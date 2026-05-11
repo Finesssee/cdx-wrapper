@@ -67,6 +67,8 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
     let target = resolve_install_target(env, args)?;
     let bin_dir = target.bin_dir.clone();
     fs::create_dir_all(&bin_dir)?;
+    let installed_bin_dir = share_dir_for(&bin_dir).join("bin");
+    fs::create_dir_all(&installed_bin_dir)?;
 
     let cdx_bin = repo_root
         .join("target")
@@ -88,11 +90,23 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
         .join("target")
         .join("release")
         .join(binary_name("codex-account"));
+    let installed_cdx_bin =
+        install_binary_copy(&cdx_bin, &installed_bin_dir.join(binary_name("cdx")))?;
+    let installed_cdxr_bin =
+        install_binary_copy(&cdxr_bin, &installed_bin_dir.join(binary_name("cdxr")))?;
+    let installed_cdxlogin_bin = install_binary_copy(
+        &cdxlogin_bin,
+        &installed_bin_dir.join(binary_name("cdxlogin")),
+    )?;
+    let installed_cdxusage_bin = install_binary_copy(
+        &cdxusage_bin,
+        &installed_bin_dir.join(binary_name("cdxusage")),
+    )?;
+    let installed_codex_account_bin = install_binary_copy(
+        &codex_account_bin,
+        &installed_bin_dir.join(binary_name("codex-account")),
+    )?;
 
-    link_or_copy(&cdx_bin, &bin_dir.join(binary_name("cdx")))?;
-    link_or_copy(&cdxr_bin, &bin_dir.join(binary_name("cdxr")))?;
-    link_or_copy(&cdxlogin_bin, &bin_dir.join(binary_name("cdxlogin")))?;
-    link_or_copy(&cdxusage_bin, &bin_dir.join(binary_name("cdxusage")))?;
     for legacy_name in [
         "codex-account",
         "codex-auth",
@@ -105,11 +119,11 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
 
     install_frontdoor_shims(
         &bin_dir,
-        &cdx_bin,
-        &cdxr_bin,
-        &cdxlogin_bin,
-        &cdxusage_bin,
-        &codex_account_bin,
+        &installed_cdx_bin,
+        &installed_cdxr_bin,
+        &installed_cdxlogin_bin,
+        &installed_cdxusage_bin,
+        &installed_codex_account_bin,
     )?;
 
     if let Some(rc_file) = &target.profile {
@@ -120,29 +134,17 @@ pub(super) fn install(env: &Env, args: &InstallArgs) -> Result<()> {
             fs::File::create(rc_file)?;
         }
 
-        let block = render_shell_block(target.shell, &bin_dir, &codex_account_bin);
+        let block = render_shell_block(target.shell, &bin_dir, &installed_codex_account_bin);
         update_rc_block(rc_file, &block)?;
     }
 
+    println!("Installed binary: {}", installed_cdx_bin.display());
+    println!("Installed binary: {}", installed_cdxr_bin.display());
+    println!("Installed binary: {}", installed_cdxlogin_bin.display());
+    println!("Installed binary: {}", installed_cdxusage_bin.display());
     println!(
-        "Linked wrapper: {} -> {}",
-        bin_dir.join(binary_name("cdx")).display(),
-        cdx_bin.display()
-    );
-    println!(
-        "Linked wrapper: {} -> {}",
-        bin_dir.join(binary_name("cdxr")).display(),
-        cdxr_bin.display()
-    );
-    println!(
-        "Linked wrapper: {} -> {}",
-        bin_dir.join(binary_name("cdxlogin")).display(),
-        cdxlogin_bin.display()
-    );
-    println!(
-        "Linked wrapper: {} -> {}",
-        bin_dir.join(binary_name("cdxusage")).display(),
-        cdxusage_bin.display()
+        "Installed binary: {}",
+        installed_codex_account_bin.display()
     );
     println!(
         "Installed launcher: {}",
@@ -620,22 +622,25 @@ pub(super) fn remove_block(existing: &str) -> String {
     }
 }
 
-#[cfg(unix)]
-pub(super) fn link_or_copy(src: &Path, dst: &Path) -> Result<()> {
-    use std::os::unix::fs::symlink;
-
-    remove_path_if_exists(dst)?;
-    symlink(src, dst)
-        .with_context(|| format!("failed to link {} -> {}", dst.display(), src.display()))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-pub(super) fn link_or_copy(src: &Path, dst: &Path) -> Result<()> {
+pub(super) fn install_binary_copy(src: &Path, dst: &Path) -> Result<PathBuf> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
     remove_path_if_exists(dst)?;
     fs::copy(src, dst)
         .with_context(|| format!("failed to copy {} -> {}", src.display(), dst.display()))?;
-    Ok(())
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut perms = fs::metadata(dst)
+            .with_context(|| format!("failed to stat {}", dst.display()))?
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(dst, perms)
+            .with_context(|| format!("failed to chmod {}", dst.display()))?;
+    }
+    Ok(dst.to_path_buf())
 }
 
 pub(super) fn remove_path_if_exists(path: &Path) -> Result<()> {

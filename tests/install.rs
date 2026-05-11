@@ -106,8 +106,16 @@ fn install_creates_launchers_and_profile_block() {
             "cdxusage launcher must not recursively exec itself:\n{usage_launcher}"
         );
         assert!(
-            usage_launcher.contains("target/release/cdxusage"),
-            "cdxusage launcher should point at the built Rust binary:\n{usage_launcher}"
+            usage_launcher.contains("share/cdx-wrapper/bin/cdxusage"),
+            "cdxusage launcher should point at the stable installed binary copy:\n{usage_launcher}"
+        );
+        assert!(
+            bin_dir
+                .parent()
+                .unwrap()
+                .join("share/cdx-wrapper/bin/cdxusage")
+                .exists(),
+            "stable cdxusage binary copy should exist"
         );
     }
 
