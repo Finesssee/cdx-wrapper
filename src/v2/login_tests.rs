@@ -154,6 +154,75 @@ fn same_login_identity_distinguishes_conflicting_account_ids() {
 }
 
 #[test]
+fn auth_expired_reauth_allows_same_email_workspace_with_rotated_account_id() {
+    let existing = auth_identity(&auth_with_workspace(
+        "chatgpt.com.p2063@southernwind.xyz",
+        "acct-old",
+        "user-same",
+        "org:org-alpha",
+        "Personal",
+    ));
+    let fresh = auth_identity(&auth_with_workspace(
+        "chatgpt.com.p2063@southernwind.xyz",
+        "acct-new",
+        "user-same",
+        "org:org-alpha",
+        "Personal",
+    ));
+    let metadata = AccountMetadata {
+        email: "chatgpt.com.p2063@southernwind.xyz".to_string(),
+        lane_key: "team".to_string(),
+        workspace_key: "org:org-alpha".to_string(),
+        quarantine_reason: "auth_expired".to_string(),
+        ..AccountMetadata::default()
+    };
+    let plan = LoginPlan {
+        plan_type: "team".to_string(),
+        lane_key: "team".to_string(),
+        email: Some("chatgpt.com.p2063@southernwind.xyz".to_string()),
+    };
+
+    assert!(!same_login_identity(&existing, &fresh));
+    assert!(auth_expired_reauth_matches(
+        &existing, &fresh, &metadata, &plan
+    ));
+}
+
+#[test]
+fn auth_expired_reauth_rejects_different_workspace() {
+    let existing = auth_identity(&auth_with_workspace(
+        "chatgpt.com.p2063@southernwind.xyz",
+        "acct-old",
+        "user-same",
+        "org:org-alpha",
+        "Personal",
+    ));
+    let fresh = auth_identity(&auth_with_workspace(
+        "chatgpt.com.p2063@southernwind.xyz",
+        "acct-new",
+        "user-same",
+        "org:org-beta",
+        "Work",
+    ));
+    let metadata = AccountMetadata {
+        email: "chatgpt.com.p2063@southernwind.xyz".to_string(),
+        lane_key: "team".to_string(),
+        workspace_key: "org:org-alpha".to_string(),
+        quarantine_reason: "auth_expired".to_string(),
+        ..AccountMetadata::default()
+    };
+    let plan = LoginPlan {
+        plan_type: "team".to_string(),
+        lane_key: "team".to_string(),
+        email: Some("chatgpt.com.p2063@southernwind.xyz".to_string()),
+    };
+
+    assert!(!auth_expired_reauth_matches(
+        &existing, &fresh, &metadata, &plan
+    ));
+}
+
+#[test]
 fn resolve_account_label_scopes_auto_collision_by_workspace() {
     let env = test_env("workspace-collision");
     let base_auth = auth_with_workspace(

@@ -154,9 +154,15 @@ fn run_login_capture(env: &Env, temp_home: &Path, options: &LoginOptions) -> Res
         let existing_json: Value = serde_json::from_slice(&existing_bytes)
             .with_context(|| format!("failed to parse {}", account_auth.display()))?;
         let existing_identity = auth_identity(&existing_json);
-        if !same_login_identity(&existing_identity, &identity) && !options.replace {
+        let metadata = read_login_metadata(&metadata_file);
+        let is_matching_reauth = options.account_label.is_some()
+            && auth_expired_reauth_matches(&existing_identity, &identity, &metadata, &plan);
+        if !same_login_identity(&existing_identity, &identity)
+            && !is_matching_reauth
+            && !options.replace
+        {
             bail!(
-                "account {label} already exists with a different identity; pass --replace to overwrite it"
+                "account {label} already exists with a different identity; pass --replace to overwrite it, or run cdx login without --account so cdx can derive the correct workspace label"
             );
         }
         backup_existing_auth(&account_auth)?;
@@ -807,6 +813,58 @@ fn same_login_identity(left: &AuthIdentity, right: &AuthIdentity) -> bool {
         }
     }
     left.fingerprint == right.fingerprint
+}
+
+fn auth_expired_reauth_matches(
+    existing: &AuthIdentity,
+    fresh: &AuthIdentity,
+    metadata: &AccountMetadata,
+    plan: &LoginPlan,
+) -> bool {
+    if metadata.quarantine_reason != "auth_expired" || plan.lane_key == "free" {
+        return false;
+    }
+    let existing_email = existing
+        .email
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&metadata.email);
+    let fresh_email = fresh
+        .email
+        .as_deref()
+        .or(plan.email.as_deref())
+        .unwrap_or_default();
+    if existing_email.is_empty() || !existing_email.eq_ignore_ascii_case(fresh_email) {
+        return false;
+    }
+    if !metadata.lane_key.is_empty() && metadata.lane_key != plan.lane_key {
+        return false;
+    }
+    if let (Some(left_user), Some(right_user)) = (&existing.chatgpt_user_id, &fresh.chatgpt_user_id)
+        && left_user != right_user
+    {
+        return false;
+    }
+    let existing_workspace = existing
+        .workspace_key
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&metadata.workspace_key);
+    let fresh_workspace = fresh.workspace_key.as_deref().unwrap_or_default();
+    if !existing_workspace.is_empty()
+        && !fresh_workspace.is_empty()
+        && existing_workspace != fresh_workspace
+    {
+        return false;
+    }
+    true
+}
+
+fn read_login_metadata(path: &Path) -> AccountMetadata {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<AccountMetadata>(&text).ok())
+        .unwrap_or_default()
 }
 
 fn resolve_account_label(
