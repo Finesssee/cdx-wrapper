@@ -249,7 +249,7 @@ pub(super) fn install_frontdoor_shims(
                     cdxlogin_bin,
                     cdxusage_bin,
                     codex_account_bin,
-                ),
+                )?,
             )?;
             write_text_file(
                 &bin_dir.join(format!("{name}.ps1")),
@@ -260,7 +260,7 @@ pub(super) fn install_frontdoor_shims(
                     cdxlogin_bin,
                     cdxusage_bin,
                     codex_account_bin,
-                ),
+                )?,
             )?;
         }
     }
@@ -277,7 +277,7 @@ pub(super) fn install_frontdoor_shims(
                     cdxlogin_bin,
                     cdxusage_bin,
                     codex_account_bin,
-                ),
+                )?,
             )?;
         }
     }
@@ -293,8 +293,8 @@ pub(super) fn render_posix_launcher(
     cdxlogin_bin: &Path,
     cdxusage_bin: &Path,
     codex_account_bin: &Path,
-) -> String {
-    match name {
+) -> Result<String> {
+    Ok(match name {
         "cdx" => {
             let cdx = shell_double_quote(cdx_bin);
             let codex_account = shell_double_quote(codex_account_bin);
@@ -310,13 +310,13 @@ pub(super) fn render_posix_launcher(
         }
         _ => {
             let spec = simple_frontdoor_shim(name)
-                .unwrap_or_else(|| panic!("unsupported launcher {name}"));
+                .ok_or_else(|| anyhow!("unsupported launcher {name}"))?;
             render_simple_posix_launcher(
                 spec,
                 frontdoor_binary_path(spec.binary, cdxlogin_bin, cdxusage_bin),
             )
         }
-    }
+    })
 }
 
 #[cfg(windows)]
@@ -335,8 +335,8 @@ pub(super) fn render_cmd_launcher(
     cdxlogin_bin: &Path,
     cdxusage_bin: &Path,
     codex_account_bin: &Path,
-) -> String {
-    match name {
+) -> Result<String> {
+    Ok(match name {
         "cdx" => {
             let cdx = launcher_path(cdx_bin);
             let codex_account = launcher_path(codex_account_bin);
@@ -352,13 +352,13 @@ pub(super) fn render_cmd_launcher(
         }
         _ => {
             let spec = simple_frontdoor_shim(name)
-                .unwrap_or_else(|| panic!("unsupported launcher {name}"));
+                .ok_or_else(|| anyhow!("unsupported launcher {name}"))?;
             render_simple_cmd_launcher(
                 spec,
                 frontdoor_binary_path(spec.binary, cdxlogin_bin, cdxusage_bin),
             )
         }
-    }
+    })
 }
 
 #[cfg(windows)]
@@ -369,8 +369,8 @@ pub(super) fn render_powershell_launcher(
     cdxlogin_bin: &Path,
     cdxusage_bin: &Path,
     codex_account_bin: &Path,
-) -> String {
-    match name {
+) -> Result<String> {
+    Ok(match name {
         "cdx" => {
             let cdx = powershell_quote_text(&launcher_path(cdx_bin));
             let codex_account = powershell_quote_text(&launcher_path(codex_account_bin));
@@ -386,13 +386,13 @@ pub(super) fn render_powershell_launcher(
         }
         _ => {
             let spec = simple_frontdoor_shim(name)
-                .unwrap_or_else(|| panic!("unsupported launcher {name}"));
+                .ok_or_else(|| anyhow!("unsupported launcher {name}"))?;
             render_simple_powershell_launcher(
                 spec,
                 frontdoor_binary_path(spec.binary, cdxlogin_bin, cdxusage_bin),
             )
         }
-    }
+    })
 }
 
 pub(super) fn all_frontdoor_shim_names() -> Vec<&'static str> {
@@ -515,11 +515,7 @@ pub(super) fn frontdoor_launcher_paths(bin_dir: &Path) -> Vec<PathBuf> {
 pub(super) fn frontdoor_launcher_name(name: &str) -> String {
     #[cfg(windows)]
     {
-        match name {
-            "cdx" => "cdx.cmd".to_string(),
-            "cdxr" => "cdxr.cmd".to_string(),
-            other => panic!("unsupported launcher {other}"),
-        }
+        format!("{name}.cmd")
     }
     #[cfg(not(windows))]
     {

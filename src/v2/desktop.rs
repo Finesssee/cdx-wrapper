@@ -1106,7 +1106,7 @@ fn cleanup_temp_desktop_probe_home(path: &Path) -> std::io::Result<()> {
             }
         }
     }
-    Err(first_error.expect("cleanup loop always records an error before retrying"))
+    Err(first_error.unwrap_or_else(|| std::io::Error::other("cleanup retry loop did not run")))
 }
 
 #[cfg(not(windows))]

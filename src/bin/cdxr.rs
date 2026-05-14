@@ -8,7 +8,7 @@ use cdx_wrapper::v2::{
     Env,
     accounts::{Account, discover},
     launch::{ensure_shared_codex, native_codex_exists, run_selected_account_codex_command},
-    sessions::resolve_target,
+    sessions::{is_full_session_id, resolve_target},
 };
 
 fn main() -> Result<()> {
@@ -114,12 +114,6 @@ fn resolve_resume_args(env: &Env, raw_args: Vec<String>) -> Result<Vec<String>> 
     let mut out = vec![resolved];
     out.extend_from_slice(&raw_args[1..]);
     Ok(out)
-}
-
-fn is_full_session_id(target: &str) -> bool {
-    regex::Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-        .expect("valid full session id regex")
-        .is_match(target)
 }
 
 fn select_account<'a>(

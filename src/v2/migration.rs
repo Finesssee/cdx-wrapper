@@ -230,13 +230,14 @@ fn conflict_label(env: &Env, label: &str) -> String {
     if !account_auth_file(env, &base).exists() {
         return base;
     }
-    for index in 2.. {
+    let mut index = 2usize;
+    loop {
         let candidate = format!("{base}-{index}");
         if !account_auth_file(env, &candidate).exists() {
             return candidate;
         }
+        index = index.saturating_add(1);
     }
-    unreachable!()
 }
 
 fn account_auth_file(env: &Env, label: &str) -> PathBuf {

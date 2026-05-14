@@ -151,7 +151,7 @@ fn dedupe_accounts(accounts: Vec<Account>) -> Vec<Account> {
         }
     }
 
-    visible.extend(grouped.into_values().map(choose_account));
+    visible.extend(grouped.into_values().filter_map(choose_account));
     visible.sort_by(|a, b| a.key.cmp(&b.key));
     prune_unscoped_accounts(visible)
 }
@@ -179,7 +179,7 @@ fn canonicalize_native_accounts(
     visible.extend(
         grouped
             .into_values()
-            .map(|group| choose_canonical_lane_account(group, fresh_probes)),
+            .filter_map(|group| choose_canonical_lane_account(group, fresh_probes)),
     );
     visible.sort_by(|a, b| a.key.cmp(&b.key));
     visible
@@ -188,13 +188,10 @@ fn canonicalize_native_accounts(
 fn choose_canonical_lane_account(
     group: Vec<Account>,
     fresh_probes: &BTreeMap<String, AppServerProbeRecord>,
-) -> Account {
-    group
-        .into_iter()
-        .max_by(|left, right| {
-            canonical_lane_rank(left, fresh_probes).cmp(&canonical_lane_rank(right, fresh_probes))
-        })
-        .expect("canonical lane group should not be empty")
+) -> Option<Account> {
+    group.into_iter().max_by(|left, right| {
+        canonical_lane_rank(left, fresh_probes).cmp(&canonical_lane_rank(right, fresh_probes))
+    })
 }
 
 #[allow(clippy::type_complexity)]
@@ -248,11 +245,10 @@ fn canonical_lane_record_key(
     account_record_key(account)
 }
 
-fn choose_account(group: Vec<Account>) -> Account {
+fn choose_account(group: Vec<Account>) -> Option<Account> {
     group
         .into_iter()
         .max_by(|left, right| account_rank(left).cmp(&account_rank(right)))
-        .expect("account group should not be empty")
 }
 
 fn account_rank(

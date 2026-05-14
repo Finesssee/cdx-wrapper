@@ -1,7 +1,6 @@
 use std::fs;
 
 use anyhow::Result;
-use regex::Regex;
 use serde::Deserialize;
 
 use super::Env;
@@ -17,10 +16,8 @@ pub fn resolve_target(env: &Env, target: &str) -> Result<String> {
     if target.trim().is_empty() {
         return Ok(String::new());
     }
-    let full_id =
-        Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")?;
     let rows = load_rows_with_sync(env, true)?;
-    if full_id.is_match(target) {
+    if is_full_session_id(target) {
         return Ok(rows
             .iter()
             .find(|row| row.id.eq_ignore_ascii_case(target))
@@ -51,6 +48,21 @@ pub fn resolve_target(env: &Env, target: &str) -> Result<String> {
         }
     }
     Ok(String::new())
+}
+
+pub fn is_full_session_id(target: &str) -> bool {
+    const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
+
+    let mut parts = target.split('-');
+    for expected_len in GROUPS {
+        let Some(part) = parts.next() else {
+            return false;
+        };
+        if part.len() != expected_len || !part.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return false;
+        }
+    }
+    parts.next().is_none()
 }
 
 fn load_rows_with_sync(env: &Env, sync_if_needed: bool) -> Result<Vec<SessionIndexRow>> {
