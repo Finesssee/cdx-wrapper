@@ -140,15 +140,18 @@ struct AccountDisplay: Identifiable {
 
     var effectiveState: String {
         let accountState = account.state.trimmingCharacters(in: .whitespacesAndNewlines)
-        if AccountDisplay.accountStateShouldWin(accountState) {
+        let usageState = usage?.state.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if AccountDisplay.isUnavailableState(usageState) {
+            return usageState
+        }
+        if AccountDisplay.isUnavailableState(accountState) {
             return accountState
         }
-        let state = usage?.state.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return state.isEmpty ? accountState : state
+        return usageState.isEmpty ? accountState : usageState
     }
 
-    private static func accountStateShouldWin(_ state: String) -> Bool {
-        state.hasPrefix("quarantined:") || state == "free" || state == "imported"
+    private static func isUnavailableState(_ state: String) -> Bool {
+        !state.isEmpty && state != "usable"
     }
 
     var isAuthExpired: Bool {
@@ -160,7 +163,7 @@ struct AccountDisplay: Identifiable {
             return stateRecoveryText
         }
         if usage?.error != nil {
-            return "re-login required"
+            return usageErrorRecoveryText
         }
         if sevenDayExhausted {
             return "7d exhausted until \(usage?.sevenDayResetLocal ?? "reset")"
@@ -175,10 +178,31 @@ struct AccountDisplay: Identifiable {
         if effectiveState == "quarantined:auth_expired" {
             return "re-login required: run cdx login"
         }
-        if effectiveState == "quarantined:subscription_inactive" {
+        if effectiveState == "quarantined:subscription_inactive" || effectiveState == "quarantined:free_plan" || effectiveState == "free" {
             return "subscription inactive"
         }
         return effectiveState
+    }
+
+    var usageErrorRecoveryText: String {
+        guard let error = usage?.error?.lowercased() else {
+            return "usage unavailable"
+        }
+        if error.contains("token_expired")
+            || error.contains("token_invalidated")
+            || error.contains("401 unauthorized")
+            || error.contains("unauthorized")
+            || error.contains("authentication token")
+        {
+            return "re-login required"
+        }
+        if error.contains("free")
+            || error.contains("subscription")
+            || error.contains("inactive")
+        {
+            return "subscription inactive"
+        }
+        return "usage unavailable"
     }
 
     var fiveHourExhausted: Bool {
@@ -214,6 +238,17 @@ enum UsageAlertSeverity: String {
         case .recovered: "usage reset"
         }
     }
+
+    var notificationSound: LocalNotifier.AlertSound {
+        switch self {
+        case .exhausted:
+            .exhausted
+        case .recovered:
+            .recovered
+        case .low:
+            .normal
+        }
+    }
 }
 
 struct UsageAlert: Identifiable {
@@ -222,10 +257,11 @@ struct UsageAlert: Identifiable {
     let window: String
     let remaining: String
     let reset: String
+    let resetUnix: Int64?
     let suggestedAccount: String
 
     var id: String {
-        "\(account.account.account):\(severity.rawValue):\(window):\(reset)"
+        "\(account.account.account):\(severity.rawValue):\(window):\(resetUnix.map(String.init) ?? reset)"
     }
 
     var title: String {
@@ -235,9 +271,11 @@ struct UsageAlert: Identifiable {
     var body: String {
         switch severity {
         case .recovered:
-            "\(window) is back to \(remaining), next reset \(reset). Suggested next: \(suggestedAccount)."
-        case .exhausted, .low:
-            "\(window) \(remaining) left, resets \(reset). Suggested next: \(suggestedAccount)."
+            "\(window) reset to \(remaining). Best now: \(suggestedAccount). Next reset \(reset)."
+        case .exhausted:
+            "\(window) is exhausted until \(reset). Switch to \(suggestedAccount)."
+        case .low:
+            "\(window) has \(remaining) left until \(reset). Switch soon: \(suggestedAccount)."
         }
     }
 }
@@ -302,8 +340,10 @@ struct UsageRow: Codable {
     let source: String?
     let fiveHourLeft: String?
     let fiveHourResetLocal: String?
+    let fiveHourResetUnix: Int64?
     let sevenDayLeft: String?
     let sevenDayResetLocal: String?
+    let sevenDayResetUnix: Int64?
     let error: String?
 
     enum CodingKeys: String, CodingKey {
@@ -314,8 +354,10 @@ struct UsageRow: Codable {
         case source
         case fiveHourLeft = "five_hour_left"
         case fiveHourResetLocal = "five_hour_reset_local"
+        case fiveHourResetUnix = "five_hour_reset_unix"
         case sevenDayLeft = "seven_day_left"
         case sevenDayResetLocal = "seven_day_reset_local"
+        case sevenDayResetUnix = "seven_day_reset_unix"
         case error
     }
 

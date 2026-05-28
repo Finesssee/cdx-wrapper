@@ -43,6 +43,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
   <string>14.0</string>
   <key>LSUIElement</key>
   <true/>
+  <key>NSUserNotificationAlertStyle</key>
+  <string>banner</string>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>

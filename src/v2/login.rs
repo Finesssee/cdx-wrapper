@@ -141,14 +141,6 @@ fn run_login_capture(env: &Env, temp_home: &Path, options: &LoginOptions) -> Res
     let metadata_file = account_root.join(".codex-account.json");
     let created = !account_auth.exists();
 
-    if plan.lane_key == "free" {
-        return Ok(LoginResult {
-            account: label,
-            created: false,
-            quarantined: Some("free_plan".to_string()),
-        });
-    }
-
     if account_auth.exists() {
         let existing_bytes = fs::read(&account_auth)?;
         let existing_json: Value = serde_json::from_slice(&existing_bytes)
@@ -172,6 +164,14 @@ fn run_login_capture(env: &Env, temp_home: &Path, options: &LoginOptions) -> Res
     crate::atomic_write::atomic_write_bytes(&account_auth, &auth_bytes)?;
     ensure_owner_only_file(&account_auth)?;
     write_metadata(&metadata_file, &label, &identity, Some(&plan))?;
+
+    if plan.lane_key == "free" {
+        return Ok(LoginResult {
+            account: label,
+            created,
+            quarantined: Some("free_plan".to_string()),
+        });
+    }
 
     let account = Account {
         key: label.clone(),
@@ -821,7 +821,7 @@ fn auth_expired_reauth_matches(
     metadata: &AccountMetadata,
     plan: &LoginPlan,
 ) -> bool {
-    if metadata.quarantine_reason != "auth_expired" || plan.lane_key == "free" {
+    if metadata.quarantine_reason != "auth_expired" {
         return false;
     }
     let existing_email = existing
@@ -837,7 +837,10 @@ fn auth_expired_reauth_matches(
     if existing_email.is_empty() || !existing_email.eq_ignore_ascii_case(fresh_email) {
         return false;
     }
-    if !metadata.lane_key.is_empty() && metadata.lane_key != plan.lane_key {
+    if plan.lane_key != "free"
+        && !metadata.lane_key.is_empty()
+        && metadata.lane_key != plan.lane_key
+    {
         return false;
     }
     if let (Some(left_user), Some(right_user)) = (&existing.chatgpt_user_id, &fresh.chatgpt_user_id)

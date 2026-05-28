@@ -93,8 +93,10 @@ pub struct UsageAllRow {
     pub source: Option<String>,
     pub five_hour_left: Option<String>,
     pub five_hour_reset_local: Option<String>,
+    pub five_hour_reset_unix: Option<i64>,
     pub seven_day_left: Option<String>,
     pub seven_day_reset_local: Option<String>,
+    pub seven_day_reset_unix: Option<i64>,
     pub error: Option<String>,
 }
 
@@ -473,9 +475,11 @@ fn usage_all_row(
         five_hour_left: primary
             .and_then(|window| window.remaining_percent.map(render_percent_label)),
         five_hour_reset_local: primary.and_then(local_reset_time),
+        five_hour_reset_unix: primary.and_then(|window| window.resets_at_unix),
         seven_day_left: secondary
             .and_then(|window| window.remaining_percent.map(render_percent_label)),
         seven_day_reset_local: secondary.and_then(local_reset_time),
+        seven_day_reset_unix: secondary.and_then(|window| window.resets_at_unix),
         error,
     }
 }
@@ -513,12 +517,12 @@ fn account_state_from_plan_and_error(
 ) -> String {
     let quarantine_reason = account.metadata.quarantine_reason.trim();
     let plan = normalize_lane_key(plan_type);
-    if !quarantine_reason.is_empty() {
+    if plan == "free" {
+        "quarantined:subscription_inactive".to_string()
+    } else if !quarantine_reason.is_empty() {
         format!("quarantined:{quarantine_reason}")
     } else if error.is_some_and(auth_error_is_invalidated) {
         "quarantined:auth_expired".to_string()
-    } else if plan == "free" {
-        "quarantined:subscription_inactive".to_string()
     } else if !account.metadata.imported_from.trim().is_empty()
         || matches!(
             account
@@ -1156,8 +1160,10 @@ fn append_usage_history(env: &Env, account: &str, snapshot: &UsageSnapshot) -> R
         "source": snapshot.source,
         "five_hour_left": primary.and_then(|window| window.remaining_percent),
         "five_hour_reset_local": primary.and_then(local_reset_time),
+        "five_hour_reset_unix": primary.and_then(|window| window.resets_at_unix),
         "seven_day_left": secondary.and_then(|window| window.remaining_percent),
         "seven_day_reset_local": secondary.and_then(local_reset_time),
+        "seven_day_reset_unix": secondary.and_then(|window| window.resets_at_unix),
         "error": snapshot.error,
     });
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
@@ -1424,6 +1430,53 @@ mod tests {
             account: "alice-plus".to_string(),
             source: "app_server_rpc".to_string(),
             captured_at: "2026-05-04T00:00:00Z".to_string(),
+            stale: false,
+            stale_reason: None,
+            account_identity: Some(UsageAccountIdentity {
+                auth_mode: Some("chatgpt".to_string()),
+                email: Some("alice@example.com".to_string()),
+                plan_type: Some("free".to_string()),
+            }),
+            rate_limits: vec![UsageRateLimit {
+                limit_id: Some("codex".to_string()),
+                plan_type: Some("free".to_string()),
+                primary: Some(UsageRateWindow {
+                    remaining_percent: Some(100.0),
+                    ..UsageRateWindow::default()
+                }),
+                ..UsageRateLimit::default()
+            }],
+            credits: None,
+            raw_summary: None,
+            error: None,
+            fallback_error: None,
+        };
+
+        let row = usage_all_row(&account, Some(&snapshot), None);
+
+        assert_eq!(row.plan, "free");
+        assert_eq!(row.state, "quarantined:subscription_inactive");
+    }
+
+    #[test]
+    fn usage_all_row_prefers_live_free_plan_over_stale_auth_expired_quarantine() {
+        let account = Account {
+            key: "alice-expired-plus".to_string(),
+            root: PathBuf::from("/tmp/alice-expired-plus"),
+            auth_file: PathBuf::from("/tmp/alice-expired-plus/.codex/auth.json"),
+            metadata: crate::v2::accounts::AccountMetadata {
+                email: "alice@example.com".to_string(),
+                lane_key: "plus".to_string(),
+                auth_source: "fresh_login".to_string(),
+                quarantine_reason: "auth_expired".to_string(),
+                ..crate::v2::accounts::AccountMetadata::default()
+            },
+        };
+        let snapshot = UsageSnapshot {
+            schema_version: 2,
+            account: "alice-expired-plus".to_string(),
+            source: "app_server_rpc".to_string(),
+            captured_at: "2026-05-21T00:00:00Z".to_string(),
             stale: false,
             stale_reason: None,
             account_identity: Some(UsageAccountIdentity {

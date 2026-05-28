@@ -22,6 +22,16 @@ func testOutputPath() -> String? {
     return args[index + 1]
 }
 
+func testNotificationSound() -> LocalNotifier.AlertSound {
+    let args = CommandLine.arguments
+    guard let index = args.firstIndex(of: "--test-notification-sound"),
+          args.indices.contains(index + 1)
+    else {
+        return .normal
+    }
+    return LocalNotifier.AlertSound(rawValue: args[index + 1]) ?? .normal
+}
+
 func writeTestResult(_ text: String, to outputPath: String?) {
     guard let outputPath else { return }
     try? "\(text)\n".write(toFile: outputPath, atomically: true, encoding: .utf8)
@@ -51,14 +61,25 @@ func runNotificationTest(outputPath: String?) -> Int32 {
     let resultBox = AsyncTestResult()
     LocalNotifier.send(
         title: "CDX notification test",
-        body: "Sound and macOS notification path are working."
+        body: "Sound and macOS notification path are working.",
+        sound: testNotificationSound()
     ) { notificationResult in
         resultBox.store(notificationResult)
         semaphore.signal()
     }
-    _ = semaphore.wait(timeout: .now() + 10)
+    let deadline = Date().addingTimeInterval(10)
+    while Date() < deadline {
+        if semaphore.wait(timeout: .now()) == .success {
+            break
+        }
+        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+    }
     switch resultBox.load() {
     case .success:
+        let toastDeadline = Date().addingTimeInterval(2)
+        while Date() < toastDeadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        }
         print("notification=sent")
         writeTestResult("notification=sent", to: outputPath)
         return 0

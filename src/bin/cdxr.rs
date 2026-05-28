@@ -2,13 +2,14 @@ use std::io::IsTerminal;
 use std::io::Write;
 
 use anyhow::{Result, bail};
-use serde::{Deserialize, Serialize};
-
 use cdx_wrapper::v2::{
     Env,
     accounts::{Account, discover},
     launch::{ensure_shared_codex, native_codex_exists, run_selected_account_codex_command},
-    sessions::{is_full_session_id, resolve_target},
+    sessions::{
+        analyze_resume_invocation, previous_account_for_session,
+        record_session_account as record_session_account_for_target,
+    },
 };
 
 fn main() -> Result<()> {
@@ -28,19 +29,19 @@ fn main() -> Result<()> {
     }
 
     let (requested_account, raw_args, yes) = parse_args(raw_args)?;
-    let resume_target = raw_args.iter().find(|arg| !arg.starts_with('-')).cloned();
+    let resume = analyze_resume_invocation(&env, raw_args)?;
     let mut codex_args = vec!["resume".to_string()];
-    codex_args.extend(resolve_resume_args(&env, raw_args)?);
+    codex_args.extend(resume.codex_args);
 
     let accounts = discover(&env)?;
     if accounts.is_empty() {
         bail!("no usable codex accounts found");
     }
     let selected = select_account(&env, &accounts, requested_account.as_deref())?;
-    warn_if_session_account_differs(&env, resume_target.as_deref(), &selected.key, yes)?;
+    warn_if_session_account_differs(&env, resume.session_key.as_deref(), &selected.key, yes)?;
     let code = run_selected_account_codex_command(&env, selected, &codex_args, "cdxr")?;
     if code == 0 {
-        record_session_account(&env, resume_target.as_deref(), &selected.key)?;
+        record_selected_session_account(&env, resume.session_key.as_deref(), &selected.key)?;
     }
     std::process::exit(code);
 }
@@ -95,25 +96,6 @@ fn parse_args(args: Vec<String>) -> Result<(Option<String>, Vec<String>, bool)> 
         }
     }
     Ok((requested_account, codex_args, yes))
-}
-
-fn resolve_resume_args(env: &Env, raw_args: Vec<String>) -> Result<Vec<String>> {
-    let Some(first) = raw_args.first() else {
-        return Ok(raw_args);
-    };
-    if first.starts_with('-') {
-        return Ok(raw_args);
-    }
-    let resolved = resolve_target(env, first)?;
-    if resolved.is_empty() {
-        if is_full_session_id(first) {
-            bail!("unknown session id: {first}");
-        }
-        return Ok(raw_args);
-    }
-    let mut out = vec![resolved];
-    out.extend_from_slice(&raw_args[1..]);
-    Ok(out)
 }
 
 fn select_account<'a>(
@@ -193,22 +175,6 @@ fn unknown_account_error(requested: &str, accounts: &[Account]) -> String {
     format!("unknown account: {requested}\n  example: cdxr --account <name>\n  accounts: {keys}")
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct SessionAccountMap {
-    sessions: std::collections::BTreeMap<String, String>,
-}
-
-fn session_account_map_file(env: &Env) -> std::path::PathBuf {
-    env.accounts_root.join(".session-account-map.json")
-}
-
-fn load_session_account_map(env: &Env) -> SessionAccountMap {
-    std::fs::read_to_string(session_account_map_file(env))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
-}
-
 fn warn_if_session_account_differs(
     env: &Env,
     target: Option<&str>,
@@ -218,8 +184,7 @@ fn warn_if_session_account_differs(
     let Some(target) = target else {
         return Ok(());
     };
-    let map = load_session_account_map(env);
-    let Some(previous) = map.sessions.get(target) else {
+    let Some(previous) = previous_account_for_session(env, target) else {
         return Ok(());
     };
     if previous == selected_account {
@@ -247,18 +212,9 @@ fn warn_if_session_account_differs(
     }
 }
 
-fn record_session_account(env: &Env, target: Option<&str>, account: &str) -> Result<()> {
+fn record_selected_session_account(env: &Env, target: Option<&str>, account: &str) -> Result<()> {
     let Some(target) = target else {
         return Ok(());
     };
-    let path = session_account_map_file(env);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut map = load_session_account_map(env);
-    map.sessions.insert(target.to_string(), account.to_string());
-    cdx_wrapper::atomic_write::atomic_write_bytes(
-        &path,
-        format!("{}\n", serde_json::to_string_pretty(&map)?).as_bytes(),
-    )
+    record_session_account_for_target(env, target, account)
 }

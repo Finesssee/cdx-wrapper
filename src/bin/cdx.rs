@@ -676,10 +676,6 @@ fn codex_config_file(env: &Env) -> PathBuf {
                 .unwrap_or(target)
         };
     }
-    let desktop_config = env.base_home.join(".codex").join("config.toml");
-    if desktop_config.exists() {
-        return desktop_config;
-    }
     cli_config
 }
 
@@ -946,11 +942,11 @@ fn repair_cli_config_link(env: &Env, config_file: &std::path::Path) -> Result<()
     if cli_config == config_file || fs::read_link(&cli_config).is_ok() {
         return Ok(());
     }
+    if cli_config.exists() {
+        return Ok(());
+    }
     if let Some(parent) = cli_config.parent() {
         fs::create_dir_all(parent)?;
-    }
-    if cli_config.exists() {
-        fs::remove_file(&cli_config)?;
     }
     symlink(config_file, cli_config)?;
     Ok(())
@@ -2134,8 +2130,10 @@ mod tests {
                     source: Some("app_server_rpc".to_string()),
                     five_hour_left: Some("100%".to_string()),
                     five_hour_reset_local: Some("May 04 20:00".to_string()),
+                    five_hour_reset_unix: Some(1_778_351_400),
                     seven_day_left: Some("70%".to_string()),
                     seven_day_reset_local: Some("May 08 10:00".to_string()),
+                    seven_day_reset_unix: Some(1_778_655_600),
                     error: None,
                 },
                 cdx_wrapper::v2::usage::UsageAllRow {
@@ -2146,8 +2144,10 @@ mod tests {
                     source: Some("app_server_rpc".to_string()),
                     five_hour_left: Some("100%".to_string()),
                     five_hour_reset_local: Some("May 04 20:00".to_string()),
+                    five_hour_reset_unix: Some(1_778_351_400),
                     seven_day_left: Some("100%".to_string()),
                     seven_day_reset_local: Some("May 08 10:00".to_string()),
+                    seven_day_reset_unix: Some(1_778_655_600),
                     error: None,
                 },
             ],
@@ -2180,8 +2180,10 @@ mod tests {
                 source: Some("status_stdin_fallback".to_string()),
                 five_hour_left: None,
                 five_hour_reset_local: None,
+                five_hour_reset_unix: None,
                 seven_day_left: None,
                 seven_day_reset_local: None,
+                seven_day_reset_unix: None,
                 error: Some("401 Unauthorized token_expired".to_string()),
             }],
         };
@@ -2319,6 +2321,58 @@ service_tier = "flex"
         assert!(!root_section.contains(r#"service_tier = "flex""#));
         assert!(contents.contains("[features]\nservice_tier = \"flex\""));
         assert_eq!(changes, vec!["removed unsupported service_tier override"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn config_guard_preserves_regular_cli_config_and_leaves_desktop_config_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env {
+            base_home: dir.path().to_path_buf(),
+            accounts_root: dir.path().join(".codex-accounts"),
+            shared_codex_dir: dir.path().join(".codex-cli"),
+            shared_auth_file: dir.path().join(".codex-cli/auth.json"),
+            session_index_file: dir.path().join(".codex-cli/session_index.jsonl"),
+        };
+        let cli_config = env.shared_codex_dir.join("config.toml");
+        let desktop_config = env.base_home.join(".codex/config.toml");
+        fs::create_dir_all(cli_config.parent().unwrap()).unwrap();
+        fs::create_dir_all(desktop_config.parent().unwrap()).unwrap();
+        fs::write(
+            &cli_config,
+            "model = \"gpt-5.5-fast\"\ncli_only = \"preserve-me\"\n",
+        )
+        .unwrap();
+        fs::write(
+            &desktop_config,
+            "model = \"desktop-model\"\ndesktop_only = \"do-not-touch\"\n",
+        )
+        .unwrap();
+
+        let code = run_config(
+            &env,
+            &ConfigOptions {
+                json: false,
+                check: false,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(code, 0);
+        let cli_contents = fs::read_to_string(&cli_config).unwrap();
+        assert!(cli_contents.contains("cli_only = \"preserve-me\""));
+        assert!(cli_contents.contains("model = \"gpt-5.5\""));
+        assert!(cli_contents.contains("cli_auth_credentials_store = \"file\""));
+        assert!(
+            !fs::symlink_metadata(&cli_config)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read_to_string(&desktop_config).unwrap(),
+            "model = \"desktop-model\"\ndesktop_only = \"do-not-touch\"\n"
+        );
     }
 
     #[test]

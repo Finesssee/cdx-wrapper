@@ -1,7 +1,8 @@
+use std::collections::BTreeMap;
 use std::fs;
 
-use anyhow::Result;
-use serde::Deserialize;
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 
 use super::Env;
 
@@ -63,6 +64,75 @@ pub fn is_full_session_id(target: &str) -> bool {
         }
     }
     parts.next().is_none()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ResumeInvocation {
+    pub codex_args: Vec<String>,
+    pub session_key: Option<String>,
+}
+
+pub fn analyze_resume_invocation(env: &Env, raw_args: Vec<String>) -> Result<ResumeInvocation> {
+    let Some(target) = raw_args.first() else {
+        return Ok(ResumeInvocation {
+            codex_args: raw_args,
+            session_key: None,
+        });
+    };
+    if target.starts_with('-') {
+        return Ok(ResumeInvocation {
+            codex_args: raw_args,
+            session_key: None,
+        });
+    }
+    let resolved = resolve_target(env, target)?;
+    let session_key = if resolved.is_empty() {
+        if is_full_session_id(target) {
+            bail!("unknown session id: {target}");
+        }
+        target.clone()
+    } else {
+        resolved
+    };
+    let mut codex_args = raw_args;
+    codex_args[0] = session_key.clone();
+    Ok(ResumeInvocation {
+        codex_args,
+        session_key: Some(session_key),
+    })
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct SessionAccountMap {
+    sessions: BTreeMap<String, String>,
+}
+
+fn session_account_map_file(env: &Env) -> std::path::PathBuf {
+    env.accounts_root.join(".session-account-map.json")
+}
+
+fn load_session_account_map(env: &Env) -> SessionAccountMap {
+    fs::read_to_string(session_account_map_file(env))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn previous_account_for_session(env: &Env, target: &str) -> Option<String> {
+    load_session_account_map(env).sessions.get(target).cloned()
+}
+
+pub fn record_session_account(env: &Env, target: &str, account: &str) -> Result<()> {
+    let path = session_account_map_file(env);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut map = load_session_account_map(env);
+    map.sessions.insert(target.to_string(), account.to_string());
+    crate::atomic_write::atomic_write_bytes(
+        &path,
+        format!("{}\n", serde_json::to_string_pretty(&map)?).as_bytes(),
+    )
 }
 
 fn load_rows_with_sync(env: &Env, sync_if_needed: bool) -> Result<Vec<SessionIndexRow>> {
@@ -194,5 +264,59 @@ mod tests {
         );
 
         assert!(resolve_target(&env, "fix").expect("resolve").is_empty());
+    }
+
+    #[test]
+    fn resume_invocation_keys_alias_by_resolved_session_id() {
+        let env = test_env("resume-alias");
+        write_index(
+            &env,
+            &[
+                r#"{"id":"019c7714-3b77-74d1-9866-e1f484aae2ab","thread_name":"latest","updated_at":"2026-05-17T00:00:00Z"}"#,
+            ],
+        );
+
+        let resume =
+            analyze_resume_invocation(&env, args(&["latest", "--model", "gpt-5.5"])).unwrap();
+
+        assert_eq!(
+            resume,
+            ResumeInvocation {
+                codex_args: args(&["019c7714-3b77-74d1-9866-e1f484aae2ab", "--model", "gpt-5.5"]),
+                session_key: Some("019c7714-3b77-74d1-9866-e1f484aae2ab".to_string())
+            }
+        );
+    }
+
+    #[test]
+    fn resume_invocation_leaves_native_options_unparsed() {
+        let env = test_env("resume-native-options");
+
+        let resume =
+            analyze_resume_invocation(&env, args(&["--model", "gpt-5.5", "latest"])).unwrap();
+
+        assert_eq!(
+            resume,
+            ResumeInvocation {
+                codex_args: args(&["--model", "gpt-5.5", "latest"]),
+                session_key: None
+            }
+        );
+    }
+
+    #[test]
+    fn session_account_map_round_trips() {
+        let env = test_env("session-account-map");
+        record_session_account(&env, "session-a", "alice").unwrap();
+
+        assert_eq!(
+            previous_account_for_session(&env, "session-a").as_deref(),
+            Some("alice")
+        );
+        assert_eq!(previous_account_for_session(&env, "session-b"), None);
+    }
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
     }
 }

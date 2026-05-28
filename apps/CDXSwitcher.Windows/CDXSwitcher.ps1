@@ -159,13 +159,27 @@ function Account-IsUsable {
 function Effective-State {
     param($Account, $Usage)
     $accountState = [string]$Account.state
+    $usageState = if ($Usage -and $Usage.state) { [string]$Usage.state } else { '' }
+    if ($usageState -eq 'free' -or $usageState -eq 'quarantined:free_plan' -or $usageState -eq 'quarantined:subscription_inactive') {
+        return $usageState
+    }
+    if ((Normalize-Plan (Effective-Plan -Account $Account -Usage $Usage)) -eq 'free') {
+        return 'quarantined:subscription_inactive'
+    }
     if ($accountState -like 'quarantined:*' -or $accountState -eq 'free' -or $accountState -eq 'imported') {
         return $accountState
     }
-    if ($Usage -and $Usage.state) {
-        return [string]$Usage.state
+    if ($usageState) {
+        return $usageState
     }
     return $accountState
+}
+
+function Normalize-Plan {
+    param([string]$Plan)
+    $normalized = ([string]$Plan).Trim().ToLowerInvariant()
+    if ($normalized -eq 'pro') { return 'plus' }
+    return $normalized
 }
 
 function Effective-Plan {
@@ -181,7 +195,7 @@ function State-RecoveryText {
     if ($State -eq 'quarantined:auth_expired') {
         return 're-login required: run cdx login'
     }
-    if ($State -eq 'quarantined:subscription_inactive') {
+    if ($State -eq 'quarantined:subscription_inactive' -or $State -eq 'quarantined:free_plan' -or $State -eq 'free') {
         return 'subscription inactive'
     }
     return $State
@@ -192,6 +206,9 @@ function Usage-ErrorText {
     if (-not $ErrorText) { return '' }
     if ($ErrorText -like '*token_expired*' -or $ErrorText -like '*token_invalidated*' -or $ErrorText -like '*401 Unauthorized*' -or $ErrorText -like '*authentication token*') {
         return 're-login required: run cdx login'
+    }
+    if ($ErrorText -like '*free*' -or $ErrorText -like '*subscription*' -or $ErrorText -like '*inactive*') {
+        return 'subscription inactive'
     }
     return Short-Text -Value $ErrorText -Max 80
 }
@@ -263,12 +280,16 @@ function Load-LiveUsage {
 }
 
 function Send-CdxNotification {
-    param([string]$Title, [string]$Body)
+    param([string]$Title, [string]$Body, [string]$Kind = 'normal')
     if (-not $Script:NotificationsEnabled) { return }
     $Script:NotifyIcon.BalloonTipTitle = $Title
     $Script:NotifyIcon.BalloonTipText = $Body
     $Script:NotifyIcon.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Warning
-    [System.Media.SystemSounds]::Exclamation.Play()
+    switch ($Kind) {
+        'exhausted' { [System.Media.SystemSounds]::Hand.Play() }
+        'recovered' { [System.Media.SystemSounds]::Asterisk.Play() }
+        default { [System.Media.SystemSounds]::Exclamation.Play() }
+    }
     $Script:NotifyIcon.ShowBalloonTip(7000)
 }
 
@@ -287,7 +308,7 @@ function Check-UsageNotifications {
                 [void]$Script:ExhaustedKeys.Add($exhaustKey)
                 $key = "${exhaustKey}:exhausted:$reset"
                 if ($Script:NotifiedKeys.Add($key)) {
-                    Send-CdxNotification -Title "CDX usage exhausted: $($item.Account.account)" -Body "$window has $remainingText left, resets $reset. Suggested next: $suggestedName."
+                    Send-CdxNotification -Kind 'exhausted' -Title "CDX usage exhausted: $($item.Account.account)" -Body "$window has $remainingText left, resets $reset. Suggested next: $suggestedName."
                 }
             } elseif ($remaining -le 10) {
                 $key = "${exhaustKey}:low:$reset"
@@ -298,7 +319,7 @@ function Check-UsageNotifications {
                 [void]$Script:ExhaustedKeys.Remove($exhaustKey)
                 $key = "${exhaustKey}:recovered:$reset"
                 if ($Script:NotifiedKeys.Add($key)) {
-                    Send-CdxNotification -Title "CDX usage reset: $($item.Account.account)" -Body "$window is back to $remainingText, next reset $reset. Suggested next: $suggestedName."
+                    Send-CdxNotification -Kind 'recovered' -Title "CDX usage reset: $($item.Account.account)" -Body "$window is back to $remainingText, next reset $reset. Suggested next: $suggestedName."
                 }
             }
         }

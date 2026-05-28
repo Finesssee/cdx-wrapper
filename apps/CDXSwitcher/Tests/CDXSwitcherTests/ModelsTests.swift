@@ -45,6 +45,32 @@ final class ModelsTests: XCTestCase {
         XCTAssertEqual(display.isSwitchable, false)
     }
 
+    func testLiveFreeUsageOverridesStaleAuthExpiredAccountState() {
+        let display = AccountDisplay(
+            account: account("expired-plus", plan: "plus", state: "quarantined:auth_expired"),
+            usage: usage("expired-plus", plan: "free", state: "quarantined:subscription_inactive")
+        )
+
+        XCTAssertEqual(display.effectivePlan, "free")
+        XCTAssertEqual(display.effectiveState, "quarantined:subscription_inactive")
+        XCTAssertEqual(display.isAuthExpired, false)
+        XCTAssertEqual(display.temporaryUnavailableReason, "subscription inactive")
+    }
+
+    func testOnlyAuthErrorsAskForReauth() {
+        let authDisplay = AccountDisplay(
+            account: account("bad-token", state: "usable"),
+            usage: usage("bad-token", state: "usable", error: "401 Unauthorized token_expired")
+        )
+        let transientDisplay = AccountDisplay(
+            account: account("network-bad", state: "usable"),
+            usage: usage("network-bad", state: "usable", error: "request timed out")
+        )
+
+        XCTAssertEqual(authDisplay.temporaryUnavailableReason, "re-login required")
+        XCTAssertEqual(transientDisplay.temporaryUnavailableReason, "usage unavailable")
+    }
+
     func testDuplicateUsableLabelsShareCanonicalUsageRow() {
         let state = SwitcherState(
             accounts: [
@@ -79,6 +105,43 @@ final class ModelsTests: XCTestCase {
             "chatgpt-com-p2063--team-personal-org-5edxe"
         )
     }
+
+    func testUsageAlertCopyDoesNotCallExhaustedAccountNext() {
+        let display = AccountDisplay(
+            account: account("spent-account", state: "usable"),
+            usage: usage("spent-account", state: "usable")
+        )
+        let alert = UsageAlert(
+            account: display,
+            severity: .exhausted,
+            window: "5h",
+            remaining: "0%",
+            reset: "May 21 05:48",
+            resetUnix: 1_779_344_880,
+            suggestedAccount: "fresh-account"
+        )
+
+        XCTAssertEqual(alert.body, "5h is exhausted until May 21 05:48. Switch to fresh-account.")
+        XCTAssertFalse(alert.body.contains("Next:"))
+    }
+
+    func testRecoveredAlertCopyNamesBestAccount() {
+        let display = AccountDisplay(
+            account: account("reset-account", state: "usable"),
+            usage: usage("reset-account", state: "usable")
+        )
+        let alert = UsageAlert(
+            account: display,
+            severity: .recovered,
+            window: "7d",
+            remaining: "100%",
+            reset: "May 28 05:48",
+            resetUnix: 1_779_949_680,
+            suggestedAccount: "reset-account"
+        )
+
+        XCTAssertEqual(alert.body, "7d reset to 100%. Best now: reset-account. Next reset May 28 05:48.")
+    }
 }
 
 private func account(
@@ -102,7 +165,8 @@ private func usage(
     _ name: String,
     email: String? = nil,
     plan: String = "team",
-    state: String
+    state: String,
+    error: String? = nil
 ) -> UsageRow {
     UsageRow(
         account: name,
@@ -112,8 +176,10 @@ private func usage(
         source: "test",
         fiveHourLeft: "100%",
         fiveHourResetLocal: "May 06 20:00",
+        fiveHourResetUnix: 1_778_092_400,
         sevenDayLeft: "100%",
         sevenDayResetLocal: "May 13 20:00",
-        error: nil
+        sevenDayResetUnix: 1_778_697_600,
+        error: error
     )
 }

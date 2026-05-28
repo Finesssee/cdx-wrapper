@@ -26,11 +26,13 @@ final class SwitcherModel: ObservableObject {
     private let client = CdxClient()
     private var notifiedUsageKeys: Set<String>
     private var exhaustedUsageKeys: Set<String>
+    private var lastSuppressedUsageReminderAt: Date?
     private static let notificationsEnabledKey = "cdx.notifications.enabled"
     private static let notifiedUsageKeysKey = "cdx.notifications.sentKeys"
     private static let exhaustedUsageKeysKey = "cdx.notifications.exhaustedKeys"
     private static let lowUsageThreshold = 10.0
     private static let recoveredUsageThreshold = 90.0
+    private static let suppressedReminderCooldown: TimeInterval = 300
 
     init() {
         notificationsEnabled = UserDefaults.standard.object(forKey: Self.notificationsEnabledKey) as? Bool ?? true
@@ -112,7 +114,7 @@ final class SwitcherModel: ObservableObject {
             if updateMessage {
                 message = "Usage updated \(Date().formatted(date: .omitted, time: .shortened))"
             }
-            notifyUsageChanges()
+            notifyUsageChanges(forceReminder: showLockErrors)
         } catch {
             if isUsageLockError(error.localizedDescription) {
                 if showLockErrors {
@@ -172,29 +174,79 @@ final class SwitcherModel: ObservableObject {
         LocalNotifier.send(
             title: "CDX alert test",
             body: "Notifications and sound are working. Suggested account alerts will use this path."
-        )
-        lastNotificationSummary = "Sent test alert \(Date().formatted(date: .omitted, time: .shortened))"
+        ) { result in
+            Task { @MainActor in
+                switch result {
+                case .success:
+                    self.lastNotificationSummary = "Sent test alert \(Date().formatted(date: .omitted, time: .shortened))"
+                    self.message = "Sent native macOS test alert"
+                case .failure(let error):
+                    self.lastNotificationSummary = error.localizedDescription
+                    self.message = error.localizedDescription
+                }
+            }
+        }
     }
 
-    private func notifyUsageChanges() {
+    private func notifyUsageChanges(forceReminder: Bool) {
         guard notificationsEnabled else { return }
         let alerts = recoveryAlerts() + usageAlerts()
         guard !alerts.isEmpty else { return }
+        var sentAlert = false
+        var suppressedAlerts = [UsageAlert]()
         for alert in alerts {
-            guard !notifiedUsageKeys.contains(alert.id) else { continue }
+            guard !notifiedUsageKeys.contains(alert.id) else {
+                suppressedAlerts.append(alert)
+                continue
+            }
             notifiedUsageKeys.insert(alert.id)
             if alert.severity == .exhausted {
                 exhaustedUsageKeys.insert(exhaustionKey(account: alert.account.account.account, window: alert.window))
             }
-            LocalNotifier.send(title: alert.title, body: alert.body)
+            LocalNotifier.send(title: alert.title, body: alert.body, sound: alert.severity.notificationSound)
             lastNotificationSummary = "\(alert.account.account.account): \(alert.window) \(alert.remaining), reset \(alert.reset)"
+            sentAlert = true
+        }
+        if forceReminder, !sentAlert {
+            remindAboutSuppressedUsageAlerts(suppressedAlerts)
         }
         persistNotifiedKeys()
         persistExhaustedUsageKeys()
     }
 
+    private func remindAboutSuppressedUsageAlerts(_ alerts: [UsageAlert]) {
+        let activeAlerts = alerts.filter { $0.severity != .recovered }
+        guard !activeAlerts.isEmpty else { return }
+        if let lastSuppressedUsageReminderAt,
+           Date().timeIntervalSince(lastSuppressedUsageReminderAt) < Self.suppressedReminderCooldown
+        {
+            return
+        }
+        lastSuppressedUsageReminderAt = Date()
+        let exhaustedCount = activeAlerts.filter { $0.severity == .exhausted }.count
+        let lowCount = activeAlerts.filter { $0.severity == .low }.count
+        let lead = activeAlerts.sorted { lhs, rhs in
+            if lhs.severity == rhs.severity {
+                if resetSortKey(lhs) != resetSortKey(rhs) {
+                    return resetSortKey(lhs) < resetSortKey(rhs)
+                }
+                return lhs.account.account.account < rhs.account.account.account
+            }
+            return lhs.severity == .exhausted
+        }[0]
+        let suggested = state.suggestedAccount?.account.account ?? "no fresh account available"
+        let title = exhaustedCount > 0 ? "CDX usage still exhausted" : "CDX usage still low"
+        let body = "\(exhaustedCount) exhausted, \(lowCount) low. Earliest reset: \(lead.account.account.account) \(lead.window) at \(lead.reset). Use: \(suggested)."
+        LocalNotifier.send(title: title, body: body, sound: lead.severity.notificationSound)
+        lastNotificationSummary = body
+    }
+
+    private func resetSortKey(_ alert: UsageAlert) -> Date {
+        alert.resetUnix.map { Date(timeIntervalSince1970: TimeInterval($0)) } ?? .distantFuture
+    }
+
     private func usageAlerts() -> [UsageAlert] {
-        let suggested = state.suggestedAccount?.account.account ?? "none"
+        let suggested = state.suggestedAccount?.account.account ?? "no fresh account available"
         return state.accountDisplays
             .filter { $0.isUsable && $0.usage?.error == nil }
             .flatMap { item in
@@ -210,6 +262,7 @@ final class SwitcherModel: ObservableObject {
             remainingValue: item.fiveHourRemaining,
             remainingLabel: item.usage?.fiveHourLeft,
             reset: item.usage?.fiveHourResetLocal,
+            resetUnix: item.usage?.fiveHourResetUnix,
             suggested: suggested
         ) {
             alerts.append(alert)
@@ -220,6 +273,7 @@ final class SwitcherModel: ObservableObject {
             remainingValue: item.sevenDayRemaining,
             remainingLabel: item.usage?.sevenDayLeft,
             reset: item.usage?.sevenDayResetLocal,
+            resetUnix: item.usage?.sevenDayResetUnix,
             suggested: suggested
         ) {
             alerts.append(alert)
@@ -228,7 +282,7 @@ final class SwitcherModel: ObservableObject {
     }
 
     private func recoveryAlerts() -> [UsageAlert] {
-        let suggested = state.suggestedAccount?.account.account ?? "none"
+        let suggested = state.suggestedAccount?.account.account ?? "no fresh account available"
         return state.accountDisplays
             .filter { $0.isUsable && $0.usage?.error == nil }
             .flatMap { item in
@@ -244,6 +298,7 @@ final class SwitcherModel: ObservableObject {
                 remainingValue: item.fiveHourRemaining,
                 remainingLabel: item.usage?.fiveHourLeft,
                 reset: item.usage?.fiveHourResetLocal,
+                resetUnix: item.usage?.fiveHourResetUnix,
                 suggested: suggested
             ),
             recoveryAlert(
@@ -252,6 +307,7 @@ final class SwitcherModel: ObservableObject {
                 remainingValue: item.sevenDayRemaining,
                 remainingLabel: item.usage?.sevenDayLeft,
                 reset: item.usage?.sevenDayResetLocal,
+                resetUnix: item.usage?.sevenDayResetUnix,
                 suggested: suggested
             )
         ]
@@ -264,6 +320,7 @@ final class SwitcherModel: ObservableObject {
         remainingValue: Double,
         remainingLabel: String?,
         reset: String?,
+        resetUnix: Int64?,
         suggested: String
     ) -> UsageAlert? {
         let key = exhaustionKey(account: item.account.account, window: window)
@@ -276,6 +333,7 @@ final class SwitcherModel: ObservableObject {
             window: window,
             remaining: remainingLabel,
             reset: reset ?? "unknown",
+            resetUnix: resetUnix,
             suggestedAccount: suggested
         )
     }
@@ -286,6 +344,7 @@ final class SwitcherModel: ObservableObject {
         remainingValue: Double,
         remainingLabel: String?,
         reset: String?,
+        resetUnix: Int64?,
         suggested: String
     ) -> UsageAlert? {
         guard let remainingLabel else { return nil }
@@ -303,6 +362,7 @@ final class SwitcherModel: ObservableObject {
             window: window,
             remaining: remainingLabel,
             reset: reset ?? "unknown",
+            resetUnix: resetUnix,
             suggestedAccount: suggested
         )
     }

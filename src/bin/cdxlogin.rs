@@ -114,7 +114,7 @@ fn run_bulk_login(env: &Env, options: LoginOptions) -> Result<()> {
 fn print_login_result(result: &cdx_wrapper::v2::login::LoginResult) {
     if let Some(reason) = &result.quarantined {
         println!(
-            "Rejected account: {} ({reason}); not saved or activated",
+            "Quarantined account as: {} ({reason}); not activated",
             result.account
         );
     } else if result.created {

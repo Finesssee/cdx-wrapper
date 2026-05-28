@@ -189,6 +189,40 @@ fn auth_expired_reauth_allows_same_email_workspace_with_rotated_account_id() {
 }
 
 #[test]
+fn auth_expired_reauth_allows_same_workspace_that_became_free() {
+    let existing = auth_identity(&auth_with_workspace(
+        "chatgpt.com.p2063@southernwind.xyz",
+        "acct-old",
+        "user-same",
+        "org:org-alpha",
+        "Personal",
+    ));
+    let fresh = auth_identity(&auth_with_workspace(
+        "chatgpt.com.p2063@southernwind.xyz",
+        "acct-free",
+        "user-same",
+        "org:org-alpha",
+        "Personal",
+    ));
+    let metadata = AccountMetadata {
+        email: "chatgpt.com.p2063@southernwind.xyz".to_string(),
+        lane_key: "plus".to_string(),
+        workspace_key: "org:org-alpha".to_string(),
+        quarantine_reason: "auth_expired".to_string(),
+        ..AccountMetadata::default()
+    };
+    let plan = LoginPlan {
+        plan_type: "free".to_string(),
+        lane_key: "free".to_string(),
+        email: Some("chatgpt.com.p2063@southernwind.xyz".to_string()),
+    };
+
+    assert!(auth_expired_reauth_matches(
+        &existing, &fresh, &metadata, &plan
+    ));
+}
+
+#[test]
 fn auth_expired_reauth_rejects_different_workspace() {
     let existing = auth_identity(&auth_with_workspace(
         "chatgpt.com.p2063@southernwind.xyz",
@@ -407,7 +441,7 @@ printf '%s\n' '{"auth_mode":"chatgpt","agent_identity":{"email":"Alice@example.c
 
 #[test]
 #[cfg(unix)]
-fn run_login_rejects_free_tier_without_saving_or_activating() {
+fn run_login_saves_free_tier_as_quarantined_without_activating() {
     let _guard = crate::TEST_ENV_LOCK
         .lock()
         .unwrap_or_else(|err| err.into_inner());
@@ -450,8 +484,10 @@ printf '%s\n' '{"auth_mode":"chatgpt","agent_identity":{"email":"free@example.co
         fs::read_to_string(&env.shared_auth_file).unwrap(),
         "{\"agent_identity\":{\"account_id\":\"previous\"},\"tokens\":{\"refresh_token\":\"old\"}}\n"
     );
-    assert!(!env.accounts_root.join("free/.codex/auth.json").exists());
-    assert!(!env.accounts_root.join("free/.codex-account.json").exists());
+    assert!(env.accounts_root.join("free/.codex/auth.json").exists());
+    let metadata = fs::read_to_string(env.accounts_root.join("free/.codex-account.json")).unwrap();
+    assert!(metadata.contains(r#""lane_key": "free""#));
+    assert!(metadata.contains(r#""quarantine_reason": "free_plan""#));
     assert!(!env.accounts_root.join(".lock").exists());
 }
 
